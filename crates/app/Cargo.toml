@@ -15,7 +15,18 @@ workspace = true
 driver = ["gpui-kit/driver"]
 
 [dependencies]
+anyhow.workspace = true
+casterm-git.workspace = true
+casterm-paper.workspace = true
+casterm-proto.workspace = true
+casterm-server.workspace = true
 casterm-term.workspace = true
+clap.workspace = true
+flume.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+toml.workspace = true
 gpui-kit = { workspace = true, features = [
   "tree-sitter",
   "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-csharp", "tree-sitter-css",

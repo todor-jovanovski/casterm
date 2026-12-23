@@ -1,5 +1,6 @@
 [package]
 name = "casterm-git"
+description = "The git client behind Casterm's git panes, on the user's own git"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

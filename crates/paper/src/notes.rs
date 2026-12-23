@@ -1,0 +1,91 @@
+//! Notes: Markdown files in a folder.
+
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub path: PathBuf,
+    /// Its first heading, or its file's name.
+    pub title: String,
+    /// The start of its text, for a list.
+    pub excerpt: String,
+    pub changed: SystemTime,
+}
+
+/// The notes in a folder and its subfolders, the last changed first.
+pub fn list(folder: &Path) -> Vec<Note> {
+    let mut notes = Vec::new();
+    collect(folder, &mut notes);
+    notes.sort_by_key(|note| std::cmp::Reverse(note.changed));
+    notes
+}
+
+fn collect(folder: &Path, notes: &mut Vec<Note>) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            collect(&path, notes);
+        } else if path.extension().is_some_and(|extension| extension == "md") {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let changed = entry.metadata().and_then(|data| data.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+            notes.push(note(path, &text, changed));
+        }
+    }
+}
+
+fn note(path: PathBuf, text: &str, changed: SystemTime) -> Note {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && *line != "---");
+    let first = lines.next().unwrap_or_default();
+    let (title, excerpt) = match first.strip_prefix('#') {
+        Some(heading) => (heading.trim_start_matches('#').trim().to_owned(), lines.next().unwrap_or_default()),
+        None => (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), first),
+    };
+    Note { path, title, excerpt: excerpt.chars().take(120).collect(), changed }
+}
+
+/// The file a note's name stands for.
+pub fn file(folder: &Path, name: &str) -> PathBuf {
+    let safe: String = name.trim().chars().map(|c| if matches!(c, ':' | '\\' | '\0') { '-' } else { c }).collect();
+    let safe = safe.trim_start_matches(['/', '.']).replace("../", "");
+    folder.join(if safe.ends_with(".md") { safe } else { format!("{safe}.md") })
+}
+
+/// Makes a note with its name as its heading, and answers with its file; one that exists stays as it is.
+pub fn create(folder: &Path, name: &str) -> Result<PathBuf> {
+    let path = file(folder, name);
+    if !path.exists() {
+        let heading = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        crate::folder::write(&path, &format!("# {heading}\n\n"))
+            .with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    Ok(path)
+}
+
+pub fn append(folder: &Path, name: &str, text: &str) -> Result<PathBuf> {
+    let path = create(folder, name)?;
+    let mut note = std::fs::read_to_string(&path)?;
+    let gap = if note.ends_with("\n\n") || note.is_empty() { "" } else if note.ends_with('\n') { "\n" } else { "\n\n" };
+    note.push_str(gap);
+    note.push_str(text.trim_end());
+    note.push('\n');
+    std::fs::write(&path, note)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_cannot_leave_the_notes_folder() {
+        let folder = Path::new("/notes");
+        assert_eq!(file(folder, "../../etc/passwd"), Path::new("/notes/etc/passwd.md"));
+        assert_eq!(file(folder, "ideas/New: one"), Path::new("/notes/ideas/New- one.md"));
+    }
+}

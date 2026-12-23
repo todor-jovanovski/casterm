@@ -453,8 +453,8 @@ impl Core {
         terminal.show(&Frame::Exited(code));
         self.settle_waits_on_exit(id, code);
         let Some(pane) = self.state.panes.get_mut(&id) else { return };
-        let is_shell = matches!(&pane.content, PaneContent::Terminal { command, .. } if command.is_empty());
-        if is_shell || code == 0 && !self.is_run(id) {
+        let PaneContent::Terminal { command, run } = &pane.content else { return };
+        if command.is_empty() || code == 0 && run.is_none() {
             self.close_pane(id);
         } else {
             // What a command that failed or a run wrote stays, to be read and restarted.

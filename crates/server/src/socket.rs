@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use casterm_proto::request::{Envelope, Reply, SnapshotFormat};
 use casterm_proto::stream::Frame;
 use casterm_proto::{PaneId, Request};
@@ -88,7 +88,7 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
                     }
                     Request::Subscribe { window } => {
                         let (events, mut told) = unbounded_channel();
-                        core.send_async(Message::Subscribe(Subscriber { id, events, window })).await?;
+                        to_core(&core, Message::Subscribe(Subscriber { id, events, window })).await?;
                         let forward = replies.clone();
                         tokio::spawn(async move {
                             while let Some(event) = told.recv().await {
@@ -101,7 +101,7 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
                     }
                     request => {
                         let (answer, answered) = oneshot::channel();
-                        core.send_async(Message::Request(request, answer)).await?;
+                        to_core(&core, Message::Request(request, answer)).await?;
                         let replies = replies.clone();
                         tokio::spawn(async move { replies.send(reply(envelope.id, answered.await)) });
                     }
@@ -109,8 +109,12 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
             }
         }
     }
-    core.send_async(Message::Unsubscribe(id)).await?;
+    to_core(&core, Message::Unsubscribe(id)).await?;
     Ok(())
+}
+
+pub(crate) async fn to_core(core: &Sender<Message>, message: Message) -> Result<()> {
+    core.send_async(message).await.map_err(|_| anyhow!("the daemon is ending"))
 }
 
 pub(crate) fn reply(id: u64, answer: Result<Result<Value, String>, oneshot::error::RecvError>) -> Reply {
@@ -144,9 +148,8 @@ impl View {
         let queued = Arc::new(AtomicUsize::new(0));
         let (answer, answered) = oneshot::channel();
         let viewer = Viewer { id, frames, queued: queued.clone(), format, behind: false };
-        let gone = |_| "the daemon is ending".to_owned();
-        core.send_async(Message::View(pane, viewer, answer)).await.map_err(|error| gone(error.to_string()))?;
-        let input = answered.await.map_err(|error| gone(error.to_string()))??;
+        to_core(&core, Message::View(pane, viewer, answer)).await.map_err(|error| error.to_string())?;
+        let input = answered.await.map_err(|_| "the daemon is ending")??;
         Ok(Self { pane, id, frames: to_client, queued, input, core })
     }
 
@@ -160,9 +163,9 @@ impl View {
             // Straight to the program, not through the core, so typing never waits behind output.
             Frame::Input(bytes) => self.input.send_async(bytes).await?,
             Frame::Size { cols, rows, cell } => {
-                self.core.send_async(Message::Resize(self.pane, cols, rows, cell)).await?;
+                to_core(&self.core, Message::Resize(self.pane, cols, rows, cell)).await?;
             }
-            Frame::Focus(focused) => self.core.send_async(Message::Focus(self.pane, focused)).await?,
+            Frame::Focus(focused) => to_core(&self.core, Message::Focus(self.pane, focused)).await?,
             Frame::Snapshot(_) | Frame::Output(_) | Frame::Exited(_) => {}
         }
         Ok(())

@@ -44,6 +44,8 @@ pub struct Known {
     blocked: RegexSet,
 }
 
+/// Programs that run agents' scripts, by the start of their name, as `python3.12` has.
+const INTERPRETERS: [&str; 7] = ["node", "bun", "deno", "python", "sh", "bash", "zsh"];
 /// How many of the last lines an agent's own status and questions take.
 pub const STATUS_LINES: usize = 24;
 
@@ -70,12 +72,13 @@ impl Agents {
 
     /// The agent a process is, by its program or by the script an interpreter runs.
     pub fn of_process(&self, arguments: &[String]) -> Option<&Known> {
-        arguments.iter().take(3).filter(|argument| !argument.starts_with('-')).find_map(|argument| {
-            let path = Path::new(argument);
-            let names = [path.file_name(), path.file_stem()];
-            self.agents.iter().find(|agent| {
-                agent.programs.iter().any(|program| names.iter().flatten().any(|name| name.to_str() == Some(program)))
-            })
+        let (program, rest) = arguments.split_first()?;
+        let program = Path::new(program).file_name()?.to_str()?;
+        let named = |name: &str| self.agents.iter().find(|agent| agent.programs.iter().any(|program| program == name));
+        named(program).or_else(|| {
+            let interpreter = INTERPRETERS.iter().any(|interpreter| program.starts_with(interpreter));
+            let script = rest.iter().find(|argument| !argument.starts_with('-')).filter(|_| interpreter)?;
+            named(Path::new(script).file_stem()?.to_str()?)
         })
     }
 
@@ -125,6 +128,7 @@ mod tests {
         };
         assert_eq!(name("/usr/local/bin/claude --continue").as_deref(), Some("claude"));
         assert_eq!(name("node --no-warnings /opt/codex/bin/codex.js").as_deref(), Some("codex"));
+        assert_eq!(name("bash /opt/homebrew/bin/castro --resume").as_deref(), Some("castro"));
         assert_eq!(name("vim claude.md"), None);
         assert_eq!(name("-zsh"), None);
     }

@@ -1,5 +1,6 @@
 [package]
 name = "casterm-paper"
+description = "Casterm's boards, notes and canvases, as plain files any tool can read and write"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +11,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+casterm-git.workspace = true
+casterm-proto.workspace = true
+resvg.workspace = true
+serde.workspace = true
+serde_json.workspace = true

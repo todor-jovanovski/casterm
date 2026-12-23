@@ -421,13 +421,6 @@ impl Core {
             self.changed();
         }
     }
-
-    pub(crate) fn is_run(&self, pane: PaneId) -> bool {
-        matches!(
-            self.state.panes.get(&pane).map(|pane| &pane.content),
-            Some(PaneContent::Terminal { run: Some(_), .. })
-        )
-    }
 }
 
 fn content_title(content: &PaneContent) -> String {
