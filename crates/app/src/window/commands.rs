@@ -1,6 +1,8 @@
 //! Everything the user can do by name or by chord. A command is one line here: its action, its title in the palette
 //! and its chords. JetBrains' chords where an IDE has the command, a terminal's where terminals do.
 
+/// The kit's own, so that they do in a terminal what they do in text and on web pages.
+pub use gpui_kit::component::input::{Copy, Cut, Paste, Redo, Search as Find, SelectAll, Undo};
 use gpui_kit::*;
 
 use super::config::Config;
@@ -15,17 +17,25 @@ pub struct Command {
     pub action: fn() -> Box<dyn Action>,
 }
 
+/// Makes [`COMMANDS`] of the lines below, and an action for each but the kit's.
 macro_rules! commands {
-    ($($action:ident $name:literal $title:literal $context:expr, [$($chord:literal),*];)*) => {
-        actions!(casterm, [$($action),*]);
+    (kits { $($kits:ident $kits_name:literal $kits_title:literal $kits_context:expr, $kits_chords:tt;)* }
+     $($ours:ident $name:literal $title:literal $context:expr, $chords:tt;)*) => {
+        actions!(casterm, [$($ours),*]);
 
-        pub static COMMANDS: &[Command] = &[$(Command {
+        pub static COMMANDS: &[Command] = &[
+            $(commands!($ours $name $title $context, $chords),)*
+            $(commands!($kits $kits_name $kits_title $kits_context, $kits_chords),)*
+        ];
+    };
+    ($action:ident $name:literal $title:literal $context:expr, [$($chord:literal),*]) => {
+        Command {
             name: $name,
             title: $title,
             chords: &[$($chord),*],
             context: $context,
             action: || Box::new($action),
-        }),*];
+        }
     };
 }
 
@@ -43,6 +53,13 @@ const CODE: &str = "CodeEditor || Diff";
 const CHANGES: &str = "Review || (Review > Diff) || Proposal || (Proposal > Input)";
 
 commands! {
+    kits {
+        Find "find" "Find in this pane" None, ["cmd-f"];
+        Copy "copy" "Copy" Some(TERMINAL), ["cmd-c"];
+        Paste "paste" "Paste" Some(TERMINAL), ["cmd-v"];
+        SelectAll "select-all" "Select all" Some(TERMINAL), ["cmd-a"];
+    }
+
     ShowPalette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
     GoToFile "go-to-file" "Go to file" None, ["cmd-p", "cmd-shift-o"];
     FindInFiles "find-in-files" "Find in files" None, ["cmd-shift-f"];
@@ -62,8 +79,8 @@ commands! {
     FocusRight "focus-right" "Go to the pane on the right" None, ["cmd-alt-right"];
     FocusUp "focus-up" "Go to the pane above" None, ["cmd-alt-up"];
     FocusDown "focus-down" "Go to the pane below" None, ["cmd-alt-down"];
-    NextTab "next-tab" "Next tab" None, ["ctrl-tab", "cmd-shift-]"];
-    PreviousTab "previous-tab" "Previous tab" None, ["ctrl-shift-tab", "cmd-shift-["];
+    NextTab "next-tab" "Next tab" None, ["cmd-shift-]", "ctrl-tab"];
+    PreviousTab "previous-tab" "Previous tab" None, ["cmd-shift-[", "ctrl-shift-tab"];
     NextSession "next-session" "Next session" None, ["cmd-alt-]"];
     PreviousSession "previous-session" "Previous session" None, ["cmd-alt-["];
     NextWaiting "next-waiting" "Go to the agent that waits for you" None, ["cmd-j"];
@@ -88,7 +105,6 @@ commands! {
     DebugOut "debug-out" "Step out" Some(BUT_TERMINAL), ["shift-f8"];
     DebugStop "debug-stop" "Stop debugging" None, ["cmd-f2"];
 
-    Find "find" "Find in this pane" None, ["cmd-f"];
     BiggerText "bigger-text" "Bigger text" None, ["cmd-=", "cmd-+"];
     SmallerText "smaller-text" "Smaller text" None, ["cmd--"];
     ResetText "reset-text" "Text at its usual size" None, ["cmd-0"];
@@ -96,11 +112,13 @@ commands! {
     ToggleRemote "toggle-remote" "Casterm on your phone" None, [];
     Settings "settings" "Settings" None, ["cmd-,"];
     Quit "quit" "Quit, leaving everything running" None, ["cmd-q"];
+    QuitAll "quit-all" "Quit, and end every program" None, ["cmd-alt-q"];
+    Hide "hide" "Hide Casterm" None, ["cmd-h"];
+    HideOthers "hide-others" "Hide other apps" None, ["cmd-alt-h"];
+    ShowAll "show-all" "Show all apps" None, [];
     Minimize "minimize" "Minimize" None, ["cmd-m"];
+    ZoomWindow "zoom-window" "Zoom window" None, [];
 
-    Copy "copy" "Copy" Some(TERMINAL), ["cmd-c"];
-    Paste "paste" "Paste" Some(TERMINAL), ["cmd-v"];
-    SelectAll "select-all" "Select all" Some(TERMINAL), ["cmd-a"];
     Clear "clear" "Clear" Some(TERMINAL), ["cmd-shift-k"];
     PreviousPrompt "previous-prompt" "Previous prompt" Some(TERMINAL), ["cmd-up"];
     NextPrompt "next-prompt" "Next prompt" Some(TERMINAL), ["cmd-down"];

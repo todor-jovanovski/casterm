@@ -30,6 +30,8 @@ pub struct Hub {
     requests: flume::Sender<Envelope>,
     asked: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     last_id: u64,
+    /// Takes what the daemon says; the connection lasts as long as this.
+    receiving: Task<()>,
 }
 
 #[derive(Clone, Debug)]
@@ -152,14 +154,13 @@ impl Hub {
             .name("daemon".into())
             .spawn(move || connect(&to_send, &replies))
             .expect("a thread for the daemon's connection");
-        cx.spawn(async move |hub, cx| {
+        let receiving = cx.spawn(async move |hub, cx| {
             while let Ok(message) = received.recv_async().await {
                 if hub.update(cx, |hub, cx| hub.receive(message, cx)).is_err() {
                     break;
                 }
             }
-        })
-        .detach();
+        });
         Self {
             state: Rc::default(),
             debugger: Rc::default(),
@@ -169,7 +170,13 @@ impl Hub {
             requests,
             asked: HashMap::new(),
             last_id: 0,
+            receiving,
         }
+    }
+
+    /// Leaves the daemon alone from now on, whether it runs or not.
+    pub fn disconnect(&mut self) {
+        self.receiving = Task::ready(());
     }
 
     fn receive(&mut self, message: FromDaemon, cx: &mut Context<Self>) {

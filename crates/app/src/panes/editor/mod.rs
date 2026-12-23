@@ -38,7 +38,7 @@ pub struct EditorPane {
     /// Where the user is, as the daemon was told.
     location: Option<Location>,
     _location: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 const MOST_HISTORY: usize = 100;
@@ -61,10 +61,16 @@ impl EditorPane {
     pub fn new(pane: PaneId, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
         edits::register(cx.weak_entity(), cx);
         let focus = cx.focus_handle();
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
         let subscriptions = [
             cx.subscribe_in(&Hub::of(cx), window, Self::told),
             cx.on_focus(&focus, window, |this, window, cx| this.focus_text(window, cx)),
             cx.observe_global::<TextScale>(|_, cx| cx.notify()),
+            // The Dock and a logout end the app without asking the window.
+            App::on_app_quit(cx, move |cx| {
+                let _ = handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.save_all(window, cx)));
+                async {}
+            }),
         ];
         // However the pane goes, its texts are no longer what the files are about.
         cx.on_release(|this, cx| {

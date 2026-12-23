@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use super::commands::*;
 use super::config::{self, Config};
-use super::hub::{Hub, HubEvent, ask_for_text, request, state};
+use super::hub::{Hub, HubEvent, ask, ask_for_text, request, state};
 use super::palette::{Mode, Palette};
 use super::remote::Pairing;
 use super::text_scale::TextScale;
@@ -21,6 +21,7 @@ use super::tiles::{Resizing, SplitBounds};
 use crate::panes::PaneView;
 use crate::panes::browser::BrowserPane;
 use crate::panes::editor::EditorPane;
+use crate::ui::ask_which;
 
 pub struct Workspace {
     views: HashMap<PaneId, PaneView>,
@@ -348,12 +349,25 @@ impl Workspace {
         self.once_settled(&panes, window, cx, move |cx| request(closing, cx));
     }
 
+    /// Quits. The daemon keeps every program running.
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave(window, cx, |cx| cx.quit());
     }
 
-    /// Quits or restarts, once the user has said what becomes of text that cannot be saved. The daemon keeps every
-    /// program, so nothing else is lost.
+    /// Quits, and ends the daemon with every program in it once the user has said so.
+    pub fn quit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = "What runs in your terminals ends, agents included. When you open Casterm again, your sessions come \
+                      back and agents pick up their conversations.";
+        let answer = ask_which("End every program and quit?".into(), detail, &["End them and quit"], window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await.is_some() {
+                let _ = this.update_in(cx, |this, window, cx| this.leave(window, cx, end_daemon));
+            }
+        })
+        .detach();
+    }
+
+    /// Quits or restarts, once the user has said what becomes of text that cannot be saved.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>, act: fn(&mut App)) {
         let panes: Vec<PaneId> = self.views.keys().copied().collect();
         self.once_settled(&panes, window, cx, act);
@@ -461,6 +475,7 @@ impl Workspace {
             ToggleRemote => |this, _window, cx| this.show_remote(cx);
             Settings => |_this, _window, cx| open_settings(cx);
             Minimize => |_this, window, _cx| window.minimize_window();
+            ZoomWindow => |_this, window, _cx| window.zoom_window();
         }
         .on_action(cx.listener(|this, action: &GoToTab, _, cx| this.go_to_tab(action.0, cx)))
         .on_action(cx.listener(|this, action: &GoToSession, _, cx| this.go_to_session(action.0, cx)))
@@ -486,6 +501,21 @@ fn rename_session(cx: &mut App) {
             request(Request::RenameSession { session: id, name }, cx);
         }
     });
+}
+
+/// Quits as soon as the daemon has ended.
+fn end_daemon(cx: &mut App) {
+    let ended = ask(Request::Shutdown, cx);
+    cx.spawn(async move |cx| {
+        // A daemon that is gone before its answer arrives has ended as well.
+        let _ = ended.await;
+        cx.update(|cx| {
+            // Or the window would start another one.
+            Hub::of(cx).update(cx, |hub, _| hub.disconnect());
+            cx.quit();
+        });
+    })
+    .detach();
 }
 
 fn open_settings(cx: &mut App) {

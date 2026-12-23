@@ -4,6 +4,7 @@ mod agents;
 pub mod commands;
 pub mod config;
 pub mod hub;
+mod menus;
 mod palette;
 mod remote;
 mod sidebar;
@@ -21,7 +22,7 @@ use anyhow::Result;
 use casterm_proto::paths;
 use gpui_kit::*;
 
-use self::commands::Quit;
+use self::commands::*;
 use self::config::Config;
 use self::hub::Hub;
 use self::text_scale::TextScale;
@@ -47,9 +48,10 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
             Config::default()
         });
         cx.set_app_identity("dev.casterm.Casterm", "Casterm");
-        commands::bind(&config, cx);
         cx.set_global(TextScale::default());
         cx.set_global(config.clone());
+        commands::bind(&config, cx);
+        menus::show(cx);
         Hub::start(cx);
         theme::apply(&config, None, cx);
         watch_config(cx);
@@ -72,12 +74,7 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
                 closing.update(cx, |workspace, cx| workspace.quit(window, cx));
                 false
             });
-            let (handle, quitting) = (window.window_handle(), workspace.clone());
-            cx.on_action(move |_: &Quit, cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    quitting.update(cx, |workspace, cx| workspace.quit(window, cx));
-                });
-            });
+            take_app_commands(&workspace, window, cx);
             workspace
         })
         .detach_and_log_err(cx);
@@ -85,11 +82,33 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// Registers what the commands about the app itself do, which count while its window is minimized too.
+fn take_app_commands(workspace: &Entity<Workspace>, window: &Window, cx: &mut App) {
+    let (handle, workspace) = (window.window_handle(), workspace.clone());
+    let quit = move |act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>), cx: &mut App| {
+        let workspace = workspace.clone();
+        // Deferred: a key's command comes while the window still handles the key, and cannot be reached.
+        cx.defer(move |cx| {
+            let asked = handle.update(cx, |_, window, cx| workspace.update(cx, |it, cx| act(it, window, cx)));
+            if asked.is_err() {
+                cx.quit();
+            }
+        });
+    };
+    let quit_all = quit.clone();
+    cx.on_action(move |_: &Quit, cx| quit(Workspace::quit, cx));
+    cx.on_action(move |_: &QuitAll, cx| quit_all(Workspace::quit_all, cx));
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+}
+
 /// Takes up `config.toml` as soon as it changes.
 fn watch_config(cx: &mut App) {
     crate::watch::file(&paths::config(), Duration::from_millis(100), cx, |cx| match Config::load() {
         Ok(config) => {
             commands::bind(&config, cx);
+            menus::show(cx);
             theme::apply(&config, None, cx);
             cx.set_global(config);
             cx.refresh_windows();

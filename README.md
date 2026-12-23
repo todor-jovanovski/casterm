@@ -41,6 +41,7 @@ You need Rust and Xcode's command line tools.
 | ⌘↩ | Send the selection to the agent |
 | F7, ⌘⌥Z, ⌘Z | In a review: next change, revert the selected lines, put back what you reverted last |
 | ⌘R, ⌘⇧R, F7 to F9 | Run, debug, and step |
+| ⌘Q, ⌘⌥Q | Quit and leave every program running, or end them too |
 
 Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.
 In a terminal, every key without ⌘ is the program's, but for Ctrl+Tab.
