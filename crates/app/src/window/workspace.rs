@@ -94,6 +94,22 @@ impl Workspace {
         state.sessions.iter().find_map(|session| Some((session, session.tab(tab)?)))
     }
 
+    /// The sessions with tabs in this window.
+    pub fn sessions<'a>(&self, state: &'a State, cx: &App) -> Vec<&'a Session> {
+        state.sessions.iter().filter(|session| !self.tabs(session, cx).is_empty()).collect()
+    }
+
+    /// A session's tabs in this window.
+    pub fn tabs<'a>(&self, session: &'a Session, cx: &App) -> Vec<&'a Tab> {
+        let own = windows::tabs_of(self.window, cx);
+        session.tabs.iter().filter(|tab| own.contains(&tab.id)).collect()
+    }
+
+    /// The panes in a session's tabs in this window.
+    pub fn panes(&self, session: &Session, cx: &App) -> Vec<PaneId> {
+        self.tabs(session, cx).into_iter().flat_map(|tab| tab.layout.panes()).collect()
+    }
+
     /// The pane the user is in here.
     pub fn pane(&self, cx: &App) -> Option<PaneId> {
         self.here(&state(cx), cx).map(|(_, tab)| tab.active_pane)
@@ -332,46 +348,40 @@ impl Workspace {
         }
     }
 
-    /// Goes to the tab some steps away in the session, around its ends and past those that other windows show.
+    /// Goes to the tab some steps away in the session, around its ends.
     fn step_tab(&self, by: isize, cx: &mut Context<Self>) {
         let state = state(cx);
         let Some((session, here)) = self.here(&state, cx) else { return };
-        let elsewhere = windows::elsewhere(self.window, cx);
-        let tabs: Vec<&Tab> = session.tabs.iter().filter(|tab| !elsewhere.contains(&tab.id)).collect();
-        if let Some(tab) = stepped(&tabs, by, |tab| tab.id == here.id) {
+        if let Some(tab) = stepped(&self.tabs(session, cx), by, |tab| tab.id == here.id) {
             windows::go_to(tab.active_pane, cx);
         }
     }
 
     fn go_to_tab(&self, place: usize, cx: &mut Context<Self>) {
         let state = state(cx);
-        if let Some(tab) = self.here(&state, cx).and_then(|(session, _)| session.tabs.get(place)) {
+        let tabs = self.here(&state, cx).map(|(session, _)| self.tabs(session, cx)).unwrap_or_default();
+        if let Some(tab) = tabs.get(place) {
             windows::go_to(tab.active_pane, cx);
         }
     }
 
-    /// Goes to the session some steps away, around the ends and past those that only other windows show.
+    /// Goes to the session some steps away, around the ends.
     fn step_session(&self, by: isize, cx: &mut Context<Self>) {
         let state = state(cx);
         let Some((here, _)) = self.here(&state, cx) else { return };
-        let elsewhere = windows::elsewhere(self.window, cx);
-        let has_free = |session: &&Session| session.tabs.iter().any(|tab| !elsewhere.contains(&tab.id));
-        let sessions: Vec<&Session> = state.sessions.iter().filter(has_free).collect();
-        if let Some(session) = stepped(&sessions, by, |session| session.id == here.id) {
+        if let Some(session) = stepped(&self.sessions(&state, cx), by, |session| session.id == here.id) {
             self.go_to_session(session.id, cx);
         }
     }
 
-    /// Goes to the tab the user was in last in a session, or to one that no other window shows. Where they show all of
-    /// them, the user goes to the window that shows it.
+    /// Goes to the tab the user was in last in a session, in this window if it has any of them.
     pub fn go_to_session(&self, session: SessionId, cx: &mut Context<Self>) {
         let state = state(cx);
         let Some(session) = state.session(session) else { return };
-        let elsewhere = windows::elsewhere(self.window, cx);
-        let last = [Some(session.active_tab), self.been.get(&session.id).copied()].into_iter().flatten();
-        let mut tabs = last.chain(session.tabs.iter().map(|tab| tab.id)).filter_map(|tab| session.tab(tab));
-        let free = tabs.find(|tab| !elsewhere.contains(&tab.id));
-        if let Some(tab) = free.or_else(|| session.tab(session.active_tab)) {
+        let own = self.tabs(session, cx);
+        let last = [Some(session.active_tab), self.been.get(&session.id).copied()];
+        let last = last.into_iter().flatten().find_map(|last| own.iter().find(|tab| tab.id == last));
+        if let Some(tab) = last.or(own.first()).copied().or_else(|| session.tab(session.active_tab)) {
             windows::go_to(tab.active_pane, cx);
         }
     }
@@ -383,11 +393,11 @@ impl Workspace {
         }
     }
 
-    /// The session's pane of a kind, the one in the window's tab before others.
+    /// The session's pane of a kind in this window, the one in the tab that shows before others.
     fn pane_of(&self, kind: Kind, cx: &App) -> Option<PaneId> {
         let state = state(cx);
         let (session, tab) = self.here(&state, cx)?;
-        let mut panes = tab.layout.panes().into_iter().chain(session.panes());
+        let mut panes = tab.layout.panes().into_iter().chain(self.panes(session, cx));
         panes.find(|id| state.panes[id].content.kind() == kind)
     }
 
@@ -411,16 +421,26 @@ impl Workspace {
         }
     }
 
-    /// Closes a pane, a tab or a session, once the user has said what becomes of text in it that cannot be saved.
+    /// Closes a pane, a tab or what this window has of a session, once the user has said what becomes of text in it that
+    /// cannot be saved.
     pub fn close(&self, closing: Request, cx: &mut Context<Self>) {
         let state = state(cx);
-        let panes = match &closing {
-            Request::Close { pane } => pane.iter().copied().collect(),
-            Request::CloseTab { tab } => state.tab(*tab).map(|tab| tab.layout.panes()).unwrap_or_default(),
-            Request::CloseSession { session } => state.session(*session).map(|it| it.panes()).unwrap_or_default(),
-            _ => Vec::new(),
+        let (panes, closing) = match closing {
+            Request::Close { pane } => (pane.into_iter().collect(), vec![closing]),
+            Request::CloseTab { tab } => {
+                (state.tab(tab).map(|tab| tab.layout.panes()).unwrap_or_default(), vec![closing])
+            }
+            Request::CloseSession { session } => {
+                let Some(session) = state.session(session) else { return };
+                let (panes, tabs) = (self.panes(session, cx), self.tabs(session, cx));
+                let is_whole = tabs.len() == session.tabs.len();
+                let tabs = tabs.into_iter().map(|tab| Request::CloseTab { tab: tab.id });
+                (panes, if is_whole { vec![closing] } else { tabs.collect() })
+            }
+            _ => (Vec::new(), vec![closing]),
         };
-        windows::once_settled(move |pane| panes.contains(&pane), move |cx| request(closing, cx), cx);
+        let close = move |cx: &mut App| closing.into_iter().for_each(|closing| request(closing, cx));
+        windows::once_settled(move |pane| panes.contains(&pane), close, cx);
     }
 
     /// Registers what each command does; the panes' own are registered in the panes.
@@ -494,7 +514,7 @@ impl Workspace {
         }
         .on_action(cx.listener(|this, action: &GoToTab, _, cx| this.go_to_tab(action.0, cx)))
         .on_action(cx.listener(|this, action: &GoToSession, _, cx| {
-            if let Some(session) = state(cx).sessions.get(action.0) {
+            if let Some(session) = this.sessions(&state(cx), cx).get(action.0) {
                 this.go_to_session(session.id, cx);
             }
         }))

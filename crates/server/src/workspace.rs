@@ -47,7 +47,7 @@ impl Core {
         Ok(())
     }
 
-    /// Opens a tab beside the one the session shows, as browsers do.
+    /// Opens a tab after a pane's own, or after the one the session shows.
     pub(crate) fn new_tab(
         &mut self,
         session: Option<SessionId>,
@@ -59,9 +59,11 @@ impl Core {
             Some(id) => id,
             None => self.add_session(open.cwd.clone().unwrap_or_else(paths::user_home), None),
         };
-        let (background, last) = (open.background, self.state.session(id).context("no such session")?.active_tab);
+        let own = beside.and_then(|pane| self.state.place(pane)).filter(|(session, _)| *session == id);
+        let shown = self.state.session(id).context("no such session")?.active_tab;
+        let (background, before) = (open.background, own.map_or(shown, |(_, tab)| tab));
         let pane = self.make_pane(open, beside, id).inspect_err(|_| self.state.close_if_empty(id))?;
-        self.state.add_tab(id, Some(last), name, pane)?;
+        self.state.add_tab(id, Some(before), name, pane)?;
         if !background {
             self.state.focus(pane)?;
         }

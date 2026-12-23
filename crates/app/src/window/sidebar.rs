@@ -1,4 +1,4 @@
-//! The sessions, what waits for the user in any of them, and the project's tools.
+//! The window's sessions, what waits for the user in any of them, and the project's tools.
 
 use casterm_proto::request::Kind;
 use casterm_proto::{Agent, PaneId, Request, Session, SessionId};
@@ -36,10 +36,10 @@ impl Workspace {
             })
             .collect();
         let here = self.here(&state, cx).map(|(session, _)| session.id);
-        let sessions: Vec<_> = state
-            .sessions
-            .iter()
-            .enumerate()
+        let sessions: Vec<_> =
+            state.sessions.iter().enumerate().filter(|(_, session)| !self.tabs(session, cx).is_empty()).collect();
+        let sessions: Vec<_> = sessions
+            .into_iter()
             .map(|(index, session)| self.render_session(session, index, Some(session.id) == here, cx))
             .collect();
         let tools = TOOLS.iter().filter(|tool| tool.kind != Kind::Terminal).map(|tool| {
@@ -84,7 +84,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let state = state(cx);
-        let panes = session.panes();
+        let panes = self.panes(session, cx);
         let urgent = state.urgency(&panes).filter(|_| !active);
         let (id, name, this) = (session.id, SharedString::from(session.name.clone()), cx.entity());
         let row = h_flex()

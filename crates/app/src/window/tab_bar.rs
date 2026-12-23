@@ -1,4 +1,4 @@
-//! The session's tabs, in the window's title bar, those included that other windows show.
+//! The session's tabs in this window, in its title bar.
 
 use casterm_proto::request::{Kind, Open};
 use casterm_proto::{AgentState, PaneId, Request, State, Tab, TabId};
@@ -33,13 +33,14 @@ impl Workspace {
     pub fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = state(cx);
         let waiting = state.waiting().len();
-        let (tabs, active) =
-            self.here(&state, cx).map_or((&[][..], 0), |(session, tab)| (session.tabs.as_slice(), tab.id));
-        let count = tabs.len();
+        let here = self.here(&state, cx);
+        let tabs = here.map(|(session, _)| self.tabs(session, cx)).unwrap_or_default();
+        // Their places are those in the session, some of whose tabs may be in other windows.
+        let place = |tab: &Tab| here.and_then(|(session, _)| session.tabs.iter().position(|it| it.id == tab.id));
         let tabs: Vec<_> = tabs
-            .iter()
-            .enumerate()
-            .map(|(index, tab)| self.render_tab(tab, index, tab.id == active, cx).into_any_element())
+            .into_iter()
+            .filter_map(|tab| Some((tab, place(tab)?, here?.1.id == tab.id)))
+            .map(|(tab, index, active)| self.render_tab(tab, index, active, cx).into_any_element())
             .collect();
         // Room for the window's buttons when the sidebar is not under them.
         let left = if self.sidebar || window.is_fullscreen() { px(6.0) } else { px(84.0) };
@@ -74,7 +75,7 @@ impl Workspace {
                             .min_w(px(40.0))
                             .h_full()
                             .on_drop(move |dragged: &DraggedTab, _, cx| {
-                                request(Request::MoveTab { tab: dragged.id, index: count, session: None }, cx);
+                                request(Request::MoveTab { tab: dragged.id, index: usize::MAX, session: None }, cx);
                             })
                             .on_drop(|dragged: &DraggedPane, _, cx| {
                                 request(Request::PaneToTab { pane: dragged.id }, cx);
@@ -126,10 +127,6 @@ impl Workspace {
             }
         };
         let (id, pane, this) = (tab.id, tab.active_pane, cx.entity());
-        let elsewhere = windows::elsewhere(self.window, cx).contains(&id).then(|| {
-            icon_button("elsewhere", IconName::AppWindow, "In another window")
-                .on_click(move |_, _, cx| windows::go_to(pane, cx))
-        });
         h_flex()
             .id(("tab", id))
             .group("tab")
@@ -148,7 +145,6 @@ impl Workspace {
                 (panes.len() > 1)
                     .then(|| div().flex_none().text_xs().text_color(cx.tones().faint).child(panes.len().to_string())),
             )
-            .children(elsewhere)
             .child(div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
                 icon_button("close", IconName::X, "Close tab").on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
