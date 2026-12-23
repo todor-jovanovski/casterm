@@ -104,7 +104,7 @@ impl Board {
         board
     }
 
-    pub fn to_markdown(&self) -> String {
+    fn to_markdown(&self) -> String {
         let mut text = self.before.clone();
         for column in &self.columns {
             text.push_str(&format!("## {}\n\n", column.name));

@@ -21,7 +21,7 @@ impl Repo {
         self.run_with(arguments, None)
     }
 
-    pub(crate) fn run_with(&self, arguments: &[&str], input: Option<&str>) -> Result<String> {
+    fn run_with(&self, arguments: &[&str], input: Option<&str>) -> Result<String> {
         let mut child = Command::new("git")
             // Reading must not hold the lock an agent's own git is waiting for.
             .args(["--no-optional-locks", "-c", "core.quotePath=false", "-c", "color.ui=false"])

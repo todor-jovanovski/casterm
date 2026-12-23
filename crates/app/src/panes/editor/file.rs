@@ -218,7 +218,7 @@ impl TextFile {
     }
 
     /// Follows a change on disk, unless it would take unsaved text away.
-    pub fn changed_on_disk(&mut self, window: &mut Window, cx: &mut App) {
+    fn changed_on_disk(&mut self, window: &mut Window, cx: &mut App) {
         let Ok(text) = read(&self.intelligence.path) else { return };
         if text == self.saved {
             return;
@@ -281,7 +281,7 @@ impl TextFile {
     }
 
     /// Marks what changed since the last commit.
-    pub fn refresh_changes(&mut self, cx: &mut App) {
+    fn refresh_changes(&mut self, cx: &mut App) {
         let path = self.intelligence.path.clone();
         let found = cx.background_spawn(async move { changes(&path) });
         let (editor, marks) = (self.editor.downgrade(), self.changes.clone());

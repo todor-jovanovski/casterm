@@ -18,7 +18,7 @@ use crate::panes;
 use crate::ui::{DragLabel, icon_button};
 
 /// The space between tiles, which is also what the user drags to resize them.
-pub const GAP: Pixels = px(6.0);
+const GAP: Pixels = px(6.0);
 
 /// Where each split was last drawn, by its path in the layout.
 pub type SplitBounds = Rc<RefCell<HashMap<Vec<usize>, Bounds<Pixels>>>>;

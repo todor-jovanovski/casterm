@@ -22,7 +22,7 @@ pub struct DraggedTab {
     title: SharedString,
 }
 
-pub const HEIGHT: Pixels = px(42.0);
+const HEIGHT: Pixels = px(42.0);
 
 impl Workspace {
     pub fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
