@@ -46,7 +46,7 @@ pub fn show(cx: &App) {
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
         Menu::new("View").items([
-            item(ShowPalette),
+            item(FindAnything),
             item(ToggleSidebar),
             line(),
             item(SplitRight),

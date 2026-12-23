@@ -249,25 +249,6 @@ pub trait Looks: InteractiveElement + Styled + FluentBuilder + Sized {
 
 impl<E: InteractiveElement + Styled + FluentBuilder> Looks for E {}
 
-/// Shades the window behind a card that wants the user first.
-pub fn backdrop(id: &'static str, cx: &App) -> Stateful<Div> {
-    div().id(id).absolute().inset_0().occlude().bg(cx.theme().overlay)
-}
-
-/// A card over the backdrop, which a click does not close.
-pub fn card(cx: &App) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .rounded(px(14.0))
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .shadow_xl()
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-}
-
 /// Words where there is nothing to show.
 pub fn nothing(words: impl Into<SharedString>, cx: &App) -> Div {
     let place = div().size_full().p_4().flex().items_center().justify_center().text_center();

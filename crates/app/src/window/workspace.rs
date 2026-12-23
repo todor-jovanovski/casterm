@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use casterm_proto::request::{Kind, NewAgent as StartAgent, Open, Step};
+use casterm_proto::request::{Kind, NewAgent as StartAgent, NewReview, Open, Step};
 use casterm_proto::{AgentState, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
@@ -15,8 +15,7 @@ use super::agents;
 use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
-use super::island::{Around, Island, Note};
-use super::palette::{Mode, Palette};
+use super::island::{Around, Island, Mode, Note};
 use super::sidebar;
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
@@ -34,7 +33,6 @@ pub struct Workspace {
     views: HashMap<PaneId, PaneView>,
     /// Tell the daemon where the user is, as a pane gets the focus.
     focus_watches: HashMap<PaneId, Subscription>,
-    pub palette: Option<Entity<Palette>>,
     pub island: Entity<Island>,
     pub sidebar: bool,
     pub drawn: Drawn,
@@ -82,7 +80,6 @@ impl Workspace {
             title: String::new(),
             views: HashMap::new(),
             focus_watches: HashMap::new(),
-            palette: None,
             island,
             sidebar: true,
             drawn: Drawn::default(),
@@ -163,11 +160,11 @@ impl Workspace {
             }
             HubEvent::Debugging { starts, at } => self.debugging(*starts, at.as_ref(), cx),
             HubEvent::Choose { title, places } => {
-                self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
+                self.find(Mode::Places { title, places: places.clone() }, window, cx);
             }
             HubEvent::AskText { title, text, act } => {
                 let mode = Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() };
-                self.show_palette(mode, window, cx);
+                self.find(mode, window, cx);
             }
             HubEvent::State | HubEvent::Connected | HubEvent::Daemon(_) => {}
         }
@@ -210,7 +207,7 @@ impl Workspace {
         let pane = self.pane(cx);
         if starts && self.pane_of(Kind::Debug, cx).is_none() {
             let open = Open { kind: Some(Kind::Debug), background: true, ..Open::default() };
-            request(Request::Split { pane, side: Side::Down, open }, cx);
+            request(Request::Split { pane, side: Side::Down, whole: true, open }, cx);
         }
         if let Some((path, line)) = at {
             let state = Hub::of(cx).read(cx).debugger.clone();
@@ -250,7 +247,7 @@ impl Workspace {
     /// Puts the window's focus where the user is in its tab.
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.pane(cx);
-        if focused == self.focused || self.palette.is_some() || self.island.read(cx).is_open() {
+        if focused == self.focused || self.island.read(cx).is_open() {
             return;
         }
         if let Some(view) = focused.and_then(|pane| self.pane_view(pane, window, cx)) {
@@ -345,23 +342,15 @@ impl Workspace {
         saved.filter(|(_, left)| !left.is_empty()).collect()
     }
 
-    pub fn show_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn find(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let state = state(cx);
         let root = self.here(&state, cx).map_or_else(paths::user_home, |(session, _)| session.root.clone());
         let beside = self.pane(cx);
-        let palette = cx.new(|cx| Palette::new(mode, root, beside, window, cx));
-        cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| {
-            this.palette = None;
-            this.focus_pane(window, cx);
-            cx.notify();
-        })
-        .detach();
-        self.palette = Some(palette);
-        cx.notify();
+        self.island.update(cx, |island, cx| island.find(mode, root, beside, window, cx));
     }
 
     fn split(&self, side: Side, cx: &mut Context<Self>) {
-        request(Request::Split { pane: self.pane(cx), side, open: Open::default() }, cx);
+        request(Request::Split { pane: self.pane(cx), side, whole: false, open: Open::default() }, cx);
     }
 
     fn focus_beside(&self, side: Side, cx: &mut Context<Self>) {
@@ -433,7 +422,17 @@ impl Workspace {
             Some(pane) => windows::go_to(pane, cx),
             None => {
                 let open = Open { kind: Some(kind), ..Open::default() };
-                request(Request::Split { pane: here, side: Side::Right, open }, cx);
+                request(
+                    match kind {
+                        Kind::Review => {
+                            let (base, title) = ("HEAD".into(), Some("Uncommitted changes".into()));
+                            Request::Review(NewReview { base, title, pane: here, ..NewReview::default() })
+                        }
+                        // Beside everything in the tab, where it has room to be of use.
+                        _ => Request::Split { pane: here, side: Side::Right, whole: true, open },
+                    },
+                    cx,
+                );
             }
         }
     }
@@ -490,14 +489,14 @@ impl Workspace {
             };
         }
         on! { root,
-            ShowPalette => |this, window, cx| this.show_palette(Mode::Everything, window, cx);
-            GoToFile => |this, window, cx| this.show_palette(Mode::Files, window, cx);
-            FindInFiles => |this, window, cx| this.show_palette(Mode::Lines, window, cx);
-            Cast => |this, window, cx| this.show_palette(Mode::Cast, window, cx);
-            OpenFolder => |this, window, cx| this.show_palette(Mode::Folders, window, cx);
-            Run => |this, window, cx| this.show_palette(Mode::Runs { debug: false }, window, cx);
-            DebugRun => |this, window, cx| this.show_palette(Mode::Runs { debug: true }, window, cx);
-            ChooseTheme => |this, window, cx| this.show_palette(Mode::Themes, window, cx);
+            FindAnything => |this, window, cx| this.find(Mode::Everything, window, cx);
+            GoToFile => |this, window, cx| this.find(Mode::Files, window, cx);
+            FindInFiles => |this, window, cx| this.find(Mode::Lines, window, cx);
+            Cast => |this, window, cx| this.island.update(cx, |island, cx| island.show_tools(window, cx));
+            OpenFolder => |this, window, cx| this.find(Mode::Folders, window, cx);
+            Run => |this, window, cx| this.find(Mode::Runs { debug: false }, window, cx);
+            DebugRun => |this, window, cx| this.find(Mode::Runs { debug: true }, window, cx);
+            ChooseTheme => |this, window, cx| this.find(Mode::Themes, window, cx);
             RenameTab => |this, _window, cx| this.with_here(cx, |_, _, tab, cx| rename_tab(tab, cx));
             RenameSession => |this, _window, cx| this.with_here(cx, |_, session, _, cx| rename_session(session, cx));
 
@@ -535,6 +534,7 @@ impl Workspace {
             };
 
             OpenGit => |this, _window, cx| this.open_tool(Kind::Git, cx);
+            OpenReview => |this, _window, cx| this.open_tool(Kind::Review, cx);
             OpenFiles => |this, _window, cx| this.open_tool(Kind::Files, cx);
             OpenBoard => |this, _window, cx| this.open_tool(Kind::Board, cx);
             OpenNotes => |this, _window, cx| this.open_tool(Kind::Notes, cx);
@@ -640,6 +640,5 @@ impl Render for Workspace {
             .child(top)
             // Deferred, so they are drawn over web pages too.
             .child(deferred(self.island.clone()).with_priority(1))
-            .children(self.palette.clone().map(|palette| deferred(palette).with_priority(1)))
     }
 }

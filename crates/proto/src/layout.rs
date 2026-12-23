@@ -93,6 +93,21 @@ impl Layout {
         }
     }
 
+    /// Puts a pane at a side of all others, with a share of the space that suits something to work in.
+    pub fn insert_at_edge(&mut self, side: Side, added: PaneId) {
+        const SHARE: f32 = 0.44;
+        let whole = std::mem::replace(self, Self::Pane(added));
+        let (mut children, mut shares) = match whole {
+            Self::Split { axis, children, shares } if axis == side.axis() => (children, shares),
+            whole => (vec![whole], vec![1.0]),
+        };
+        shares.iter_mut().for_each(|share| *share *= 1.0 - SHARE);
+        let at = if side.is_before() { 0 } else { children.len() };
+        children.insert(at, Self::Pane(added));
+        shares.insert(at, SHARE);
+        *self = Self::Split { axis: side.axis(), children, shares };
+    }
+
     /// Takes a pane out, giving its space to its neighbours; `None` when nothing is left.
     pub fn remove(self, pane: PaneId) -> Option<Self> {
         match self {
@@ -223,6 +238,18 @@ mod tests {
         let Layout::Split { shares, .. } = &layout else { panic!("still a split") };
         assert_eq!(shares, &[0.5, 0.5]);
         assert_eq!(layout.remove(2), Some(Layout::Pane(3)));
+    }
+
+    #[test]
+    fn a_pane_at_the_edge_is_beside_all_others() {
+        let mut layout = Layout::Pane(1);
+        layout.insert(1, Side::Down, 2);
+        layout.insert_at_edge(Side::Right, 3);
+        assert_eq!([1, 2].map(|pane| layout.neighbour(pane, Side::Right)), [Some(3); 2]);
+        layout.insert_at_edge(Side::Right, 4);
+        let Layout::Split { children, shares, .. } = &layout else { panic!("a split") };
+        assert_eq!(children.len(), 3);
+        assert!((shares.iter().sum::<f32>() - 1.0).abs() < 1e-6);
     }
 
     #[test]

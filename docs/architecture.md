@@ -40,7 +40,7 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   Agents carry the tools through every session, so their schemas are cut down to what an agent needs, and a test keeps them small.
 - **⌘ is Casterm's, and every other key goes to what the user types into.**
   A terminal's program gets Tab, Escape and the function keys too; only Ctrl+Tab is Casterm's.
-  The kit has Tab move the focus in the whole window, so terminals and the palette take it back, and a click in the window's frame leaves the keyboard where it is.
+  The kit has Tab move the focus in the whole window, so terminals and the island take it back, and a click in the window's frame leaves the keyboard where it is.
   A program that asked for no keyboard protocol gets what terminals have always sent, though the engine would send it the codes of newer ones, which a shell types out.
 - **A web page has the keys Casterm leaves.**
   The menu bar comes before the page, so it holds only commands that count everywhere.
@@ -100,7 +100,8 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | Which tabs each window has and shows, and what closing windows and quitting do | `app/src/window/windows.rs`; how they come back, `kept.rs` beside it |
 | What a key sends to a program | `app/src/panes/terminal/keys.rs` for what was pressed, `term/src/input.rs` for its bytes |
 | What the island shows, and when | `Reasons::face` in `app/src/window/island/mod.rs`, and its faces beside it; anything can tell the user something with `Note`, or ask them with `ask_which` |
-| What the palette finds | `app/src/window/palette/items.rs` |
+| What Find finds, and what is behind it | `items.rs` and `glimpse.rs` in `app/src/window/island/find` |
+| The tools and their letters | `TOOLS` in `app/src/panes/mod.rs` |
 | How things look | `app/src/window/theme`, with the themes in `themes.toml`, and rows and buttons in `app/src/ui.rs`; how they should, and why, [design.md](design.md) |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |

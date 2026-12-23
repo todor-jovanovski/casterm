@@ -9,7 +9,7 @@ use gpui_kit::*;
 use super::{Island, NARROW};
 use crate::ui::{elapsed, keys_of};
 use crate::window::agents;
-use crate::window::commands::{NextWaiting, ShowPalette};
+use crate::window::commands::{FindAnything, NextWaiting};
 use crate::window::theme::ActiveTones;
 use crate::window::windows;
 
@@ -63,9 +63,9 @@ impl Island {
             .when(!is_tight, |line| {
                 let quiet = if asks == 0 && others.is_empty() { Some("All quiet".to_owned()) } else { None };
                 let words = quiet.or_else(|| (!others.is_empty()).then(|| others.join(", ")));
-                line.children(words).children(keys_of(&ShowPalette, cx))
+                line.children(words).children(keys_of(&FindAnything, cx))
             })
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowPalette), cx))
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(FindAnything), cx))
     }
 
     pub fn render_list(&self, state: &State, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {

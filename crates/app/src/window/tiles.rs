@@ -237,7 +237,7 @@ impl Workspace {
         });
         let split = |side| {
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                request(Request::Split { pane: Some(id), side, open: Open::default() }, cx);
+                request(Request::Split { pane: Some(id), side, whole: false, open: Open::default() }, cx);
             }
         };
         let is_alone = matches!(tab.layout, Layout::Pane(_));

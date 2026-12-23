@@ -36,6 +36,16 @@ impl Metrics {
     }
 }
 
+impl Metrics {
+    /// Those of a terminal drawn small. Cells take the exact scale, so that all of it fits. Letters come in sizes a tenth
+    /// apart, or each step of a zoom would have to make all of them anew.
+    fn scaled(self, scale: f32) -> Self {
+        const STEP: f32 = 0.9;
+        let letters = if scale < 0.999 { STEP.powf((scale.ln() / STEP.ln()).round()) } else { 1.0 };
+        Self { cell: self.cell.map(|length| length * scale), font: self.font, font_size: self.font_size * letters }
+    }
+}
+
 fn color(rgb: Rgb) -> Hsla {
     Rgba { r: f32::from(rgb.r) / 255.0, g: f32::from(rgb.g) / 255.0, b: f32::from(rgb.b) / 255.0, a: 1.0 }.into()
 }
@@ -48,12 +58,17 @@ pub struct TerminalElement {
 }
 
 pub struct Prepared {
+    at: Place,
+    hitbox: Hitbox,
+}
+
+/// Where a terminal's grid is drawn, and how.
+struct Place {
     metrics: Metrics,
     /// What text without a color of its own is drawn in, which says whether the pane is in the light, and the color
     /// programs know it by.
     plain: (Hsla, Rgb),
     grid: Bounds<Pixels>,
-    hitbox: Hitbox,
 }
 
 impl Element for TerminalElement {
@@ -94,9 +109,8 @@ impl Element for TerminalElement {
             size: size(bounds.size.width - PADDING * 2.0, bounds.size.height - PADDING * 1.5),
         };
         self.view.update(cx, |view, _| view.fit(grid, &metrics, window.scale_factor()));
-        let [r, g, b] = terminal_colors(cx).foreground;
-        let plain = (window.text_style().color, Rgb { r, g, b });
-        Prepared { metrics, plain, grid, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
+        let at = Place { metrics, plain: plain(window, cx), grid };
+        Prepared { at, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 
     fn paint(
@@ -116,13 +130,56 @@ impl Element for TerminalElement {
         let focused = focus.is_focused(window) && window.is_window_active();
         let mask = ContentMask { bounds: prepared.hitbox.bounds };
         window.with_content_mask(Some(mask), |window| {
-            self.view.update(cx, |view, cx| view.paint(prepared, focused, window, cx));
+            self.view.update(cx, |view, cx| view.paint(&prepared.at, Some(focused), window, cx));
         });
     }
 }
 
+/// A terminal drawn small, to see what is in it. Its program keeps its size, and the pointer goes past it.
+#[derive(IntoElement)]
+pub struct SmallTerminal {
+    pub view: Entity<TerminalView>,
+    pub scale: f32,
+    /// Whether what it wrote last is at the bottom of the space there is, rather than its first row at the top.
+    pub shows_end: bool,
+}
+
+impl RenderOnce for SmallTerminal {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { view, scale, shows_end } = self;
+        let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+            let metrics = Metrics::now(window, cx).scaled(scale);
+            let start = if shows_end {
+                let rows = view.update(cx, |view, _| view.rows_written());
+                point(px(0.0), (bounds.size.height - metrics.cell.height * rows as f32).min(px(0.0)))
+            } else {
+                point(PADDING * scale, PADDING * scale)
+            };
+            let grid = Bounds { origin: bounds.origin + start, size: bounds.size };
+            let at = Place { metrics, plain: plain(window, cx), grid };
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                view.update(cx, |view, cx| view.paint(&at, None, window, cx));
+            });
+        };
+        canvas(|_, _, _| (), paint).size_full()
+    }
+}
+
+/// What text without a color of its own is drawn in, and the color programs know it by.
+fn plain(window: &Window, cx: &App) -> (Hsla, Rgb) {
+    let [r, g, b] = terminal_colors(cx).foreground;
+    (window.text_style().color, Rgb { r, g, b })
+}
+
 impl TerminalView {
-    fn paint(&mut self, at: &Prepared, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// How many rows there are up to the last one with text.
+    fn rows_written(&mut self) -> usize {
+        let frame = self.engine.as_mut().and_then(|engine| engine.frame().ok());
+        frame.map_or(0, |frame| frame.lines.iter().rposition(|line| !line.runs.is_empty()).map_or(0, |last| last + 1))
+    }
+
+    /// Draws the screen, with its cursor where the pane says whether it has the user.
+    fn paint(&mut self, at: &Place, focused: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Self { engine, textures, hovered_link, composing, cursor_on, .. } = self;
         let Some(frame) = engine.as_mut().and_then(|engine| engine.frame().ok()) else { return };
         keep_textures(textures, &frame.images, window);
@@ -136,6 +193,7 @@ impl TerminalView {
             let line = underline(at.cells(link.cols.clone(), link.row.into()), px(1.0));
             window.paint_quad(fill(line, cx.theme().link));
         }
+        let Some(focused) = focused else { return };
         match (frame.cursor, composing) {
             (Some(cursor), Some(text)) => paint_composition(at, cursor, text, frame, window, cx),
             (Some(cursor), None) if !focused => {
@@ -148,7 +206,7 @@ impl TerminalView {
     }
 }
 
-impl Prepared {
+impl Place {
     fn cell(&self, col: i32, row: i32) -> Point<Pixels> {
         let Size { width, height } = self.metrics.cell;
         self.grid.origin + point(width * col as f32, height * row as f32)
@@ -170,7 +228,7 @@ fn underline(cells: Bounds<Pixels>, height: Pixels) -> Bounds<Pixels> {
     Bounds { origin: cells.bottom_left() - point(px(0.0), px(2.0)), size: size(cells.size.width, height) }
 }
 
-fn paint_line(at: &Prepared, row: usize, line: &Line, window: &mut Window, cx: &mut App) {
+fn paint_line(at: &Place, row: usize, line: &Line, window: &mut Window, cx: &mut App) {
     for (cols, background) in &line.backgrounds {
         window.paint_quad(fill(at.cells(cols.clone(), row), color(*background)));
     }
@@ -182,7 +240,7 @@ fn paint_line(at: &Prepared, row: usize, line: &Line, window: &mut Window, cx: &
     }
 }
 
-fn paint_run(at: &Prepared, row: usize, run: &Run, window: &mut Window, cx: &mut App) {
+fn paint_run(at: &Place, row: usize, run: &Run, window: &mut Window, cx: &mut App) {
     let mut ink = if run.style.color == at.plain.1 { at.plain.0 } else { color(run.style.color) };
     if run.style.faint {
         ink.a *= 0.6;
@@ -253,7 +311,7 @@ fn texture(image: &Image) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
 }
 
-fn paint_image(textures: &Textures, at: &Prepared, image: &Image, window: &mut Window) {
+fn paint_image(textures: &Textures, at: &Place, image: &Image, window: &mut Window) {
     let Some(texture) = textures.get(&image.key) else { return };
     let scale = window.scale_factor();
     let device = |length: u32| px(length as f32 / scale);
@@ -263,7 +321,7 @@ fn paint_image(textures: &Textures, at: &Prepared, image: &Image, window: &mut W
 }
 
 /// Text the input method still composes, over the cells after the cursor.
-fn paint_composition(at: &Prepared, cursor: Cursor, text: &str, frame: &Frame, window: &mut Window, cx: &mut App) {
+fn paint_composition(at: &Place, cursor: Cursor, text: &str, frame: &Frame, window: &mut Window, cx: &mut App) {
     let ink = color(frame.foreground);
     let look = TextRun {
         len: text.len(),
@@ -280,7 +338,7 @@ fn paint_composition(at: &Prepared, cursor: Cursor, text: &str, frame: &Frame, w
     let _ = shaped.paint(origin, height, TextAlign::Left, None, window, cx);
 }
 
-fn paint_cursor(at: &Prepared, cursor: &Cursor, frame: &Frame, window: &mut Window, cx: &mut App) {
+fn paint_cursor(at: &Place, cursor: &Cursor, frame: &Frame, window: &mut Window, cx: &mut App) {
     let (bounds, ink) = (at.cursor(cursor), color(cursor.color));
     match cursor.shape {
         CursorShape::Bar => window.paint_quad(fill(Bounds { size: size(px(2.0), bounds.size.height), ..bounds }, ink)),

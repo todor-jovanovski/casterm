@@ -83,12 +83,17 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) fn split(&mut self, pane: Option<PaneId>, side: Side, open: Open) -> Result<PaneId> {
+    /// Opens something beside a pane, or beside the whole of its tab.
+    pub(crate) fn split(&mut self, pane: Option<PaneId>, side: Side, whole: bool, open: Open) -> Result<PaneId> {
         let Ok(beside) = self.pane_or_focused(pane) else { return self.new_tab(None, None, None, open) };
         let (session, _) = self.state.place(beside).context("the pane is in no tab")?;
         let background = open.background;
         let added = self.make_pane(open, Some(beside), session)?;
-        let tab = self.state.put_beside(beside, side, added)?;
+        let tab = if whole {
+            self.state.put_at_edge(beside, side, added)?
+        } else {
+            self.state.put_beside(beside, side, added)?
+        };
         if !background {
             tab.active_pane = added;
         }
@@ -161,7 +166,7 @@ impl Core {
                 }
                 None => {
                     let (target, side) = self.room_beside(pane);
-                    self.split(Some(target), side, open)?
+                    self.split(Some(target), side, false, open)?
                 }
             }
         } else {

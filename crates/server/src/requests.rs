@@ -58,7 +58,7 @@ impl Core {
             })),
             Request::MoveTab { tab, index, session } => now(self.arrange(|state| state.move_tab(tab, index, session))),
 
-            Request::Split { pane, side, open } => opened(self.split(pane, side, open)),
+            Request::Split { pane, side, whole, open } => opened(self.split(pane, side, whole, open)),
             Request::MovePane { pane, target, side } => now(self.arrange(|state| state.move_pane(pane, target, side))),
             Request::PaneToTab { pane } => now(self.arrange(|state| state.pane_to_tab(pane))),
             Request::SwapPanes { a, b } => now(self.arrange(|state| state.swap_panes(a, b))),

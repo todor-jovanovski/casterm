@@ -2,9 +2,11 @@
 //! It is one thing that changes its shape, so nobody has to look for it, and it never takes the keyboard on its own.
 
 mod faces;
+mod find;
 mod note;
 mod pairing;
 mod question;
+mod tools;
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use self::faces::render_lost;
+use self::find::Find;
+pub use self::find::Mode;
 pub use self::note::Note;
 pub use self::pairing::Pairing;
 use self::question::Question;
@@ -28,6 +32,8 @@ use super::top;
 
 pub struct Island {
     focus: FocusHandle,
+    /// Where the keyboard was before the user opened something.
+    before: Option<FocusHandle>,
     around: Around,
     /// What the user opened in it, which lies over the tabs and has the keyboard.
     opened: Option<Opened>,
@@ -51,6 +57,9 @@ pub struct Around {
 }
 
 enum Opened {
+    Find(Entity<Find>),
+    /// The tools, and which of them is chosen.
+    Tools(usize),
     Question(Question),
     Pairing(Pairing),
 }
@@ -140,6 +149,7 @@ impl Island {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            before: None,
             around: Around::default(),
             opened: None,
             notes: Vec::new(),
@@ -173,15 +183,25 @@ impl Island {
         .detach();
     }
 
+    fn remember_focus(&mut self, window: &Window, cx: &App) {
+        if self.opened.is_none() {
+            self.before = window.focused(cx);
+        }
+    }
+
     fn open(&mut self, opened: Opened, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_focus(window, cx);
         self.opened = Some(opened);
         self.focus.focus(window, cx);
         cx.notify();
     }
 
     /// Closes what the user opened, and gives the keyboard back to where they were.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.opened.take().is_some() {
+            if let Some(before) = self.before.take() {
+                before.focus(window, cx);
+            }
             cx.emit(DismissEvent);
             cx.notify();
         }
@@ -339,7 +359,8 @@ impl Render for Island {
             .with_animation(
                 ElementId::Name(format!("{face:?}").into()),
                 Animation::new(motion::APPEARS).with_easing(ease_out_quint()),
-                |content, share| content.opacity(share),
+                // What a key opened is there at once.
+                move |content, share| content.opacity(if is_open { 1.0 } else { share }),
             );
         let tones = *cx.tones();
         let is_card = shape.corner > 17.0;
@@ -376,7 +397,9 @@ impl Render for Island {
             .child(light::from_island(center, spread, &shines, cx).opacity(lamp))
             .when(is_open, |all| {
                 let away = div().id("away").absolute().inset_0().occlude();
-                all.child(away.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close(cx))))
+                all.child(
+                    away.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx))),
+                )
             })
             .children(bridge)
             .child(island)
@@ -393,6 +416,8 @@ impl Island {
     fn render_face(&mut self, face: Face, state: &State, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match face {
             Face::Opened => match &self.opened {
+                Some(Opened::Find(find)) => find.clone().into_any_element(),
+                Some(Opened::Tools(chosen)) => self.render_tools(*chosen, cx).into_any_element(),
                 Some(Opened::Question(question)) => question.render(&self.focus, cx).into_any_element(),
                 Some(Opened::Pairing(pairing)) => pairing.render(&self.focus, cx).into_any_element(),
                 None => div().into_any_element(),

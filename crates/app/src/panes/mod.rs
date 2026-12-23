@@ -12,7 +12,7 @@ mod notes;
 mod patch;
 mod proposal;
 mod review;
-mod terminal;
+pub mod terminal;
 
 use std::rc::Rc;
 
@@ -22,23 +22,64 @@ use casterm_proto::{Pane, PaneContent};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
+use crate::window::commands::*;
+
 /// A pane that is opened by name, or by its letter after ⌘O.
 pub struct Tool {
     pub kind: Kind,
     pub name: &'static str,
     pub icon: IconName,
     pub letter: char,
+    /// Opens it, goes to the one the session has, or closes it.
+    pub command: fn() -> Box<dyn Action>,
 }
 
-pub const TOOLS: [Tool; 8] = [
-    Tool { kind: Kind::Terminal, name: "Terminal", icon: IconName::SquareTerminal, letter: 't' },
-    Tool { kind: Kind::Files, name: "Files", icon: IconName::Folder, letter: 'f' },
-    Tool { kind: Kind::Git, name: "Git", icon: IconName::GitBranch, letter: 'g' },
-    Tool { kind: Kind::Board, name: "Board", icon: IconName::SquareKanban, letter: 'b' },
-    Tool { kind: Kind::Notes, name: "Notes", icon: IconName::NotebookPen, letter: 'n' },
-    Tool { kind: Kind::Canvas, name: "Canvas", icon: IconName::PencilRuler, letter: 'c' },
-    Tool { kind: Kind::Browser, name: "Web browser", icon: IconName::Globe, letter: 'w' },
-    Tool { kind: Kind::Debug, name: "Debugger", icon: IconName::Bug, letter: 'd' },
+pub const TOOLS: [Tool; 9] = [
+    Tool {
+        kind: Kind::Terminal,
+        name: "Terminal",
+        icon: IconName::SquareTerminal,
+        letter: 't',
+        command: || Box::new(SplitRight),
+    },
+    Tool { kind: Kind::Files, name: "Files", icon: IconName::Folder, letter: 'f', command: || Box::new(OpenFiles) },
+    Tool { kind: Kind::Git, name: "Git", icon: IconName::GitBranch, letter: 'g', command: || Box::new(OpenGit) },
+    Tool {
+        kind: Kind::Review,
+        name: "Review",
+        icon: IconName::FileDiff,
+        letter: 'r',
+        command: || Box::new(OpenReview),
+    },
+    Tool {
+        kind: Kind::Board,
+        name: "Board",
+        icon: IconName::SquareKanban,
+        letter: 'b',
+        command: || Box::new(OpenBoard),
+    },
+    Tool {
+        kind: Kind::Notes,
+        name: "Notes",
+        icon: IconName::NotebookPen,
+        letter: 'n',
+        command: || Box::new(OpenNotes),
+    },
+    Tool {
+        kind: Kind::Canvas,
+        name: "Canvas",
+        icon: IconName::PencilRuler,
+        letter: 'c',
+        command: || Box::new(OpenCanvas),
+    },
+    Tool {
+        kind: Kind::Browser,
+        name: "Browser",
+        icon: IconName::Globe,
+        letter: 'w',
+        command: || Box::new(OpenBrowser),
+    },
+    Tool { kind: Kind::Debug, name: "Debugger", icon: IconName::Bug, letter: 'd', command: || Box::new(OpenDebugger) },
 ];
 
 pub fn icon(content: &PaneContent) -> IconName {
@@ -46,7 +87,6 @@ pub fn icon(content: &PaneContent) -> IconName {
         return IconName::Play;
     }
     match content.kind() {
-        Kind::Review => IconName::FileDiff,
         Kind::Proposal => IconName::FilePen,
         kind => TOOLS.iter().find(|tool| tool.kind == kind).map_or(IconName::FileCode, |tool| tool.icon),
     }

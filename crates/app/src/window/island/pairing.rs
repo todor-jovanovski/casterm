@@ -29,22 +29,22 @@ impl Pairing {
         let tones = *cx.tones();
         let address = url.split('#').next().unwrap_or_default().to_owned();
         let small = |words: String, color| div().text_size(px(12.0)).text_center().text_color(color).child(words);
-        let copy = pill("copy", "Copy link", Pill::Soft).large().on_click(cx.listener(move |this, _, _, cx| {
+        let copy = pill("copy", "Copy link", Pill::Soft).large().on_click(cx.listener(move |this, _, window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-            this.close(cx);
+            this.close(window, cx);
         }));
-        let off = pill("off", "Turn off", Pill::Soft).large().on_click(cx.listener(|this, _, _, cx| {
+        let off = pill("off", "Turn off", Pill::Soft).large().on_click(cx.listener(|this, _, window, cx| {
             request(Request::RemoteOff, cx);
-            this.close(cx);
+            this.close(window, cx);
         }));
         let warning = "Whoever has this code can type into your terminals. The connection is not encrypted, so use it over \
                        Tailscale or a network you trust.";
         card(px(320.0))
             .items_center()
             .track_focus(focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close(cx);
+                    this.close(window, cx);
                     cx.stop_propagation();
                 }
             }))

@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::hub::{request, state};
-use super::palette::Mode;
+use super::island::Mode;
 use super::theme::ActiveTones;
 use super::top::{DraggedTab, HEIGHT};
 use super::workspace::{Workspace, rename_session};
@@ -64,9 +64,8 @@ impl Workspace {
                     )
                     .child(
                         section("Sessions", cx).justify_between().child(
-                            icon_button("open-folder", IconName::Plus, "Open a folder").on_click(
-                                cx.listener(|this, _, window, cx| this.show_palette(Mode::Folders, window, cx)),
-                            ),
+                            icon_button("open-folder", IconName::Plus, "Open a folder")
+                                .on_click(cx.listener(|this, _, window, cx| this.find(Mode::Folders, window, cx))),
                         ),
                     )
                     .child(v_flex().gap(px(2.0)).children(sessions)),

@@ -261,6 +261,10 @@ pub enum Request {
         #[arg(long, value_enum, default_value = "right")]
         #[serde(default)]
         side: Side,
+        /// Opens it beside everything in the tab, rather than beside the pane alone.
+        #[arg(long)]
+        #[serde(default)]
+        whole: bool,
         #[command(flatten)]
         #[serde(flatten)]
         open: Open,

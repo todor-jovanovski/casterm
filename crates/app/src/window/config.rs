@@ -76,7 +76,7 @@ pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional
 
 [window]
 # appearance = "dark"            # dark, light or system
-# theme = "dusk"                 # the dark one; Choose theme, in Find action (cmd-k), lists them all
+# theme = "dusk"                 # the dark one; Choose theme, in Find anything (cmd-k), lists them all
 # light-theme = "day"
 # font = "CommitMono"
 # font-size = 12.5
@@ -85,7 +85,7 @@ pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional
 # option-as-alt = true
 # open-links = true              # websites open in Casterm's browser
 
-# Chords and actions; Find action (cmd-k) lists the actions and their chords.
+# Chords and actions; Find anything (cmd-k) lists the actions and their chords.
 [keys]
 # "cmd-shift-g" = "open-git"
 

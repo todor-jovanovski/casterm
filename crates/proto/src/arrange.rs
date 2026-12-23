@@ -37,6 +37,14 @@ impl State {
         Ok(tab)
     }
 
+    /// Puts a pane that is in no tab yet beside everything in the tab of another one.
+    pub fn put_at_edge(&mut self, target: PaneId, side: Side, pane: PaneId) -> Result<&mut Tab> {
+        let tab = self.tab_of(target)?;
+        tab.layout.insert_at_edge(side, pane);
+        tab.zoomed = None;
+        Ok(tab)
+    }
+
     /// Moves a pane beside another one, in whichever tab that is.
     pub fn move_pane(&mut self, pane: PaneId, target: PaneId, side: Side) -> Result<()> {
         ensure!(pane != target, "a pane cannot move beside itself");

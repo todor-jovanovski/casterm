@@ -7,6 +7,7 @@ use gpui_kit::*;
 use super::faces::{card, headline};
 use super::{Island, Opened};
 use crate::ui::{Pill, pill};
+use crate::window::commands::ISLAND;
 use crate::window::theme::ActiveTones;
 
 pub struct Question {
@@ -44,13 +45,14 @@ impl Question {
         let tones = *cx.tones();
         let buttons = self.choices.iter().copied().chain([LEAVE]).enumerate().map(|(index, words)| {
             let kind = if index == 0 { Pill::Main } else { Pill::Soft };
-            let button =
-                pill(words, words, kind).large().on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)));
+            let button = pill(words, words, kind)
+                .large()
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
             let ring = vec![BoxShadow::new(px(0.0), px(0.0), tones.asks.light.opacity(0.6)).spread_radius(px(2.0))];
             div().rounded_full().when(index == self.chosen && index > 0, |it| it.shadow(ring)).child(button)
         });
         card(px(480.0))
-            .key_context("Question")
+            .key_context(ISLAND)
             .track_focus(focus)
             .on_key_down(cx.listener(Island::key_in_question))
             .child(headline(self.question.clone()).mt(px(3.0)))
@@ -60,25 +62,25 @@ impl Question {
 }
 
 impl Island {
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Opened::Question(question)) = &self.opened
             && index < question.choices.len()
         {
             let _ = question.choose.try_send(index);
         }
-        self.close(cx);
+        self.close(window, cx);
     }
 
-    fn key_in_question(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_in_question(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Opened::Question(question)) = &mut self.opened else { return };
         let last = question.choices.len();
         let step = |by: usize| (question.chosen + by) % (last + 1);
         match (event.keystroke.key.as_str(), event.keystroke.modifiers.shift) {
             ("enter", _) => {
                 let chosen = question.chosen;
-                self.choose(chosen, cx);
+                self.choose(chosen, window, cx);
             }
-            ("escape", _) => self.close(cx),
+            ("escape", _) => self.close(window, cx),
             ("tab", false) | ("right", _) => question.chosen = step(1),
             ("tab", true) | ("left", _) => question.chosen = step(last),
             _ => return,

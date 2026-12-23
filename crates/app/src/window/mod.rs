@@ -9,7 +9,6 @@ mod kept;
 mod light;
 mod menus;
 mod motion;
-mod palette;
 mod places;
 mod sidebar;
 pub mod text_scale;

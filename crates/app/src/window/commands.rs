@@ -1,4 +1,4 @@
-//! Everything the user can do by name or by chord. A command is one line here: its action, its title in the palette
+//! Everything the user can do by name or by chord. A command is one line here: its action, its title in Find
 //! and its chords. JetBrains' chords where an IDE has the command, a terminal's where terminals do.
 
 /// The kit's own, so that they do in a terminal what they do in text and on web pages.
@@ -44,7 +44,8 @@ pub const TERMINAL: &str = "Terminal";
 pub const EDITOR: &str = "CodeEditor";
 pub const REVIEW: &str = "Review";
 pub const PROPOSAL: &str = "Proposal";
-pub const PALETTE: &str = "Palette";
+/// What the user opened in the island, which has Tab for itself.
+pub const ISLAND: &str = "Island";
 pub const BROWSER: &str = "Browser";
 /// Every key without ⌘ is the program's in a terminal, but for Ctrl+Tab.
 const BUT_TERMINAL: &str = "!Terminal";
@@ -69,7 +70,7 @@ commands! {
         SelectAll "select-all" "Select all" Some(NOT_THE_KITS), ["cmd-a"];
     }
 
-    ShowPalette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
+    FindAnything "palette" "Find anything" None, ["cmd-k", "cmd-shift-a"];
     GoToFile "go-to-file" "Go to file" None, ["cmd-p", "cmd-shift-o"];
     FindInFiles "find-in-files" "Find in files" None, ["cmd-shift-f"];
     Cast "cast" "Cast a pane: open anything beside this one" None, ["cmd-o"];
@@ -101,6 +102,7 @@ commands! {
     ToggleSidebar "toggle-sidebar" "Show or hide the sidebar" None, ["cmd-\\"];
 
     OpenGit "open-git" "Open git" None, ["cmd-shift-g", "cmd-9"];
+    OpenReview "open-review" "Review what changed since the last commit" None, [];
     OpenFiles "open-files" "Open files" None, ["cmd-shift-e"];
     OpenBoard "open-board" "Open board" None, ["cmd-shift-b"];
     OpenNotes "open-notes" "Open notes" None, ["cmd-shift-m"];
@@ -167,7 +169,7 @@ pub struct GoToTab(pub usize);
 pub struct GoToSession(pub usize);
 
 /// What the kit has keys do in the whole window: go to the next control or the one before, open a menu, and copy where
-/// Ctrl does that. In a terminal its program gets them, and in the palette the focus stays.
+/// Ctrl does that. In a terminal its program gets them, and in the island the focus stays.
 const KITS_KEYS: [&str; 4] = ["tab", "shift-tab", "shift-f10", "ctrl-c"];
 
 /// The kit's own bindings, as it left them.
@@ -184,7 +186,7 @@ pub fn bind(config: &Config, cx: &mut App) {
     }
     let mut bindings = cx.global::<KitsBindings>().0.clone();
     for chord in KITS_KEYS {
-        bindings.extend(bindings_of(chord, NoAction.boxed_clone(), Some("Terminal || Palette"), cx));
+        bindings.extend(bindings_of(chord, NoAction.boxed_clone(), Some("Terminal || Island"), cx));
     }
     for command in COMMANDS {
         for chord in command.chords {

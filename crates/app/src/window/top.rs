@@ -16,7 +16,7 @@ use gpui_kit::*;
 use super::commands::{Cast, NewTerminal, SplitRight, ToggleSidebar};
 use super::hub::{Hub, request, state};
 use super::light::{glow, placed};
-use super::motion;
+use super::motion::{self, fade};
 use super::sidebar::WIDTH as SIDE;
 use super::theme::ActiveTones;
 use super::tiles::DraggedPane;
@@ -154,6 +154,8 @@ impl Workspace {
             command_button("cast", IconName::Blocks, "Open a tool", Cast),
         ];
         let hidden = buttons.len() - parts.buttons;
+        // What the user opens in the island lies over the tabs.
+        let covered = fade("covered", self.island.read(cx).is_open(), motion::QUICK, window, cx);
         h_flex()
             .id("top")
             .absolute()
@@ -176,11 +178,12 @@ impl Workspace {
                 command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar).size(px(BUTTON)),
             ))
             .children(session)
-            .child(strip)
+            .child(strip.opacity(1.0 - covered))
             .child(
                 div()
                     .absolute()
                     .left(plus)
+                    .opacity(1.0 - covered)
                     .child(command_button("new-tab", IconName::Plus, "New terminal", NewTerminal).size(px(BUTTON))),
             )
             .child(
@@ -199,7 +202,7 @@ impl Workspace {
         shown: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Div {
         (self.strip.left, self.strip.width) = (x.into(), shown);
         let held = self.strip.held.as_ref().map(|held| (held.id, held.x));
         let mut order: Vec<&Drawn> = tabs.iter().collect();

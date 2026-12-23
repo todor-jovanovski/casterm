@@ -117,7 +117,7 @@ impl Core {
             session.tabs.iter().find(|tab| tab.name.as_deref() == Some(TAB))?.layout.panes().last().copied()
         });
         match runs {
-            Some(last) => self.split(Some(last), Side::Right, open),
+            Some(last) => self.split(Some(last), Side::Right, false, open),
             None => self.new_tab(session, None, Some(TAB.into()), open),
         }
     }

@@ -335,6 +335,16 @@ pub fn go_to(pane: PaneId, cx: &mut App) {
     hub::focus(pane, cx);
 }
 
+/// Takes the user to a session, in the window they are in if that has any of it.
+pub fn go_to_session(session: SessionId, cx: &mut App) {
+    // Deferred, since the window may be in the middle of a key or a click.
+    cx.defer(move |cx| {
+        if let Some(users) = users(cx) {
+            users.update(cx, |it, _, cx| it.go_to_session(session, cx));
+        }
+    });
+}
+
 /// Opens something for the user and takes them there, which may be in another window.
 pub fn open(wanted: Request, cx: &mut App) {
     let opened = ask(wanted, cx);
@@ -344,8 +354,8 @@ pub fn open(wanted: Request, cx: &mut App) {
             Ok(opened) => {
                 if let Some(pane) = opened["pane"].as_u64() {
                     go_to(pane, cx);
-                } else if let Some((session, users)) = opened["session"].as_u64().zip(users(cx)) {
-                    users.update(cx, |it, _, cx| it.go_to_session(session, cx));
+                } else if let Some(session) = opened["session"].as_u64() {
+                    go_to_session(session, cx);
                 }
             }
             Err(error) => fail(error, cx),
@@ -913,6 +923,25 @@ mod tests {
         // Nobody works in this one.
         desk.press("cmd-shift-w");
         assert_eq!(desk.own(0), [21]);
+    }
+
+    #[test]
+    fn what_is_opened_in_the_island_gives_the_keyboard_back() {
+        let mut desk = Desk::new();
+        let focused = |desk: &mut Desk| desk.within(0, |_, window, cx| window.focused(cx));
+        let before = focused(&mut desk);
+        assert!(before.is_some());
+        for (keys, closes) in
+            [("cmd-k", "escape"), ("cmd-k n e w", "escape escape"), ("cmd-o", "cmd-o"), ("cmd-p", "cmd-p")]
+        {
+            desk.press(keys);
+            assert!(desk.within(0, |it, _, cx| it.island.read(cx).is_open()) && focused(&mut desk) != before, "{keys}");
+            desk.press(closes);
+            assert!(
+                !desk.within(0, |it, _, cx| it.island.read(cx).is_open()) && focused(&mut desk) == before,
+                "{keys}"
+            );
+        }
     }
 
     #[test]
