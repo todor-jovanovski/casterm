@@ -205,7 +205,7 @@ Springs have a response and a damping, as GPUI Kit's `Spring` takes them.
 | ⌘↩ | The first answer to the question in your pane, or else to the one that has waited longest |
 | ⌘J | Go to the agent that waits |
 
-⌘↩ does so where it has no meaning yet: it sends the selection in an editor and in changes, accepts an edit an agent proposes, and commits in git.
+⌘↩ does so where it has no meaning yet: it sends the selection in an editor and in changes, accepts an edit an agent proposes, commits in git, and finishes a card on the board.
 
 ## Questions
 
