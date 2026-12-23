@@ -11,6 +11,17 @@ pub struct Repo {
     pub root: PathBuf,
 }
 
+/// What the user may have set that would change how git's output reads.
+const SETTINGS: [&str; 7] = [
+    "core.quotePath=false",
+    "color.ui=false",
+    "color.diff=false",
+    "diff.noprefix=false",
+    "diff.mnemonicPrefix=false",
+    "diff.srcPrefix=a/",
+    "diff.dstPrefix=b/",
+];
+
 impl Repo {
     pub fn at(path: &Path) -> Result<Self> {
         let root = crate::checkout(path).with_context(|| format!("{} is in no git repository", path.display()))?;
@@ -22,9 +33,27 @@ impl Repo {
     }
 
     fn run_with(&self, arguments: &[&str], input: Option<&str>) -> Result<String> {
-        let mut child = Command::new("git")
-            // Reading must not hold the lock an agent's own git is waiting for.
-            .args(["--no-optional-locks", "-c", "core.quotePath=false", "-c", "color.ui=false"])
+        let output = self.output(arguments, input.map(str::as_bytes), None)?;
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    /// Runs git and gives what it printed, byte for byte. With an index of its own, it leaves the user's alone and takes
+    /// paths as they are, without wildcards.
+    pub(crate) fn output(&self, arguments: &[&str], input: Option<&[u8]>, index: Option<&Path>) -> Result<Vec<u8>> {
+        let mut git = Command::new("git");
+        // Reading must not hold the lock an agent's own git is waiting for.
+        git.arg("--no-optional-locks");
+        for setting in SETTINGS {
+            git.args(["-c", setting]);
+        }
+        // A git hook that starts Casterm hands these on.
+        for of_another in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+            git.env_remove(of_another);
+        }
+        if let Some(index) = index {
+            git.env("GIT_INDEX_FILE", index).env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        let mut child = git
             .args(arguments)
             .current_dir(&self.root)
             .env("LC_ALL", "C.UTF-8")
@@ -36,7 +65,7 @@ impl Repo {
             .spawn()
             .context("git does not start")?;
         if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-            stdin.write_all(input.as_bytes())?;
+            stdin.write_all(input)?;
         }
         let output = child.wait_with_output()?;
         if !output.status.success() {
@@ -45,7 +74,7 @@ impl Repo {
             let why = if error.trim().is_empty() { said.trim() } else { error.trim() };
             bail!("{why}");
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     }
 
     fn with_paths(&self, arguments: &[&str], paths: &[&str]) -> Result<()> {

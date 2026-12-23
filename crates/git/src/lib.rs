@@ -6,6 +6,7 @@
 mod diff;
 mod graph;
 mod log;
+mod review;
 mod run;
 mod status;
 
@@ -17,6 +18,7 @@ use anyhow::{Context, Result, bail};
 pub use diff::{DiffLine, FileDiff, Hunk, Origin, parse_diff};
 pub use graph::{GraphRow, Link, graph};
 pub use log::{Branch, Commit, Refs, Stash};
+pub use review::{Changed, Reverted, Review, Undo};
 pub use run::Repo;
 pub use status::{Change, ChangeKind, Operation, Status};
 

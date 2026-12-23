@@ -13,6 +13,5 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-
-[dev-dependencies]
+similar.workspace = true
 tempfile.workspace = true
