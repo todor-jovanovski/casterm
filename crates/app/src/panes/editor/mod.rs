@@ -8,6 +8,7 @@ mod marks;
 mod places;
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use casterm_lang::Language;
@@ -22,6 +23,8 @@ use lsp_types::TextEdit;
 
 use self::file::{Content, OpenFile, TextFile, Trouble};
 pub use self::file::{editor_for, highlight_of, read, wraps};
+use super::code::Picture;
+use super::terminal::letters_at;
 use crate::ui::{Pill, icon_button, nothing, pill};
 use crate::window::commands::*;
 use crate::window::config::Config;
@@ -41,6 +44,8 @@ pub struct EditorPane {
     here: usize,
     /// Where the user is, as the daemon was told.
     location: Option<Location>,
+    /// The lines that were in view when the user stepped back.
+    picture: Option<Rc<Picture>>,
     _location: Task<()>,
     _subscriptions: [Subscription; 4],
 }
@@ -54,6 +59,7 @@ pub struct Left {
 }
 
 const MOST_HISTORY: usize = 100;
+const BAR: Pixels = px(32.0);
 /// A cursor that moves on within this time was nowhere.
 const STAYS: Duration = Duration::from_millis(100);
 
@@ -100,6 +106,7 @@ impl EditorPane {
             history: left.history,
             here: left.here,
             location: None,
+            picture: None,
             _location: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -196,6 +203,35 @@ impl EditorPane {
             }
             _ => {}
         }
+    }
+
+    /// Keeps the lines that are in view, for when the pane is seen from above.
+    pub fn take_picture(&mut self, cx: &App) {
+        let config = &cx.global::<Config>().window;
+        self.picture = self.text().and_then(|text| {
+            let editor = text.editor.read(cx);
+            let line_height = editor.line_height()?;
+            let row = (-editor.scroll_y_f64() / f64::from(f32::from(line_height))) as usize;
+            let first = editor.display_map().display_row_to_buffer_line(row);
+            let lines = Picture::of(editor.text(), highlight_of(&text.intelligence.path), first, cx);
+            let size = cx.global::<TextScale>().code(config);
+            Some(Rc::new(Picture::new(
+                lines,
+                editor.text_origin_offset()?,
+                line_height,
+                size,
+                config.font.clone().into(),
+            )))
+        });
+    }
+
+    /// The lines that were in view, at a scale and below the bar.
+    pub fn picture(&self, scale: f32) -> Option<AnyElement> {
+        let picture = self.picture.clone()?;
+        let paint = move |bounds, (), window: &mut Window, cx: &mut App| {
+            picture.paint(bounds, scale, letters_at(scale), window, cx);
+        };
+        Some(div().size_full().pt(BAR * scale).child(canvas(|_, _, _| (), paint).size_full()).into_any_element())
     }
 
     fn position(&self, path: &Path) -> Option<usize> {
@@ -437,7 +473,7 @@ impl EditorPane {
         };
         h_flex()
             .flex_none()
-            .h(px(32.0))
+            .h(BAR)
             .px_1()
             .gap_2()
             .border_b_1()

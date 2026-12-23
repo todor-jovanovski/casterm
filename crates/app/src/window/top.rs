@@ -13,7 +13,7 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::commands::{Cast, NewTerminal, SplitRight, ToggleSidebar};
+use super::commands::{Cast, NewTerminal, SeeAll, SplitRight, ToggleSidebar};
 use super::hub::{Hub, request, state};
 use super::light::{glow, placed};
 use super::motion::{self, fade};
@@ -29,7 +29,7 @@ pub const HEIGHT: Pixels = px(54.0);
 const SPACE: f32 = 4.0;
 const BUTTON: f32 = 30.0;
 /// How many buttons there are at the right end where there is room for all.
-const BUTTONS: usize = 2;
+const BUTTONS: usize = 3;
 /// Where the window's own buttons are, and where what comes after them begins.
 pub const WINDOWS_BUTTONS: Point<Pixels> = point(px(17.0), px(21.0));
 const AFTER_WINDOWS_BUTTONS: f32 = 87.0;
@@ -125,8 +125,8 @@ impl Workspace {
         let all = tabs.iter().map(|tab| tab.width + BETWEEN_TABS).sum::<f32>();
         let session = f32::from(width_of(name.clone(), FontWeight::SEMIBOLD, window, cx)).ceil() + 34.0;
         let first = if window.is_fullscreen() { 14.0 } else { AFTER_WINDOWS_BUTTONS };
-        let start = if self.sidebar.is_open { f32::from(SIDE) + 15.0 } else { first + BUTTON + 2.0 * SPACE };
-        let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.sidebar.is_open);
+        let start = if self.is_beside() { f32::from(SIDE) + 15.0 } else { first + BUTTON + 2.0 * SPACE };
+        let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.is_beside());
         self.room = parts.room;
 
         let ground = *cx.tones();
@@ -152,10 +152,12 @@ impl Workspace {
         let buttons = [
             command_button("split", IconName::Columns2, "Split right", SplitRight),
             command_button("cast", IconName::Blocks, "Open a tool", Cast),
+            command_button("above", IconName::LayoutGrid, "See every session", SeeAll).selected(self.above.is_open),
         ];
         let hidden = buttons.len() - parts.buttons;
         // What the user opens in the island lies over the tabs.
-        let covered = fade("covered", self.island.read(cx).is_open(), motion::QUICK, window, cx);
+        let covered = fade("covered", self.island.read(cx).is_open() || self.above.is_open, motion::QUICK, window, cx);
+        let is_above = fade("is-above", self.above.is_open, motion::QUICK, window, cx);
         h_flex()
             .id("top")
             .absolute()
@@ -174,10 +176,10 @@ impl Workspace {
             .on_drop(|dragged: &DraggedPane, _, cx| request(Request::PaneToTab { pane: dragged.id }, cx))
             .on_drag_move(cx.listener(Self::drag_tab))
             .on_drop(cx.listener(Self::drop_tab))
-            .child(div().absolute().left(px(first)).child(
+            .child(div().absolute().left(px(first)).opacity(1.0 - is_above).child(
                 command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar).size(px(BUTTON)),
             ))
-            .children(session)
+            .children(session.map(|session| session.opacity(1.0 - is_above)))
             .child(strip.opacity(1.0 - covered))
             .child(
                 div()

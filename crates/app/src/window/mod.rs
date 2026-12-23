@@ -1,5 +1,6 @@
 //! The windows: sessions on the left, tabs on top, and panes as tiles.
 
+mod above;
 mod agents;
 pub mod commands;
 pub mod config;

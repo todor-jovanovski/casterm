@@ -47,6 +47,7 @@ pub fn show(cx: &App) {
         ]),
         Menu::new("View").items([
             item(FindAnything),
+            item(SeeAll),
             item(ToggleSidebar),
             line(),
             item(SplitRight),

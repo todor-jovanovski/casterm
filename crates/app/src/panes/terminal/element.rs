@@ -37,13 +37,18 @@ impl Metrics {
 }
 
 impl Metrics {
-    /// Those of a terminal drawn small. Cells take the exact scale, so that all of it fits. Letters come in sizes a tenth
-    /// apart, or each step of a zoom would have to make all of them anew.
+    /// Those of a terminal drawn small. Cells take the exact scale, so that all of it fits.
     fn scaled(self, scale: f32) -> Self {
-        const STEP: f32 = 0.9;
-        let letters = if scale < 0.999 { STEP.powf((scale.ln() / STEP.ln()).round()) } else { 1.0 };
+        let letters = letters_at(scale);
         Self { cell: self.cell.map(|length| length * scale), font: self.font, font_size: self.font_size * letters }
     }
+}
+
+/// How large letters are at a scale. They come in sizes a tenth apart, or each step of a zoom would have to make all of
+/// them anew.
+pub fn letters_at(scale: f32) -> f32 {
+    const STEP: f32 = 0.9;
+    if scale < 0.999 { STEP.powf((scale.ln() / STEP.ln()).round()) } else { 1.0 }
 }
 
 fn color(rgb: Rgb) -> Hsla {

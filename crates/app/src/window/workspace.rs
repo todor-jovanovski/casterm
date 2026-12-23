@@ -13,11 +13,13 @@ use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::*;
 use serde_json::Value;
 
+use super::above::Above;
 use super::agents;
 use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
 use super::island::{Around, Island, Mode, Note};
+use super::motion::{self, fade};
 use super::sidebar::{self, Sidebar};
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
@@ -37,6 +39,7 @@ pub struct Workspace {
     focus_watches: HashMap<PaneId, Subscription>,
     pub island: Entity<Island>,
     pub sidebar: Sidebar,
+    pub above: Above,
     pub drawn: Drawn,
     pub strip: Strip,
     /// Where the island's room begins in the top, and how wide it is.
@@ -84,6 +87,7 @@ impl Workspace {
             focus_watches: HashMap::new(),
             island,
             sidebar: Sidebar::default(),
+            above: Above::new(cx),
             drawn: Drawn::default(),
             strip: Strip::default(),
             room: (0.0, 0.0),
@@ -242,6 +246,7 @@ impl Workspace {
                 self.title = title;
             }
         }
+        self.follow_from_above(window, cx);
         self.follow_focus(window, cx);
         cx.notify();
     }
@@ -249,7 +254,7 @@ impl Workspace {
     /// Puts the window's focus where the user is in its tab.
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.pane(cx);
-        if focused == self.focused || self.island.read(cx).is_open() {
+        if focused == self.focused || self.island.read(cx).is_open() || self.above.is_open {
             return;
         }
         if let Some(view) = focused.and_then(|pane| self.pane_view(pane, window, cx)) {
@@ -259,7 +264,7 @@ impl Workspace {
     }
 
     /// Gives the keyboard back to the pane the user is in.
-    fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = None;
         self.follow_focus(window, cx);
     }
@@ -281,6 +286,26 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Whether the sidebar is beside the panes. From above it steps aside, since every session is in view then.
+    pub fn is_beside(&self) -> bool {
+        self.sidebar.is_open && !self.above.is_open
+    }
+
+    /// Has editors and browsers keep what is in view, to be drawn small.
+    pub fn take_pictures(&self, cx: &mut Context<Self>) {
+        for editor in self.views.values().filter_map(|view| view.as_a::<EditorPane>()) {
+            editor.update(cx, |editor, cx| editor.take_picture(cx));
+        }
+        for browser in self.views.values().filter_map(|view| view.as_a::<BrowserPane>()) {
+            browser.update(cx, |browser, cx| browser.take_picture(cx));
+        }
+    }
+
+    /// A pane's view, if it was shown before.
+    pub fn known_view(&self, id: PaneId) -> Option<PaneView> {
+        self.views.get(&id).cloned()
     }
 
     /// A pane's view, made as it is first shown.
@@ -541,6 +566,7 @@ impl Workspace {
             PreviousSession => |this, _window, cx| this.step_session(-1, cx);
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
             Answer => |this, _window, cx| this.let_go_on(cx);
+            SeeAll => |this, window, cx| this.toggle_above(window, cx);
             ToggleSidebar => |this, _window, cx| {
                 this.sidebar.is_open = !this.sidebar.is_open;
                 windows::keep_soon(cx);
@@ -630,15 +656,20 @@ impl Render for Workspace {
         self.follow_focus(window, cx);
         let state = state(cx);
         let tab = self.here(&state, cx).map(|(_, tab)| tab);
-        let shown = tab.map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
+        // How far the user has stepped back, which is none once they are in a tab again.
+        let away = fade("away", self.above.is_open, motion::STEP, window, cx);
+        let is_in = away == 0.0 && !self.above.is_open;
+        let shown = tab.filter(|_| is_in).map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
         let view = window.viewport_size();
-        let left = if self.sidebar.is_open { sidebar::WIDTH } else { GAP };
+        let left = if self.is_beside() { sidebar::WIDTH } else { GAP };
         let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - GAP));
-        let tiles = tab.map(|tab| self.render_tiles(tab, space, window, cx));
+        let tiles = tab.filter(|_| is_in).map(|tab| self.render_tiles(tab, space, window, cx));
+        let above = (!is_in).then(|| self.render_above(away, window, cx));
+        let sessions = self.above.is_open.then(|| self.sessions(&state, cx).len());
         let sidebar = self.render_sidebar(window, cx);
         let top = self.render_top(window, cx).into_any_element();
-        let around = Around { room: self.room, is_beside: self.sidebar.is_open, pane: self.pane(cx) };
+        let around = Around { room: self.room, is_beside: self.is_beside(), sessions, pane: self.pane(cx) };
         self.island.update(cx, |island, _| island.stand(around));
         // A click beside the panes leaves the keyboard where it is.
         let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());
@@ -650,6 +681,7 @@ impl Render for Workspace {
             .text_color(cx.tones().cool.text)
             .text_size(cx.theme().font_size)
             .children(tiles)
+            .children(above)
             .children(sidebar)
             .child(top)
             // Deferred, so they are drawn over web pages too.

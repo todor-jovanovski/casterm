@@ -53,8 +53,12 @@ wry.workspace = true
 
 # What a web page needs to lie in its pane like everything else, as the system draws it.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
 objc2-quartz-core.workspace = true
+objc2-web-kit.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

@@ -24,7 +24,7 @@ use crate::ui::{DragLabel, icon_button};
 /// The space between panes, and around them.
 pub const GAP: Pixels = px(10.0);
 pub const CORNER: Pixels = px(14.0);
-const HEADER: Pixels = px(38.0);
+pub const HEADER: Pixels = px(38.0);
 
 /// The panes of the tab that shows, as they were last drawn.
 #[derive(Default)]
@@ -45,6 +45,33 @@ pub struct Resizing {
 pub struct DraggedPane {
     pub id: PaneId,
     title: SharedString,
+}
+
+/// A pane's frame, as far in the light as it is `lit`, with what is around it.
+pub struct Sheet {
+    pub frame: Bounds<Pixels>,
+    pub corner: Pixels,
+    pub lit: f32,
+    pub around: Vec<BoxShadow>,
+    /// A line of light in it.
+    pub edge: Option<BoxShadow>,
+}
+
+impl Sheet {
+    pub fn render(self, content: impl IntoElement, cx: &App) -> Div {
+        let Self { frame, corner, lit, around, edge } = self;
+        let tones = cx.tones();
+        let layer = || div().absolute().inset_0().rounded(corner);
+        let surface = |fall: Fall<Hsla>, brink: f32| layer().bg(fall.paint()).shadow(vec![light::brink(brink)]);
+        let (shade, light) = if tones.dark { (0.045, 0.13) } else { (0.4, 0.4) };
+        placed(frame)
+            .rounded(corner)
+            .shadow(around)
+            .child(surface(tones.shade, shade))
+            .child(surface(tones.lit, light).opacity(lit))
+            .children(edge.map(|edge| layer().shadow(vec![edge])))
+            .child(layer().overflow_hidden().child(content))
+    }
 }
 
 /// How a pane is drawn: where it belongs, whether it has the user, and whether another one fills the tab.
@@ -186,32 +213,15 @@ impl Workspace {
         let mut around = light::shadow_of_lit(aside, lit, cx);
         around.extend(asks.then(|| light::behind_asking(cx)));
         let held = if self.held_pane(cx) == Some(pane) { 0.5 } else { 1.0 };
-        let sheet = |fall: Fall<Hsla>, brink: f32| {
-            div().absolute().inset_0().rounded(CORNER).bg(fall.paint()).shadow(vec![light::brink(brink)])
-        };
-        let brinks = if tones.dark { (0.045, 0.13) } else { (0.4, 0.4) };
-        let tile = placed(frame)
-            .id(id)
-            .rounded(CORNER)
-            .shadow(around)
-            .opacity(shown * held)
-            .child(sheet(tones.shade, brinks.0))
-            .child(sheet(tones.lit, brinks.1).opacity(lit))
-            .children(asks.then(|| {
-                let edge = light::edge(tones.asks.light.opacity(0.34));
-                div().absolute().inset_0().rounded(CORNER).shadow(vec![edge])
-            }))
-            .child(
-                div().absolute().inset_0().rounded(CORNER).overflow_hidden().child(
-                    v_flex()
-                        .w(place.size.width)
-                        .h(place.size.height)
-                        .opacity(shows)
-                        .text_color(tones.cool.text.blend(tones.plain.opacity(lit)))
-                        .children(header)
-                        .child(div().flex_1().min_h_0().child(view.view)),
-                ),
-            );
+        let edge = asks.then(|| light::edge(tones.asks.light.opacity(0.34)));
+        let content = v_flex()
+            .w(place.size.width)
+            .h(place.size.height)
+            .opacity(shows)
+            .text_color(tones.cool.text.blend(tones.plain.opacity(lit)))
+            .children(header)
+            .child(div().flex_1().min_h_0().child(view.view));
+        let tile = Sheet { frame, corner: CORNER, lit, around, edge }.render(content, cx).id(id).opacity(shown * held);
         Some(tile.into_any_element())
     }
 

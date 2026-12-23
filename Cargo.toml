@@ -20,6 +20,7 @@ casterm-server = { path = "crates/server" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
+block2 = "0.6.2"
 clap = { version = "4", features = ["derive", "env"] }
 encoding_rs = "0.8"
 flume = "0.12"
@@ -36,8 +37,11 @@ lsp-types = "0.97"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 notify = "9"
 nucleo-matcher = "0.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-quartz-core"] }
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSResponder", "NSView", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "WKSnapshotConfiguration", "WKWebView", "block2", "objc2-app-kit"] }
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"

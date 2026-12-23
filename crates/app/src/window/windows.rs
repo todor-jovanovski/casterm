@@ -946,6 +946,27 @@ mod tests {
     }
 
     #[test]
+    fn from_above_the_user_goes_to_what_they_choose_or_back() {
+        let mut desk = Desk::new();
+        let is_above = |desk: &mut Desk| desk.within(0, |it, _, _| it.above.is_open);
+        desk.press("cmd-e");
+        assert!(is_above(&mut desk));
+        desk.press("right down enter");
+        assert_eq!((is_above(&mut desk), desk.tabs(), desk.state.focused()), (false, vec![21], Some(210)));
+        desk.press("cmd-e up escape");
+        assert_eq!((is_above(&mut desk), desk.tabs()), (false, vec![21]));
+        // Whatever else takes them somewhere does so too.
+        desk.press("cmd-e cmd-alt-1");
+        assert_eq!((is_above(&mut desk), desk.tabs()), (false, vec![11]));
+        // The keyboard is back in the pane.
+        desk.press("cmd-d");
+        assert_eq!(desk.state.tab(11).unwrap().layout.panes().len(), 2);
+        // Below the last session is room for a new one.
+        desk.press("cmd-e down down down enter");
+        assert!(desk.within(0, |it, _, cx| it.island.read(cx).is_open()));
+    }
+
+    #[test]
     fn a_new_tab_shows_in_the_window_it_was_asked_for_in() {
         let mut desk = Desk::new();
         desk.press("cmd-d");

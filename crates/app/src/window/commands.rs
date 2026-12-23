@@ -102,6 +102,7 @@ commands! {
     RenameTab "rename-tab" "Rename tab" None, [];
     RenameSession "rename-session" "Rename session" None, [];
     CloseSession "close-session" "Close session" None, [];
+    SeeAll "see-all" "See every session from above, or go back in" None, ["cmd-e"];
     ToggleSidebar "toggle-sidebar" "Show or hide the sidebar" None, ["cmd-\\"];
 
     OpenGit "open-git" "Open git" None, ["cmd-shift-g", "cmd-9"];

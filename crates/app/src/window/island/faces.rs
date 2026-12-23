@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{Island, NARROW};
-use crate::ui::{elapsed, keys_of};
+use crate::ui::{elapsed, keys, keys_of};
 use crate::window::agents::{self, Offer};
 use crate::window::commands::{FindAnything, NextWaiting};
 use crate::window::config::Config;
@@ -33,6 +33,14 @@ pub fn agents_of(state: &State) -> Vec<&Pane> {
 fn session_of(pane: PaneId, state: &State) -> SharedString {
     let session = state.place(pane).and_then(|(session, _)| state.session(session));
     session.map(|session| session.name.clone()).unwrap_or_default().into()
+}
+
+pub fn render_above(sessions: usize, cx: &App) -> impl IntoElement + use<> {
+    let key = |key: &str| keys(&Keystroke { key: key.into(), ..Keystroke::default() }, cx);
+    let words = h_flex().gap(px(5.0)).text_color(cx.tones().ink.faint).child("Arrows to move,").child(key("enter"));
+    line("above")
+        .child(if sessions == 1 { "1 session".into() } else { format!("{sessions} sessions") })
+        .child(words.child("to go there"))
 }
 
 pub fn render_lost(cx: &App) -> impl IntoElement + use<> {

@@ -3,12 +3,14 @@
 mod board;
 pub mod browser;
 mod canvas;
+mod code;
 mod debugger;
 pub mod editor;
 mod files;
 mod git;
 mod inline;
 mod notes;
+mod page;
 mod patch;
 mod proposal;
 mod review;

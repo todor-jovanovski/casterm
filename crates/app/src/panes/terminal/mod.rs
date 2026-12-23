@@ -22,8 +22,8 @@ use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex};
 use gpui_kit::*;
 
-pub use self::element::SmallTerminal;
 use self::element::{Metrics, TerminalElement};
+pub use self::element::{SmallTerminal, letters_at};
 use self::find::Finding;
 use self::pointer::Held;
 use self::stream::Stream;

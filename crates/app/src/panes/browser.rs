@@ -1,5 +1,6 @@
 //! The browser pane: the system's web view, which the user browses in and agents read and act on.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use casterm_proto::{PaneContent, PaneId, Request};
@@ -9,14 +10,12 @@ use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::{Value, json};
-#[cfg(target_os = "macos")]
-use wry::WebViewExtMacOS as _;
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
+use super::page;
 use crate::ui::icon_button;
 use crate::window::commands::{BROWSER, Redo, SelectAll, Undo};
 use crate::window::hub::{fail, request};
-use crate::window::tiles::CORNER;
 use crate::window::windows;
 
 pub struct BrowserPane {
@@ -28,7 +27,11 @@ pub struct BrowserPane {
     loading: bool,
     /// How much of the page shows, which is less in the shade.
     shown: f32,
+    /// The page as it was in view last, to be seen from above.
+    picture: Option<Arc<RenderImage>>,
     focus: FocusHandle,
+    /// Takes the picture once the page has drawn itself.
+    _picture: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -41,6 +44,7 @@ enum News {
 }
 
 const BLANK: &str = "about:blank";
+pub const BAR: Pixels = px(38.0);
 const READ: &str = include_str!("browser.js");
 const EDIT: &str = r#"(key, shiftKey, command) => {
   let at = document.activeElement || document.body;
@@ -49,7 +53,7 @@ const EDIT: &str = r#"(key, shiftKey, command) => {
   const how = { metaKey: true, shiftKey, bubbles: true, cancelable: true, composed: true };
   if (at.dispatchEvent(new KeyboardEvent("keydown", { ...names, ...how }))) at.ownerDocument.execCommand(command);
 }"#;
-/// How long a click or typing may take to change the page before an agent reads it again.
+/// How long a click, typing or loading may take to change the page before it is looked at.
 const SETTLES: Duration = Duration::from_millis(350);
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 /// How often to look whether a page has loaded.
@@ -76,7 +80,7 @@ impl BrowserPane {
             });
         let page = match WebView::build(builder, window, cx) {
             Ok(page) => {
-                round(page.raw());
+                page::round(page.raw());
                 Some(cx.new(|_| page))
             }
             Err(error) => {
@@ -110,7 +114,9 @@ impl BrowserPane {
             title: String::new(),
             loading: false,
             shown: 1.0,
+            picture: None,
             focus,
+            _picture: Task::ready(()),
             _subscriptions: [entered, focused],
         };
         browser.go(&url, cx);
@@ -162,9 +168,28 @@ impl BrowserPane {
     pub fn dim(&mut self, shown: f32, cx: &App) {
         if let Some(page) = self.page.as_ref().filter(|_| self.shown != shown) {
             self.shown = shown;
-            #[cfg(target_os = "macos")]
-            page.read(cx).raw().webview().setAlphaValue(shown.into());
+            page::dim(page.read(cx).raw(), shown);
         }
+    }
+
+    /// Keeps the page as it is in view, for when its pane is seen from above, where the system cannot draw it.
+    pub fn take_picture(&self, cx: &mut Context<Self>) {
+        let Some(page) = self.page.as_ref().filter(|page| page.read(cx).visible()) else { return };
+        let (taken, picture) = flume::bounded(1);
+        page::picture(page.read(cx).raw(), move |png| drop(taken.try_send(png)));
+        cx.spawn(async move |this, cx| {
+            let Ok(png) = picture.recv_async().await else { return };
+            let picture = cx.background_spawn(async move { drawable(&png) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.picture = picture.or(this.picture.take());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn picture(&self) -> Option<Arc<RenderImage>> {
+        self.picture.clone()
     }
 
     fn hear(&mut self, news: News, cx: &mut Context<Self>) {
@@ -177,6 +202,10 @@ impl BrowserPane {
             News::Loaded(url) => {
                 self.loading = false;
                 self.url = url;
+                self._picture = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SETTLES).await;
+                    let _ = this.update(cx, |this, cx| this.take_picture(cx));
+                });
             }
             News::NewWindow(target) => {
                 return windows::open(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
@@ -264,21 +293,12 @@ impl BrowserPane {
     }
 }
 
-/// Gives a page the lower corners of the pane it fills.
-#[cfg(target_os = "macos")]
-fn round(page: &wry::WebView) {
-    use objc2_quartz_core::CACornerMask;
-    let view = page.webview();
-    view.setWantsLayer(true);
-    if let Some(layer) = view.layer() {
-        layer.setCornerRadius(f32::from(CORNER).into());
-        layer.setMaskedCorners(CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner);
-        layer.setMasksToBounds(true);
-    }
+/// A picture as the window draws it, with blue first.
+fn drawable(png: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::load_from_memory(png).ok()?.into_rgba8();
+    pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
-
-#[cfg(not(target_os = "macos"))]
-fn round(_: &wry::WebView) {}
 
 /// Has the page do something, if its pane is still there.
 async fn ask<T: 'static>(
@@ -381,7 +401,7 @@ impl Render for BrowserPane {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(38.0))
+                    .h(BAR)
                     .px_2()
                     .gap_1()
                     .border_b_1()

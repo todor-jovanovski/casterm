@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub use self::faces::agents_of;
-use self::faces::render_lost;
+use self::faces::{render_above, render_lost};
 use self::find::Find;
 pub use self::find::Mode;
 pub use self::note::Note;
@@ -53,6 +53,8 @@ pub struct Around {
     pub room: (f32, f32),
     /// Whether the sidebar is there, in which agents say and ask what they have to.
     pub is_beside: bool,
+    /// How many sessions there are while the user sees them from above.
+    pub sessions: Option<usize>,
     /// The pane the user is in, which needs nobody to speak for it.
     pub pane: Option<PaneId>,
 }
@@ -81,6 +83,8 @@ enum Face {
     Opened,
     /// The daemon is away, and with it every program.
     Lost,
+    /// Every session is in view.
+    Above,
     /// Something that happened.
     Note,
     /// A question in full, and what remains of it: one line.
@@ -98,6 +102,7 @@ enum Face {
 struct Reasons {
     is_open: bool,
     is_lost: bool,
+    is_above: bool,
     has_note: bool,
     is_pointed_at: bool,
     /// Whether the sidebar is there. What that tells, the island leaves out, so that nothing is said twice.
@@ -115,6 +120,7 @@ impl Reasons {
         match (self.asking, news) {
             _ if self.is_open => Face::Opened,
             _ if self.is_lost => Face::Lost,
+            _ if self.is_above => Face::Above,
             _ if self.has_note => Face::Note,
             (Some(asking), news) if self.is_pointed_at || news.is_some_and(|(pane, _)| pane == asking) => {
                 Face::Ask(asking)
@@ -220,6 +226,7 @@ impl Island {
         let reasons = Reasons {
             is_open: self.opened.is_some(),
             is_lost,
+            is_above: self.around.sessions.is_some(),
             has_note: !self.notes.is_empty(),
             is_pointed_at: self.pointing.is_there,
             is_beside: self.around.is_beside,
@@ -294,7 +301,7 @@ impl Island {
             (room + BEFORE + half, room + wide - AFTER - half)
         };
         Shape {
-            center: if face == Face::Opened { middle } else { middle.min(high).max(low) },
+            center: if matches!(face, Face::Opened | Face::Above) { middle } else { middle.min(high).max(low) },
             top: if is_below { BELOW_TOP } else { TOP },
             size: self.size,
             corner: if is_card || face == Face::Opened { 21.0 } else { 17.0 },
@@ -424,6 +431,7 @@ impl Island {
                 None => div().into_any_element(),
             },
             Face::Lost => render_lost(cx).into_any_element(),
+            Face::Above => render_above(self.around.sessions.unwrap_or_default(), cx).into_any_element(),
             Face::Note => self.render_note(window, cx).into_any_element(),
             Face::Ask(pane) => self.render_ask(pane, state, window, cx).into_any_element(),
             Face::Asking(pane) => self.render_asking(pane, state, cx).into_any_element(),

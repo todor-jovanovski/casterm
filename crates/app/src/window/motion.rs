@@ -14,6 +14,8 @@ pub const LAMP: Spring = pixels(500, 1.0);
 pub const DAWN: Spring = pixels(900, 1.0);
 /// The light, as it follows the user.
 pub const SHINE: Spring = pixels(380, 1.0);
+/// Stepping back, and in.
+pub const STEP: Spring = pixels(440, 0.95);
 /// Panes and the sidebar.
 pub const SHEET: Spring = pixels(320, 0.9);
 /// Tabs that make room for each other.

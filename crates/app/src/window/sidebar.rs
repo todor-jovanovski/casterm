@@ -71,7 +71,7 @@ struct Row {
 impl Workspace {
     /// The sidebar, or what is left of it while it goes.
     pub fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let shown = fade("sidebar", self.sidebar.is_open, motion::SHEET, window, cx);
+        let shown = fade("sidebar", self.is_beside(), motion::SHEET, window, cx);
         if shown == 0.0 {
             return None;
         }
