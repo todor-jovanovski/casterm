@@ -6,27 +6,36 @@ use std::time::Duration;
 
 use casterm_paper::board::{Board, Card, Column};
 use casterm_proto::Request;
+use casterm_proto::request::NewAgent;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::window::hub::{Hub, HubEvent};
+use crate::ui::{DragLabel, icon_button};
+use crate::window::hub::{fail, request};
 use crate::window::theme::ActiveTones;
-use crate::window::tiles::DragLabel;
 
 pub struct BoardPane {
     path: PathBuf,
-    hub: Entity<Hub>,
     board: Board,
-    /// The card being written, by column and place, with its text.
-    editing: Option<((usize, usize), Entity<TextareaState>, Subscription)>,
-    /// The column whose new card is being named.
+    editing: Option<Editing>,
+    /// The column whose new card is being written.
     adding: Option<(usize, Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _watch: Task<()>,
+}
+
+/// A card that is being written.
+struct Editing {
+    place: (usize, usize),
+    /// What it said before, by which it is found again if it moved meanwhile.
+    old: String,
+    input: Entity<TextareaState>,
+    _events: Subscription,
 }
 
 #[derive(Clone)]
@@ -35,20 +44,18 @@ struct DraggedCard {
     title: SharedString,
 }
 
+const SETTLES: Duration = Duration::from_millis(60);
+
 impl BoardPane {
-    pub fn new(path: PathBuf, hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let (this, file) = (cx.entity().downgrade(), path.clone());
-        let watch = crate::watch::watch(vec![path.clone()], Duration::from_millis(60), cx, move |changed, cx| {
-            if changed.contains(&file) {
-                let _ = this.update(cx, |this, cx| this.load(cx));
-            }
+    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        // Watched from the start, so its folder must be there.
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let this = cx.weak_entity();
+        let watch = crate::watch::file(&path, SETTLES, cx, move |cx| {
+            let _ = this.update(cx, |this, cx| this.load(cx));
         });
         let mut pane = Self {
             path,
-            hub,
             board: Board::default(),
             editing: None,
             adding: None,
@@ -62,17 +69,21 @@ impl BoardPane {
     fn load(&mut self, cx: &mut Context<Self>) {
         match Board::load(&self.path) {
             Ok(board) => self.board = board,
-            Err(error) => self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(format!("{error:#}")))),
+            Err(error) => fail(format!("{error:#}"), cx),
         }
         cx.notify();
     }
 
     /// Changes the board as it is in its file now, so nothing an agent wrote meanwhile is lost.
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Board)) {
-        self.load(cx);
-        change(&mut self.board);
-        if let Err(error) = self.board.save(&self.path) {
-            self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(format!("{error:#}"))));
+        let changed = Board::load(&self.path).and_then(|mut board| {
+            change(&mut board);
+            board.save(&self.path)?;
+            Ok(board)
+        });
+        match changed {
+            Ok(board) => self.board = board,
+            Err(error) => fail(format!("{error:#}"), cx),
         }
         cx.notify();
     }
@@ -80,25 +91,16 @@ impl BoardPane {
     fn add(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("What needs doing?"));
         input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, move |this, input, event, window, cx| match event {
+        let events = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => {
-                let text = input.read(cx).value().trim().to_owned();
-                if text.is_empty() {
-                    this.adding = None;
-                    return cx.notify();
+                let more = this.adding.as_ref().is_some_and(|(_, input, _)| !input.read(cx).value().trim().is_empty());
+                this.finish(cx);
+                if more {
+                    this.add(column, window, cx);
                 }
-                this.change(cx, |board| {
-                    if let Some(column) = board.columns.get_mut(column) {
-                        column.cards.push(Card { done: false, text });
-                    }
-                });
-                // Ready for the next one.
-                input.update(cx, |input, cx| input.set_value("", window, cx));
             }
-            InputEvent::Blur => {
-                this.adding = None;
-                cx.notify();
-            }
+            // The window loses the focus too, as while something is copied from another app.
+            InputEvent::Blur if window.is_window_active() => this.finish(cx),
             _ => {}
         });
         self.adding = Some((column, input, events));
@@ -107,38 +109,51 @@ impl BoardPane {
 
     fn edit(&mut self, place: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
         let Some(card) = self.board.columns.get(place.0).and_then(|column| column.cards.get(place.1)) else { return };
-        let (text, old) = (card.text.clone(), card.text.clone());
-        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(text));
+        let old = card.text.clone();
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 12).default_value(old.clone()));
         input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, move |this, input, event, _, cx| {
-            if matches!(event, InputEvent::Blur) {
-                let text = input.read(cx).value().trim().to_owned();
-                this.editing = None;
-                this.change(cx, |board| {
-                    // Where the card is now, if it moved while it was written.
-                    let cards = board.columns.iter_mut().flat_map(|column| &mut column.cards);
-                    if let Some(card) = cards.into_iter().find(|card| card.text == old).filter(|_| !text.is_empty()) {
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { secondary: true, .. } => this.finish(cx),
+            InputEvent::Blur if window.is_window_active() => this.finish(cx),
+            _ => {}
+        });
+        self.editing = Some(Editing { place, old, input, _events: events });
+        cx.notify();
+    }
+
+    /// Keeps what was written, on a card or for a new one.
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+        if let Some((column, input, _)) = self.adding.take() {
+            let text = input.read(cx).value().trim().to_owned();
+            if !text.is_empty() {
+                self.change(cx, |board| {
+                    if let Some(column) = board.columns.get_mut(column) {
+                        column.cards.push(Card { done: false, text });
+                    }
+                });
+            }
+        }
+        if let Some(Editing { old, input, .. }) = self.editing.take() {
+            let text = input.read(cx).value().trim().to_owned();
+            if !text.is_empty() && text != old {
+                self.change(cx, |board| {
+                    let mut cards = board.columns.iter_mut().flat_map(|column| &mut column.cards);
+                    if let Some(card) = cards.find(|card| card.text == old) {
                         card.text = text;
                     }
                 });
             }
-        });
-        self.editing = Some((place, input, events));
-        cx.notify();
+        }
     }
 
-    fn hand_to_agent(&self, card: &Card, worktree: bool, cx: &mut Context<Self>) {
-        let slug: String =
-            card.title().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let slug = slug.split('-').filter(|part| !part.is_empty()).take(6).collect::<Vec<_>>().join("-");
-        let request = Request::NewAgent {
-            agent: None,
-            prompt: Some(card.text.clone()),
-            cwd: None,
-            worktree: worktree.then_some(slug),
-            background: false,
-        };
-        self.hub.update(cx, |hub, cx| hub.request(request, cx));
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && (self.adding.is_some() || self.editing.is_some()) {
+            // A card that was only begun is given up; one that was there keeps what was written on it.
+            self.adding = None;
+            self.finish(cx);
+            self.focus.focus(window, cx);
+        }
     }
 
     fn render_column(&self, index: usize, column: &Column, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -160,10 +175,7 @@ impl BoardPane {
                     .child(div().text_xs().text_color(cx.tones().faint).child(count.to_string()))
                     .child(div().flex_1())
                     .child(
-                        Button::new(("add", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Plus))
+                        icon_button("add", IconName::Plus, "Add a card")
                             .on_click(cx.listener(move |this, _, window, cx| this.add(index, window, cx))),
                     ),
             )
@@ -187,8 +199,8 @@ impl BoardPane {
     }
 
     fn render_card(&self, place: (usize, usize), card: &Card, cx: &mut Context<Self>) -> AnyElement {
-        if let Some((_, input, _)) = self.editing.as_ref().filter(|(editing, ..)| *editing == place) {
-            return Textarea::new(input).into_any_element();
+        if let Some(editing) = self.editing.as_ref().filter(|editing| editing.place == place) {
+            return Textarea::new(&editing.input).into_any_element();
         }
         let title: SharedString = card.title().to_owned().into();
         let details = card.details().trim().to_owned();
@@ -204,9 +216,11 @@ impl BoardPane {
             .cursor_pointer()
             .hover(|it| it.border_color(cx.tones().faint))
             .when(card.done, |it| it.text_color(cx.theme().muted_foreground))
-            .child(div().when(card.done, |it| it.line_through()).child(title.clone()))
+            .child(div().when(card.done, |it| it.line_through()).child(TextView::markdown("title", title.clone())))
             .when(!details.is_empty(), |it| {
-                it.child(div().text_xs().line_clamp(4).text_color(cx.theme().muted_foreground).child(details))
+                let details = TextView::markdown("details", details);
+                let color = cx.theme().muted_foreground;
+                it.child(div().text_xs().max_h(px(72.0)).overflow_hidden().text_color(color).child(details))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.edit(place, window, cx)))
             .on_drag(DraggedCard { from: place, title }, |dragged, _, _, cx| {
@@ -223,7 +237,7 @@ impl BoardPane {
                     let (view, card) = (view.clone(), own.clone());
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         view.update(cx, |this, cx| {
-                            this.hand_to_agent(&card, worktree, cx);
+                            hand_to_agent(&card, worktree, cx);
                             // Work on it has begun.
                             if this.board.columns.len() > 2 && place.0 == 0 {
                                 this.change(cx, |board| board.move_card(place, (1, usize::MAX)));
@@ -250,6 +264,16 @@ impl BoardPane {
     }
 }
 
+/// Starts an agent on a card, in a worktree named after it if asked.
+fn hand_to_agent(card: &Card, worktree: bool, cx: &mut App) {
+    let title = card.title().to_lowercase();
+    let words = title.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).take(6);
+    let branch = words.collect::<Vec<_>>().join("-");
+    let agent =
+        NewAgent { prompt: Some(card.text.clone()), worktree: worktree.then_some(branch), ..NewAgent::default() };
+    request(Request::NewAgent(agent), cx);
+}
+
 impl Focusable for BoardPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -268,6 +292,7 @@ impl Render for BoardPane {
         h_flex()
             .id("board")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .size_full()
             .items_start()
             .overflow_x_scroll()

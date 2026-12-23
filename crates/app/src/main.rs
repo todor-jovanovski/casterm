@@ -1,11 +1,10 @@
 //! `casterm`: the window, the daemon, the command line and the MCP server, in one program.
 
 mod cli;
-mod fuzzy;
 mod mcp;
 mod panes;
 mod search;
-mod system;
+mod ui;
 mod watch;
 mod window;
 

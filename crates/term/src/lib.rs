@@ -10,10 +10,11 @@ mod frame;
 mod input;
 mod links;
 
-pub use effects::{Effect, Status, StatusState};
-pub use engine::{Colors, Engine, Result, Size};
+pub use effects::Effect;
+pub use engine::{Engine, Result};
 pub use frame::{Cursor, CursorShape, Frame, Image, Line, Run, RunStyle, Underline};
-pub use input::{Button, KeyPress, MouseAction, MouseInput};
+pub use input::{KeyPress, MouseInput, shell_words};
 pub use libghostty_vt::color::Rgb;
 pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};
+pub use libghostty_vt::mouse::{Action as MouseAction, Button};
 pub use links::Link;

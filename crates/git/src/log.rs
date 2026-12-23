@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 
-use crate::{ChangeKind, Repo};
+use crate::Repo;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
@@ -16,7 +16,13 @@ pub struct Commit {
     pub time: i64,
     /// Branches and tags on it, as git decorates it.
     pub refs: Vec<String>,
-    pub subject: String,
+    pub message: String,
+}
+
+impl Commit {
+    pub fn subject(&self) -> &str {
+        self.message.lines().next().unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,45 +51,34 @@ pub struct Refs {
     pub stashes: Vec<Stash>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommitFile {
-    pub path: String,
-    pub kind: ChangeKind,
-}
-
 impl Repo {
-    /// The newest commits of every branch, or of one, or only those that match a search.
-    pub fn log(&self, limit: usize, of: Option<&str>, search: &str) -> Result<Vec<Commit>> {
-        let limit = format!("-{limit}");
-        let mut arguments = vec![
-            "log",
-            "--topo-order",
-            &limit,
-            "--decorate=short",
-            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s",
-        ];
-        let grep = format!("--grep={search}");
-        if !search.is_empty() {
-            arguments.extend(["--regexp-ignore-case", &grep]);
-        }
-        match of {
-            Some(of) => arguments.push(of),
-            None => arguments.extend(["--branches", "--remotes", "--tags", "HEAD"]),
-        }
-        arguments.push("--");
+    /// The newest commits of every branch, or only those that match a search.
+    pub fn log(&self, limit: usize, search: &str) -> Result<Vec<Commit>> {
         if self.run(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
             return Ok(Vec::new());
         }
-        Ok(self.run(&arguments)?.lines().filter_map(commit).collect())
+        let (limit, grep) = (format!("-{limit}"), format!("--grep={search}"));
+        let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%B";
+        let mut arguments = vec!["log", "-z", "--topo-order", &limit, "--decorate=short", format];
+        if !search.is_empty() {
+            arguments.extend(["--regexp-ignore-case", &grep]);
+        }
+        arguments.extend(["--branches", "--remotes", "--tags", "HEAD", "--"]);
+        Ok(self.run(&arguments)?.split('\0').filter_map(commit).collect())
     }
 
-    pub fn refs(&self) -> Result<Refs> {
-        let format =
-            "--format=%(refname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(worktreepath)";
-        let output =
-            self.run(&["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes", "refs/tags"])?;
+    /// Every branch, tag and the last stash with the commit it is on, for telling whether anything moved, and for
+    /// [`refs`](Self::refs).
+    pub fn heads(&self) -> Result<String> {
+        let format = "--format=%(refname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f\
+                      %(worktreepath)%1f%(objectname)";
+        self.run(&["for-each-ref", "--sort=-committerdate", format])
+    }
+
+    /// The branches, tags and stashes, from what [`heads`](Self::heads) said.
+    pub fn refs(&self, heads: &str) -> Result<Refs> {
         let mut refs = Refs::default();
-        for line in output.lines() {
+        for line in heads.lines() {
             let mut fields = line.split('\u{1f}');
             let (Some(name), Some(head)) = (fields.next(), fields.next()) else { continue };
             let mut field = || fields.next().filter(|field| !field.is_empty()).map(str::to_owned);
@@ -92,20 +87,15 @@ impl Repo {
             let branch = |name: &str| Branch { name: name.into(), current: head == "*", upstream, track, worktree };
             if let Some(name) = name.strip_prefix("refs/heads/") {
                 refs.branches.push(branch(name));
-            } else if let Some(name) = name.strip_prefix("refs/remotes/") {
-                if !name.ends_with("/HEAD") {
-                    refs.remotes.push(branch(name));
-                }
+            } else if let Some(name) = name.strip_prefix("refs/remotes/").filter(|name| !name.ends_with("/HEAD")) {
+                refs.remotes.push(branch(name));
             } else if let Some(name) = name.strip_prefix("refs/tags/") {
                 refs.tags.push(name.into());
             }
         }
         let stashes = self.run(&["stash", "list", "--format=%gd%x1f%s"])?;
-        refs.stashes = stashes
-            .lines()
-            .filter_map(|line| line.split_once('\u{1f}'))
-            .map(|(name, message)| Stash { name: name.into(), message: message.into() })
-            .collect();
+        let stashes = stashes.lines().filter_map(|line| line.split_once('\u{1f}'));
+        refs.stashes = stashes.map(|(name, message)| Stash { name: name.into(), message: message.into() }).collect();
         Ok(refs)
     }
 
@@ -113,25 +103,10 @@ impl Repo {
     pub fn message(&self, commit: &str) -> Result<String> {
         self.run(&["log", "-1", "--format=%B", commit]).map(|message| message.trim_end().to_owned())
     }
-
-    pub fn commit_files(&self, commit: &str) -> Result<Vec<CommitFile>> {
-        let output = self.run(&["show", "--format=", "--name-status", "-z", "-m", "--first-parent", commit])?;
-        let mut fields = output.split('\0').filter(|field| !field.is_empty());
-        let mut files = Vec::new();
-        while let Some(status) = fields.next() {
-            let Some(kind) = status.trim_start().chars().next().and_then(ChangeKind::of) else { continue };
-            let mut path = fields.next();
-            if kind == ChangeKind::Renamed {
-                path = fields.next();
-            }
-            files.extend(path.map(|path| CommitFile { path: path.into(), kind }));
-        }
-        Ok(files)
-    }
 }
 
-fn commit(line: &str) -> Option<Commit> {
-    let mut fields = line.splitn(7, '\u{1f}');
+fn commit(record: &str) -> Option<Commit> {
+    let mut fields = record.splitn(7, '\u{1f}');
     let mut field = || fields.next();
     Some(Commit {
         hash: field()?.into(),
@@ -140,6 +115,6 @@ fn commit(line: &str) -> Option<Commit> {
         email: field()?.into(),
         time: field()?.parse().ok()?,
         refs: field()?.split(", ").filter(|name| !name.is_empty()).map(Into::into).collect(),
-        subject: field()?.into(),
+        message: field()?.trim_end().into(),
     })
 }

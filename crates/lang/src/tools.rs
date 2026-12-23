@@ -1,11 +1,33 @@
-//! Finding the programs that language servers and debug adapters are.
+//! The programs that language servers, formatters and debug adapters are: finding them, and installing what is missing.
 
 use std::path::{Path, PathBuf};
 
 use casterm_proto::paths;
+use serde::Deserialize;
 
-/// Where Casterm installs servers and adapters it is asked to.
-pub fn installed() -> PathBuf {
+/// A program Casterm uses where it is installed.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tool {
+    pub name: String,
+    /// The program and its arguments.
+    pub command: Vec<String>,
+    #[serde(default)]
+    install: Option<String>,
+}
+
+impl Tool {
+    pub fn find(&self, root: &Path) -> Option<PathBuf> {
+        find(self.command.first()?, root)
+    }
+
+    /// The command that installs it, where there is one.
+    pub fn install(&self) -> Option<String> {
+        self.install.as_ref().map(|command| command.replace("$TOOLS", &installed().to_string_lossy()))
+    }
+}
+
+/// Where Casterm installs the tools it is asked to.
+fn installed() -> PathBuf {
     paths::home().join("tools")
 }
 
@@ -34,13 +56,6 @@ pub fn holds(folder: &Path, marker: &str) -> Option<PathBuf> {
     let Some(ending) = marker.strip_prefix('*') else {
         return Some(folder.join(marker)).filter(|path| path.exists());
     };
-    let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.to_string_lossy().ends_with(ending))
-        .collect();
-    found.sort();
-    found.into_iter().next()
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
+    files.filter(|path| path.to_string_lossy().ends_with(ending)).min()
 }

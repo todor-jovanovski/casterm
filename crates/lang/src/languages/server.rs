@@ -3,25 +3,25 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
+use casterm_proto::Event;
 use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 use url::Url;
 
-use super::{Notice, ServerRule, lock};
-use crate::{tools, wire};
+use super::ServerRule;
+use crate::tools;
+use crate::wire::{self, Peer, lock};
 
 pub struct Server {
     pub name: String,
-    send: UnboundedSender<Value>,
-    last_id: AtomicI64,
-    asked: Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>,
+    peer: Peer,
     abilities: Mutex<Value>,
     documents: Mutex<HashMap<PathBuf, Document>>,
     diagnostics: Mutex<HashMap<PathBuf, Value>>,
@@ -30,7 +30,7 @@ pub struct Server {
     ready: watch::Sender<bool>,
     ended: AtomicBool,
     settings: Value,
-    notices: UnboundedSender<Notice>,
+    news: UnboundedSender<Event>,
 }
 
 struct Document {
@@ -58,24 +58,23 @@ impl Server {
         program: &Path,
         root: &Path,
         file: &Path,
-        notices: UnboundedSender<Notice>,
+        news: UnboundedSender<Event>,
     ) -> Result<Arc<Self>> {
+        let name = &rule.tool.name;
         let mut child = Command::new(program)
-            .args(&rule.command[1..])
+            .args(&rule.tool.command[1..])
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
-            .with_context(|| format!("{} does not start", rule.name))?;
+            .with_context(|| format!("{name} does not start"))?;
         let (stdin, stdout) = child.stdin.take().zip(child.stdout.take()).context("the server has no pipes")?;
-        let (send, mut received) = wire::connect(stdout, stdin);
+        let (peer, mut received) = wire::connect(stdout, stdin);
         let server = Arc::new(Self {
-            name: rule.name.clone(),
-            send,
-            last_id: AtomicI64::new(0),
-            asked: Mutex::default(),
+            name: name.clone(),
+            peer,
             abilities: Mutex::default(),
             documents: Mutex::default(),
             diagnostics: Mutex::default(),
@@ -83,7 +82,7 @@ impl Server {
             ready: watch::Sender::new(false),
             ended: AtomicBool::new(false),
             settings: rule.settings.clone().unwrap_or(json!({})),
-            notices,
+            news,
         });
         server.say(Some("starting".into()));
         let listening = server.clone();
@@ -92,7 +91,7 @@ impl Server {
                 listening.receive(message);
             }
             listening.ended.store(true, Ordering::Relaxed);
-            lock(&listening.asked).clear();
+            listening.peer.ended();
             listening.ready.send_replace(true);
             listening.say(None);
             // Reaps it; it has closed its output, so it is ending.
@@ -144,24 +143,21 @@ impl Server {
         let _ = tokio::time::timeout(READY_WITHIN, ready.wait_for(|ready| *ready)).await;
     }
 
-    pub fn ended(&self) -> bool {
+    pub fn has_ended(&self) -> bool {
         self.ended.load(Ordering::Relaxed)
     }
 
     fn say(&self, status: Option<String>) {
-        let _ = self.notices.send(Notice::Status { name: self.name.clone(), status });
+        let _ = self.news.send(Event::LanguageServer { name: self.name.clone(), status, install: None });
     }
 
     pub async fn ask(&self, method: &str, params: Value) -> Result<Value> {
-        let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let (answer, answered) = oneshot::channel();
-        lock(&self.asked).insert(id, answer);
-        self.send.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        answered.await.map_err(|_| anyhow!("{} ended", self.name))?
+        let question = |id| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.peer.ask(question).await.with_context(|| self.name.clone())
     }
 
     fn tell(&self, method: &str, params: Value) {
-        let _ = self.send.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+        self.peer.tell(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }
 
     /// Whether the server says it can do what a method asks. What it says nothing about is worth a try.
@@ -177,27 +173,26 @@ impl Server {
             "textDocument/codeAction" => "codeActionProvider",
             "textDocument/documentSymbol" => "documentSymbolProvider",
             "textDocument/inlayHint" => "inlayHintProvider",
-            _ => return !self.ended(),
+            _ => return !self.has_ended(),
         };
-        !self.ended() && !matches!(lock(&self.abilities)[ability], Value::Null | Value::Bool(false))
+        !self.has_ended() && !matches!(lock(&self.abilities)[ability], Value::Null | Value::Bool(false))
     }
 
-    fn receive(self: &Arc<Self>, message: Value) {
-        let method = message["method"].as_str();
-        match (method, message.get("id")) {
+    fn receive(self: &Arc<Self>, mut message: Value) {
+        match (message["method"].as_str(), message.get("id")) {
             (Some(method), Some(id)) => {
                 let result = self.answer(method, &message["params"]);
-                let _ = self.send.send(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                self.peer.tell(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
             }
             (Some(method), None) => self.told(method, &message["params"]),
-            (None, Some(id)) => {
-                let Some(asked) = id.as_i64().and_then(|id| lock(&self.asked).remove(&id)) else { return };
-                let _ = asked.send(match message.get("error") {
-                    Some(error) => Err(anyhow!("{}: {}", self.name, error["message"].as_str().unwrap_or("an error"))),
-                    None => Ok(message["result"].clone()),
-                });
+            (None, id) => {
+                let id = id.and_then(Value::as_i64);
+                let answer = match message.get("error") {
+                    Some(error) => Err(anyhow!("{}", error["message"].as_str().unwrap_or("an error"))),
+                    None => Ok(message["result"].take()),
+                };
+                self.peer.answered(id, answer);
             }
-            (None, None) => {}
         }
     }
 
@@ -245,7 +240,7 @@ impl Server {
     fn has_diagnostics(&self, path: PathBuf, diagnostics: Value) {
         lock(&self.diagnostics).insert(path.clone(), diagnostics.clone());
         self.diagnosed.send_modify(|count| *count += 1);
-        let _ = self.notices.send(Notice::Diagnostics { path, diagnostics });
+        let _ = self.news.send(Event::Diagnostics { path, diagnostics });
     }
 
     /// Tells the server a file's text, when it does not know it yet.

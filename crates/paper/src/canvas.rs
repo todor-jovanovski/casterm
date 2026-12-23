@@ -7,12 +7,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use casterm_proto::paths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 mod image;
 
-pub use image::{arrow_head, png, svg};
+pub use image::png;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -82,12 +83,71 @@ pub struct Binding {
     rest: Map<String, Value>,
 }
 
-pub const FONT_SIZE: f32 = 20.0;
+const INK: &str = "#1e1e1e";
+const FONT_SIZE: f32 = 20.0;
 /// Excalidraw's line height, and the width of an average letter, both as shares of the font size.
 pub const LINE_HEIGHT: f32 = 1.25;
 const LETTER_WIDTH: f32 = 0.56;
 /// The space between an arrow and the shape it points at.
 const ARROW_GAP: f32 = 6.0;
+
+/// How an element looks, for whatever draws it.
+impl Element {
+    pub fn stroke(&self) -> &str {
+        self.stroke_color.as_deref().unwrap_or(INK)
+    }
+
+    pub fn fill(&self) -> Option<&str> {
+        self.background_color.as_deref().filter(|color| !matches!(*color, "transparent" | ""))
+    }
+
+    pub fn line_width(&self) -> f32 {
+        self.stroke_width.unwrap_or(2.0)
+    }
+
+    pub fn is_solid(&self) -> bool {
+        self.stroke_style.as_deref().is_none_or(|style| style == "solid")
+    }
+
+    /// From 0, unseen, to 1.
+    pub fn alpha(&self) -> f32 {
+        self.opacity.unwrap_or(100.0) / 100.0
+    }
+
+    /// How round the corners of a rectangle are.
+    pub fn radius(&self) -> f32 {
+        let round = self.rest.get("roundness").is_some_and(|it| !it.is_null());
+        if round { (self.width.min(self.height) * 0.12).min(32.0) } else { 0.0 }
+    }
+
+    pub fn text_size(&self) -> f32 {
+        self.font_size.unwrap_or(FONT_SIZE)
+    }
+
+    pub fn is_centered(&self) -> bool {
+        self.rest.get("textAlign").is_some_and(|align| align == "center")
+    }
+
+    /// The corners of a diamond, or the points of a line, where they are in the drawing.
+    pub fn path(&self) -> Vec<[f32; 2]> {
+        let [cx, cy] = self.center();
+        match self.shape {
+            Shape::Diamond => vec![[cx, self.y], [self.right(), cy], [cx, self.bottom()], [self.x, cy]],
+            _ => self.points.iter().map(|[x, y]| [self.x + x, self.y + y]).collect(),
+        }
+    }
+
+    /// The three points of an arrow's head.
+    pub fn arrow_head(&self) -> Option<[[f32; 2]; 3]> {
+        let path = self.path();
+        let [.., [ax, ay], [bx, by]] = path[..] else { return None };
+        let length = (bx - ax).hypot(by - ay);
+        let size = length.min(14.0);
+        let angle = (by - ay).atan2(bx - ax);
+        let side = |turn: f32| [bx - size * (angle + turn).cos(), by - size * (angle + turn).sin()];
+        (self.shape == Shape::Arrow && length > 0.0).then(|| [side(0.45), [bx, by], side(-0.45)])
+    }
+}
 
 impl Element {
     pub fn right(&self) -> f32 {
@@ -111,9 +171,7 @@ impl Element {
         if !self.is_line() || self.points.is_empty() {
             return [self.x, self.y, self.right(), self.bottom()];
         }
-        self.points.iter().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |[left, top, right, bottom], [x, y]| {
-            [left.min(self.x + x), top.min(self.y + y), right.max(self.x + x), bottom.max(self.y + y)]
-        })
+        self.path().into_iter().map(|[x, y]| [x, y, x, y]).reduce(around).unwrap_or_default()
     }
 
     /// Whether a point is on the element, within a distance of its outline for a line.
@@ -123,22 +181,24 @@ impl Element {
         if !in_box || !self.is_line() {
             return in_box;
         }
-        self.points.windows(2).any(|pair| {
+        self.path().windows(2).any(|pair| {
             let ([ax, ay], [bx, by]) = (pair[0], pair[1]);
-            let (ax, ay, bx, by) = (ax + self.x, ay + self.y, bx + self.x, by + self.y);
             let length = (bx - ax).powi(2) + (by - ay).powi(2);
-            let along = if length == 0.0 {
-                0.0
-            } else {
-                (((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / length).clamp(0.0, 1.0)
-            };
-            ((ax + along * (bx - ax) - x).powi(2) + (ay + along * (by - ay) - y).powi(2)).sqrt() <= reach
+            let along = ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / length.max(f32::EPSILON);
+            let along = along.clamp(0.0, 1.0);
+            (ax + along * (bx - ax) - x).hypot(ay + along * (by - ay) - y) <= reach
         })
+    }
+
+    /// Makes a line, or an arrow, as large as its points reach.
+    fn fit_points(&mut self) {
+        let [left, top, right, bottom] = self.bounds();
+        (self.width, self.height) = (right - left, bottom - top);
     }
 
     /// Gives a text element the size its text takes.
     pub fn fit_text(&mut self) {
-        let size = self.font_size.unwrap_or(FONT_SIZE);
+        let size = self.text_size();
         let widest = self.text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
         self.width = widest as f32 * size * LETTER_WIDTH;
         self.height = self.text.lines().count().max(1) as f32 * size * LINE_HEIGHT;
@@ -146,10 +206,7 @@ impl Element {
 
     /// Fills in what Excalidraw expects of every element.
     fn complete(&mut self, seed: usize) {
-        if self.id.is_empty() {
-            self.id = format!("casterm-{seed}");
-        }
-        self.stroke_color.get_or_insert_with(|| "#1e1e1e".into());
+        self.stroke_color.get_or_insert_with(|| INK.into());
         self.background_color.get_or_insert_with(|| "transparent".into());
         self.stroke_width.get_or_insert(2.0);
         self.opacity.get_or_insert(100.0);
@@ -191,12 +248,11 @@ impl Element {
             Shape::Rectangle => default("roundness", json!({ "type": 3 })),
             _ => {}
         }
-        if self.is_line() && self.points.is_empty() {
-            self.points = vec![[0.0, 0.0], [self.width, self.height]];
-        }
         if self.is_line() {
-            let [left, top, right, bottom] = self.bounds();
-            (self.width, self.height) = (right - left, bottom - top);
+            if self.points.is_empty() {
+                self.points = vec![[0.0, 0.0], [self.width, self.height]];
+            }
+            self.fit_points();
         }
     }
 }
@@ -223,7 +279,7 @@ impl Scene {
         default("source", json!("casterm"));
         default("appState", json!({ "viewBackgroundColor": "#ffffff" }));
         default("files", json!({}));
-        crate::folder::write(path, &serde_json::to_string_pretty(&scene)?)
+        paths::write(path, serde_json::to_vec_pretty(&scene)?)
             .with_context(|| format!("cannot write {}", path.display()))
     }
 
@@ -233,6 +289,11 @@ impl Scene {
 
     pub fn visible(&self) -> impl DoubleEndedIterator<Item = &Element> {
         self.elements.iter().filter(|element| !element.is_deleted)
+    }
+
+    /// Whether an element is the text on a line, which the line makes room for.
+    pub fn is_on_line(&self, element: &Element) -> bool {
+        element.container_id.as_ref().and_then(|id| self.element(id)).is_some_and(Element::is_line)
     }
 
     /// Adds elements, or replaces those with the same id, completing sketches, and answers with their ids.
@@ -249,7 +310,9 @@ impl Scene {
             let mut take = |name: &str| sketch.as_object_mut().and_then(|sketch| sketch.remove(name));
             let (label, start, end) = (take("label"), take("start"), take("end"));
             let mut element: Element = serde_json::from_value(sketch).context("this is no Excalidraw element")?;
-            element.complete(self.elements.len() + 1);
+            if element.id.is_empty() {
+                element.id = self.free_id();
+            }
             let id = element.id.clone();
             let joint = |end: Option<Value>| end.and_then(|end| Some(end.get("id")?.as_str()?.to_owned()));
             joints.push((id.clone(), joint(start), joint(end)));
@@ -263,6 +326,12 @@ impl Scene {
             self.tie(&arrow, start, end);
         }
         Ok(ids)
+    }
+
+    /// An id no element has, for one that came without.
+    fn free_id(&self) -> String {
+        let mut ids = (self.elements.len() + 1..).map(|number| format!("casterm-{number}"));
+        ids.find(|id| self.element(id).is_none()).unwrap_or_default()
     }
 
     pub fn put(&mut self, mut element: Element) {
@@ -349,8 +418,7 @@ impl Scene {
         if let Some(element) = self.elements.iter_mut().find(|element| element.id == arrow) {
             (element.x, element.y) = (begin[0], begin[1]);
             element.points = vec![[0.0, 0.0], [finish[0] - begin[0], finish[1] - begin[1]]];
-            let [left, top, right, bottom] = element.bounds();
-            (element.width, element.height) = (right - left, bottom - top);
+            element.fit_points();
         }
         self.settle(arrow);
     }
@@ -380,10 +448,23 @@ impl Scene {
 
     /// The box around everything drawn.
     pub fn bounds(&self) -> Option<[f32; 4]> {
-        self.visible()
-            .map(Element::bounds)
-            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+        self.visible().map(Element::bounds).reduce(around)
     }
+
+    /// Takes in what someone else did to a drawing since both were `base`. An element both changed stays as it is here.
+    pub fn merge(&mut self, base: &Self, theirs: Self) {
+        let mut merged = theirs;
+        merged.elements.retain(|it| self.element(&it.id).is_some() || base.element(&it.id).is_none());
+        for mine in self.elements.drain(..).filter(|it| base.element(&it.id) != Some(it)) {
+            merged.put(mine);
+        }
+        *self = merged;
+    }
+}
+
+/// The box around two boxes, each as left, top, right and bottom.
+fn around(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 /// Where the line from a shape's middle to a point leaves the shape, a little outside of it.
@@ -429,6 +510,26 @@ mod tests {
         assert!(scene.element("ab").unwrap().points[1][1] > 100.0);
         scene.erase(&["a".into()]);
         assert!(scene.element("a-label").is_none());
+
+        let circle = json!({ "type": "ellipse", "x": 0, "y": 0, "width": 9, "height": 9 });
+        let ids = scene.draw(json!([circle, circle])).unwrap();
+        scene.erase(&ids[..1]);
+        assert_ne!(scene.draw(circle).unwrap()[0], ids[1]);
+    }
+
+    #[test]
+    fn two_who_draw_at_once_both_keep_what_they_did() {
+        let boxed = |id: &str, x: u32| json!({ "type": "rectangle", "id": id, "x": x, "width": 50, "height": 50 });
+        let mut base = Scene::default();
+        base.draw(json!([boxed("moved", 0), boxed("erased", 100), boxed("kept", 200)])).unwrap();
+        let (mut mine, mut theirs) = (base.clone(), base.clone());
+        mine.draw(json!([boxed("moved", 40), boxed("mine", 300)])).unwrap();
+        mine.erase(&["erased".into()]);
+        theirs.draw(json!([boxed("moved", 90), boxed("theirs", 400)])).unwrap();
+        theirs.erase(&["kept".into()]);
+        mine.merge(&base, theirs);
+        let left: Vec<(&str, f32)> = mine.elements.iter().map(|it| (it.id.as_str(), it.x)).collect();
+        assert_eq!(left, [("moved", 40.0), ("theirs", 400.0), ("mine", 300.0)]);
     }
 
     #[test]

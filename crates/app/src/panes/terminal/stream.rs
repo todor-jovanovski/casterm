@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use casterm_proto::client::Connection;
+use casterm_proto::client::{Connection, exchange};
 use casterm_proto::request::SnapshotFormat;
 use casterm_proto::stream::Frame;
 use casterm_proto::{PaneId, paths};
@@ -30,6 +30,7 @@ impl Stream {
 
 /// Watches the terminal until the window drops it, attaching again when the daemon restarts.
 fn run(pane: PaneId, deliver: &flume::Sender<Frame>, typed: &flume::Receiver<Frame>) {
+    // A daemon that restarted has to be told again.
     let mut size = None;
     while !deliver.is_disconnected() && !typed.is_disconnected() {
         let attached =
@@ -38,35 +39,19 @@ fn run(pane: PaneId, deliver: &flume::Sender<Frame>, typed: &flume::Receiver<Fra
             std::thread::sleep(RETRY);
             continue;
         };
-        if let Some(Frame::Size { .. }) = &size {
-            let _ = size.as_ref().map(|size: &Frame| size.write(&mut write));
+        if let Some(size) = size {
+            let _ = Frame::Size(size).write(&mut write);
         }
-        let (ended, end) = flume::bounded::<()>(0);
-        let last_size = std::thread::scope(|scope| {
-            let writer = scope.spawn(|| {
-                let mut size = None;
-                loop {
-                    let next = flume::Selector::new().recv(typed, Result::ok).recv(&end, |_| None).wait();
-                    let Some(frame) = next else { break };
-                    if frame.write(&mut write).is_err() {
-                        break;
-                    }
-                    if matches!(frame, Frame::Size { .. }) {
-                        size = Some(frame);
-                    }
-                }
-                // Ends the reader too, when it is the window that is done.
-                let _ = write.shutdown(std::net::Shutdown::Both);
-                size
-            });
-            while let Ok(Some(frame)) = Frame::read(&mut read) {
-                if deliver.send(frame).is_err() {
-                    break;
-                }
+        let send = |write: &mut _, frame: Frame| {
+            if let Frame::Size(wanted) = frame {
+                size = Some(wanted);
             }
-            drop(ended);
-            writer.join().unwrap_or(None)
+            frame.write(write).is_ok()
+        };
+        exchange(write, typed, send, || {
+            while let Ok(Some(frame)) = Frame::read(&mut read)
+                && deliver.send(frame).is_ok()
+            {}
         });
-        size = last_size.or(size);
     }
 }

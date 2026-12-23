@@ -1,0 +1,210 @@
+//! What the daemon does for each request: every one of them is here, and what takes more than a line is in the module
+//! its method names. What takes its time runs beside the core.
+
+use std::pin::Pin;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use casterm_proto::event::protocol;
+use casterm_proto::request::Open;
+use casterm_proto::{PaneId, Request, State};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::core::{Answer, Core};
+
+enum Outcome {
+    Now(Result<Value>),
+    Later(Pin<Box<dyn Future<Output = Result<Value>> + Send>>),
+}
+
+const DONE: Outcome = Outcome::Now(Ok(Value::Null));
+
+fn now(result: Result<impl Serialize>) -> Outcome {
+    Outcome::Now(result.and_then(|value| Ok(serde_json::to_value(value)?)))
+}
+
+fn later<T: Serialize>(work: impl Future<Output = Result<T>> + Send + 'static) -> Outcome {
+    Outcome::Later(Box::pin(async move { Ok(serde_json::to_value(work.await?)?) }))
+}
+
+/// An answer that is about a new pane.
+fn opened(pane: Result<PaneId>) -> Outcome {
+    now(pane.map(|pane| json!({ "pane": pane })))
+}
+
+impl Core {
+    pub(crate) fn request(&mut self, request: Request, answer: Answer) {
+        let (languages, debugger) = (self.languages.clone(), self.debugger.clone());
+        let outcome = match request {
+            Request::State => now(Ok(&self.state)),
+
+            Request::OpenSession { path, name, command } => {
+                let open = Open { command, ..Open::default() };
+                now(self.open_session(&path, name, open).map(|session| json!({ "session": session })))
+            }
+            Request::CloseSession { session } => now(self.close_session(session)),
+            Request::RenameSession { session, name } => now(self.arrange(|state| {
+                state.session_mut(session).context("no such session")?.name = name;
+                Ok(())
+            })),
+            Request::MoveSession { session, index } => now(self.arrange(|state| state.move_session(session, index))),
+
+            Request::NewTab { session, name, pane, open } => opened(self.open_tab(session, pane, name, open)),
+            Request::CloseTab { tab } => now(self.close_tab(tab)),
+            Request::RenameTab { tab, name } => now(self.arrange(|state| {
+                state.tab_mut(tab).context("no such tab")?.name = name.filter(|name| !name.trim().is_empty());
+                Ok(())
+            })),
+            Request::MoveTab { tab, index, session } => now(self.arrange(|state| state.move_tab(tab, index, session))),
+
+            Request::Split { pane, side, open } => opened(self.split(pane, side, open)),
+            Request::MovePane { pane, target, side } => now(self.arrange(|state| state.move_pane(pane, target, side))),
+            Request::PaneToTab { pane } => now(self.arrange(|state| state.pane_to_tab(pane))),
+            Request::SwapPanes { a, b } => now(self.arrange(|state| state.swap_panes(a, b))),
+            Request::Close { pane } => now(self.pane_or_focused(pane).map(|pane| self.close_pane(pane))),
+            Request::Restart { pane } => now(self.restart(pane)),
+            Request::Clear { pane } => now(self.terminal(pane).map(|terminal| terminal.clear())),
+            Request::Focus { pane } => now(self.arrange(|state| state.focus(pane))),
+            Request::Zoom { pane } => {
+                let pane = self.pane_or_focused(pane);
+                now(pane.and_then(|pane| self.arrange(|state| state.zoom(pane))))
+            }
+            Request::Resize { tab, path, index, share } => now(self.arrange(|state| {
+                state.tab_mut(tab).context("no such tab")?.layout.resize(&path, index, share);
+                Ok(())
+            })),
+            Request::Balance { tab } => now(self.arrange(|state| {
+                state.tab_mut(tab).context("no such tab")?.layout.balance();
+                Ok(())
+            })),
+            Request::Open { target, line, pane, cwd } => opened(self.open_target(&target, line, pane, cwd)),
+
+            Request::Send { pane, text, enter } => now(self.terminal(pane).and_then(|terminal| {
+                terminal.pty.write(terminal.engine.encode_paste(&text)?);
+                if enter {
+                    terminal.pty.write(*b"\r");
+                }
+                Ok(())
+            })),
+            Request::Read { pane, lines, ansi } => {
+                now(self.terminal(pane).and_then(|terminal| Ok(json!({ "text": terminal.engine.text(lines, ansi)? }))))
+            }
+            Request::Wait { pane, until, text, timeout } => return self.wait(pane, until, text, timeout, answer),
+            Request::Report { pane, report } => now(pane.context("which pane?").map(|pane| self.report(pane, report))),
+            Request::Notify { title, body, pane } => {
+                self.notify(pane, title, body);
+                DONE
+            }
+            Request::NewAgent(agent) => opened(self.new_agent(agent)),
+
+            Request::Definition { symbol } => {
+                later(async move { Ok(json!({ "text": languages.definition(&symbol).await? })) })
+            }
+            Request::Usages { symbol } => later(async move { Ok(json!({ "text": languages.usages(&symbol).await? })) }),
+            Request::Hover { symbol } => later(async move { Ok(json!({ "text": languages.hover(&symbol).await? })) }),
+            Request::Diagnostics { paths } => {
+                later(async move { Ok(json!({ "text": languages.diagnostics(&paths).await? })) })
+            }
+            Request::Lsp { path, lsp, params } => later(async move { languages.ask(&path, &lsp, params).await }),
+            Request::LspText { path, text, saved } => {
+                // Here and not in the work, so that what is asked next is about this text.
+                languages.hold(&path, text);
+                later(async move {
+                    languages.tell(&path, saved).await;
+                    Ok(())
+                })
+            }
+            Request::Format { path } => later(async move { Ok(json!({ "text": languages.format(&path).await? })) }),
+
+            Request::Runs { cwd } => later(self.runs(cwd)),
+            Request::Run { name, cwd, debug } => later(self.start(name, cwd, debug)),
+            Request::StopRun { name, cwd } => now(self.stop(&name, cwd)),
+
+            Request::Breakpoint { path, line, condition, log } => later(async move {
+                let set = debugger.toggle(path, line, condition, log).await?;
+                Ok(json!({ "breakpoint": if set { "set" } else { "removed" } }))
+            }),
+            Request::Debug { step } => later(async move { debugger.step(step).await }),
+            Request::DebugState => now(Ok(debugger.state())),
+            Request::Evaluate { expression, frame } => {
+                later(async move { debugger.evaluate(&expression, frame).await })
+            }
+            Request::Variables { reference } => later(async move { debugger.variables(reference).await }),
+
+            Request::Board { paper } => now(self.board(paper)),
+            Request::AddCard { text, column, paper } => {
+                now(self.change_board(paper, |board| board.add(&text, column.as_deref())))
+            }
+            Request::MoveCard { card, column, paper } => {
+                now(self.change_board(paper, |board| board.move_named(&card, &column)))
+            }
+            Request::Note { name, text, cwd } => now(self.note(&name, &text, cwd)),
+            Request::Canvas { paper } => now(self.canvas(paper)),
+            Request::Draw { elements, erase, paper } => now(self.draw(elements, &erase, paper)),
+            Request::CanvasImage { paper } => now(self.canvas_image(paper)),
+
+            Request::BrowserRead { .. } | Request::BrowserAct { .. } | Request::BrowserEval { .. } => {
+                return self.ask_window(request, answer);
+            }
+
+            Request::RemoteOn { bind } => later(self.remote_on(bind)),
+            Request::RemoteOff => {
+                self.remote_off();
+                DONE
+            }
+            Request::Remote => now(Ok(self.remote())),
+
+            Request::Protocol => now(Ok(json!(protocol()))),
+            Request::Upgrade { program } => {
+                // Answered first: a daemon that becomes another one has nothing left to say.
+                let _ = answer.send(Ok(Value::Null));
+                let core = self.messages.clone();
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Self::then(&core, move |core| {
+                        if let Err(error) = core.upgrade(program) {
+                            core.notify(None, "Casterm is not upgraded".into(), format!("{error:#}"));
+                        }
+                    })
+                    .await
+                });
+                return;
+            }
+            Request::Shutdown => {
+                self.shut_down();
+                DONE
+            }
+
+            Request::Shows { pane, content, title } => now(self.arrange(|state| {
+                let pane = state.panes.get_mut(&pane).context("no such pane")?;
+                (pane.content, pane.title) = (content, title);
+                Ok(())
+            })),
+            Request::Colors(colors) => {
+                let told = self.terminals.values_mut().try_for_each(|terminal| terminal.engine.set_colors(&colors));
+                self.colors = colors;
+                now(told.map_err(Into::into))
+            }
+            Request::Answer { id, result } => {
+                self.window_answered(id, result);
+                DONE
+            }
+            Request::Subscribe { .. } | Request::Attach { .. } => {
+                Outcome::Now(Err(anyhow!("only a connection of its own can ask this")))
+            }
+        };
+        match outcome {
+            Outcome::Now(result) => drop(answer.send(result.map_err(|error| format!("{error:#}")))),
+            Outcome::Later(work) => {
+                self.runtime.spawn(async move { answer.send(work.await.map_err(|error| format!("{error:#}"))) });
+            }
+        }
+    }
+
+    /// Changes the arrangement, which every window is told of.
+    pub(crate) fn arrange(&mut self, change: impl FnOnce(&mut State) -> Result<()>) -> Result<()> {
+        self.changed();
+        change(&mut self.state)
+    }
+}

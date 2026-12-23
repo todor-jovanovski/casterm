@@ -1,40 +1,80 @@
-//! Telling views when files change, whoever changes them.
+//! Telling views when files change, whoever changes them, until the task they get is dropped. Changes that come within
+//! a moment of each other are told as one.
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::{App, Task};
+use gpui_kit::{App, AppContext, Task};
+use ignore::gitignore::Gitignore;
 use notify::{EventKind, RecursiveMode, Watcher};
 
-/// Watches files, and folders with everything in them, until the task is dropped. Changes that come within `settle`
-/// of each other are told together.
-pub fn watch(
-    paths: Vec<PathBuf>,
+/// Watches a file, which may not be there yet.
+pub fn file(path: &Path, settle: Duration, cx: &App, changed: impl FnMut(&mut App) + 'static) -> Task<()> {
+    // A file that is replaced rather than written is only seen from its folder.
+    let folder = whole(path.parent().unwrap_or(path));
+    let file = folder.join(path.file_name().unwrap_or_default());
+    watch(vec![(folder, RecursiveMode::NonRecursive)], move |path| path == file, settle, cx, changed)
+}
+
+/// Watches a folder and everything in it.
+pub fn folder(path: &Path, settle: Duration, cx: &App, changed: impl FnMut(&mut App) + 'static) -> Task<()> {
+    watch(vec![(whole(path), RecursiveMode::Recursive)], |_| true, settle, cx, changed)
+}
+
+/// Watches a project for what git would notice: its files, but for those it ignores, and its branches and commits.
+pub fn project(root: &Path, settle: Duration, cx: &App, changed: impl FnMut(&mut App) + 'static) -> Task<()> {
+    let root = whole(root);
+    let folders = casterm_git::watched_folders(&root);
+    let folders = folders.iter().map(|path| (whole(path), RecursiveMode::Recursive)).collect();
+    // Ignore files further down hide little, and what they would hide only costs a look.
+    let (ignored, _) = Gitignore::new(root.join(".gitignore"));
+    let concerns = move |path: &Path| match path.strip_prefix(&root) {
+        Ok(inside) if !inside.starts_with(".git") => {
+            !ignored.matched_path_or_any_parents(inside, path.is_dir()).is_ignore()
+        }
+        // Git's own lock files come and go with every command, reading ones too.
+        _ => path.extension().is_none_or(|ending| ending != "lock"),
+    };
+    watch(folders, concerns, settle, cx, changed)
+}
+
+/// A path without links, as the system tells of its changes.
+fn whole(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+fn watch(
+    folders: Vec<(PathBuf, RecursiveMode)>,
+    concerns: impl Fn(&Path) -> bool + Send + 'static,
     settle: Duration,
     cx: &App,
-    mut changed: impl FnMut(&HashSet<PathBuf>, &mut App) + 'static,
+    mut changed: impl FnMut(&mut App) + 'static,
 ) -> Task<()> {
-    let (send, received) = flume::unbounded();
-    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !matches!(event.kind, EventKind::Access(_))
-        {
-            let _ = send.send(event.paths);
+    let (send, changes) = flume::bounded(1);
+    let watching = cx.background_spawn(async move {
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event
+                && !matches!(event.kind, EventKind::Access(_))
+                && event.paths.iter().any(|path| concerns(path))
+            {
+                // One that waits already says it.
+                let _ = send.try_send(());
+            }
+        })?;
+        for (folder, mode) in folders {
+            watcher.watch(&folder, mode)?;
         }
+        notify::Result::Ok(watcher)
     });
     cx.spawn(async move |cx| {
-        let Ok(mut watcher) = watcher else { return };
-        for path in &paths {
-            let mode = if path.is_dir() { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-            // A file that is replaced rather than written is only seen from its folder.
-            let place = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(path) };
-            let _ = watcher.watch(place, mode);
-        }
-        while let Ok(first) = received.recv_async().await {
+        let _watcher = match watching.await {
+            Ok(watcher) => watcher,
+            Err(error) => return eprintln!("changes to files are not seen: {error}"),
+        };
+        while changes.recv_async().await.is_ok() {
             cx.background_executor().timer(settle).await;
-            let all: HashSet<PathBuf> = first.into_iter().chain(received.try_iter().flatten()).collect();
-            cx.update(|cx| changed(&all, cx));
+            let _ = changes.try_recv();
+            cx.update(|cx| changed(cx));
         }
     })
 }

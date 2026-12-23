@@ -15,60 +15,71 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use casterm_proto::request::{Envelope, Reply, SnapshotFormat};
+use casterm_proto::event::Envelope;
+use casterm_proto::request::SnapshotFormat;
 use casterm_proto::stream::Frame;
-use casterm_proto::{PaneId, Request, paths};
+use casterm_proto::{PaneId, Reply, Request, paths};
 use flume::Sender;
 use qrcode::{Color, QrCode};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::unbounded_channel;
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
-use crate::core::{Core, Message, Work};
+use crate::core::{Core, Message};
 use crate::socket::{Client, View};
 
 const PORT: u16 = 7717;
 /// Tells the page its key is wrong, so it does not try again.
 const WRONG_KEY: u16 = 4001;
 
+/// Remote control, which is on as long as this is there: without it, the page and every connection end.
 pub(crate) struct Remote {
     url: String,
-    stop: oneshot::Sender<()>,
+    _on: watch::Sender<()>,
 }
 
 #[derive(Clone)]
 struct Shared {
     core: Sender<Message>,
     key: Arc<str>,
+    on: watch::Receiver<()>,
+}
+
+impl Shared {
+    async fn turned_off(mut self) {
+        while self.on.changed().await.is_ok() {}
+    }
 }
 
 impl Core {
-    pub(crate) fn remote(&mut self, on: Option<bool>, bind: Option<String>) -> Work {
-        match on {
-            Some(false) => {
-                if let Some(remote) = self.remote.take() {
-                    let _ = remote.stop.send(());
-                }
+    /// Whether other devices can reach Casterm, and how.
+    pub(crate) fn remote(&self) -> Value {
+        self.remote.as_ref().map_or_else(|| json!({ "on": false }), |remote| describe(&remote.url))
+    }
+
+    pub(crate) fn remote_on(&self, bind: Option<String>) -> impl Future<Output = Result<Value>> + Send + use<> {
+        let known = self.remote.is_some().then(|| self.remote());
+        let (core, bind) = (self.messages.clone(), bind.or_else(|| self.config.remote.bind.clone()));
+        async move {
+            if let Some(known) = known {
+                return Ok(known);
             }
-            Some(true) if self.remote.is_none() => {
-                let (core, bind) = (self.messages.clone(), bind.or_else(|| self.config.remote.bind.clone()));
-                return Box::pin(async move {
-                    let remote = start(core.clone(), bind).await?;
-                    let answer = describe(Some(&remote.url));
-                    Core::then(&core, move |core| core.remote = Some(remote)).await?;
-                    Ok(answer)
-                });
-            }
-            _ => {}
+            let remote = start(core.clone(), bind).await?;
+            Self::then(&core, move |core| {
+                core.remote = Some(remote);
+                core.remote()
+            })
+            .await
         }
-        let answer = describe(self.remote.as_ref().map(|remote| remote.url.as_str()));
-        Box::pin(async move { Ok(answer) })
+    }
+
+    pub(crate) fn remote_off(&mut self) {
+        self.remote = None;
     }
 }
 
 /// The link, and a code of it to point a phone at, as rows of dark and light.
-fn describe(url: Option<&str>) -> Value {
-    let Some(url) = url else { return json!({ "on": false }) };
+fn describe(url: &str) -> Value {
     let code = QrCode::new(url).map(|code| {
         let width = code.width();
         let row =
@@ -90,7 +101,8 @@ async fn start(core: Sender<Message>, bind: Option<String>) -> Result<Remote> {
         tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
     let key = key()?;
     let url = format!("http://{}/#{key}", listener.local_addr()?);
-    let shared = Shared { core, key: key.into() };
+    let (on, still_on) = watch::channel(());
+    let shared = Shared { core, key: key.into(), on: still_on };
     let asset =
         |kind: &'static str, text: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], text) });
     let app = Router::new()
@@ -99,15 +111,13 @@ async fn start(core: Sender<Message>, bind: Option<String>) -> Result<Remote> {
         .route("/xterm.css", asset("text/css", include_str!("../web/xterm.css")))
         .route("/control", get(control))
         .route("/pane/{id}", get(pane))
-        .with_state(shared);
-    let (stop, stopped) = oneshot::channel::<()>();
+        .with_state(shared.clone());
     tokio::spawn(async move {
-        let serving = axum::serve(listener, app).with_graceful_shutdown(async move { drop(stopped.await) });
-        if let Err(error) = serving.await {
+        if let Err(error) = axum::serve(listener, app).with_graceful_shutdown(shared.turned_off()).await {
             eprintln!("remote control ended: {error}");
         }
     });
-    Ok(Remote { url, stop })
+    Ok(Remote { url, _on: on })
 }
 
 /// The address other devices reach this computer by: Tailscale's where there is one, or else the local network's.
@@ -164,6 +174,13 @@ fn accept<F: Future<Output = ()> + Send + 'static>(
 ) -> Response {
     let upgrade = upgrade.protocols(["casterm"]);
     if has_key(headers, &shared.key) {
+        let off = shared.clone().turned_off();
+        let serve = |socket| async move {
+            tokio::select! {
+                () = serve(socket) => {}
+                () = off => {}
+            }
+        };
         return upgrade.on_upgrade(serve).into_response();
     }
     upgrade
@@ -192,8 +209,11 @@ async fn serve_control(mut socket: WebSocket, core: Sender<Message>) {
             }
             message = socket.recv() => match message {
                 Some(Ok(WsMessage::Text(text))) => {
-                    // A terminal's stream has a socket of its own, and the daemon is ended from its own computer.
-                    let allowed = |request: &Request| !matches!(request, Request::Attach { .. } | Request::Shutdown);
+                    // A terminal's stream has a socket of its own, and the daemon is ended or replaced only from its own
+                    // computer.
+                    let allowed = |request: &Request| {
+                        !matches!(request, Request::Attach { .. } | Request::Shutdown | Request::Upgrade { .. })
+                    };
                     if let Ok(envelope) = serde_json::from_str::<Envelope>(&text)
                         && allowed(&envelope.request)
                         && client.take(envelope).await.is_err()
@@ -206,7 +226,6 @@ async fn serve_control(mut socket: WebSocket, core: Sender<Message>) {
             },
         }
     }
-    client.leave().await;
 }
 
 async fn pane(
@@ -233,8 +252,8 @@ async fn serve_pane(mut socket: WebSocket, id: PaneId, core: Sender<Message>) {
             }
             message = socket.recv() => match message {
                 Some(Ok(WsMessage::Binary(bytes))) => {
-                    let frame = bytes.split_first_chunk::<5>().and_then(|(header, body)| Frame::decode(header[0], body.to_vec()).ok());
-                    if let Some(frame) = frame
+                    let frame = bytes.split_first_chunk::<5>().map(|(header, body)| Frame::decode(header[0], body.to_vec()));
+                    if let Some(Ok(frame)) = frame
                         && view.receive(frame).await.is_err()
                     {
                         break;

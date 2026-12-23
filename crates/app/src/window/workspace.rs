@@ -2,26 +2,31 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use casterm_proto::request::{Kind, Open, Step};
-use casterm_proto::{Event, PaneId, Request, Side};
+use casterm_proto::request::{Kind, NewAgent as StartAgent, Open, Step};
+use casterm_proto::{Event, PaneId, Request, Side, TabId, paths};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::commands::*;
-use super::hub::{Hub, HubEvent};
-use super::palette::{self, Mode};
+use super::config::{self, Config};
+use super::hub::{Hub, HubEvent, ask_for_text, request, state};
+use super::palette::{Mode, Palette};
 use super::remote::Pairing;
 use super::text_scale::TextScale;
-use super::theme::ActiveTones;
+use super::theme::{self, ActiveTones};
 use super::tiles::{Resizing, SplitBounds};
 use crate::panes::PaneView;
+use crate::panes::browser::BrowserPane;
+use crate::panes::editor::EditorPane;
 
 pub struct Workspace {
-    pub hub: Entity<Hub>,
     views: HashMap<PaneId, PaneView>,
-    pub palette: Option<Entity<palette::Palette>>,
+    /// Tell the daemon where the user is, as a pane gets the focus.
+    focus_watches: HashMap<PaneId, Subscription>,
+    pub palette: Option<Entity<Palette>>,
     pub pairing: Option<Pairing>,
     pub sidebar: bool,
     pub resizing: Option<Resizing>,
@@ -30,32 +35,32 @@ pub struct Workspace {
     /// The pane the window's focus last followed the daemon's to.
     focused: Option<PaneId>,
     focus: FocusHandle,
+    /// The folder the window was opened on, until the daemon has it.
     folder: Option<PathBuf>,
     /// Advances while agents work, for their spinners.
     pub tick: usize,
     ticking: bool,
-    focus_watches: HashMap<PaneId, Subscription>,
     /// What the debugger ran and where it stopped, as last told.
     debugged: Option<String>,
     stopped_at: Option<(PathBuf, u32)>,
-    _subscriptions: Vec<Subscription>,
+    _subscriptions: [Subscription; 3],
 }
 
-const SPIN: std::time::Duration = std::time::Duration::from_millis(120);
+const SPIN: Duration = Duration::from_millis(120);
 
 impl Workspace {
-    pub fn new(hub: Entity<Hub>, folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![
+    pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let hub = Hub::of(cx);
+        let subscriptions = [
             cx.subscribe_in(&hub, window, Self::told),
             cx.observe(&hub, |_, _, cx| cx.notify()),
-            cx.observe_window_appearance(window, |this, window, cx| {
-                let config = cx.global::<super::config::Config>().clone();
-                super::theme::apply(&config, Some(window), &this.hub, cx);
+            cx.observe_window_appearance(window, |_, window, cx| {
+                theme::apply(&cx.global::<Config>().clone(), Some(window), cx);
             }),
         ];
         Self {
-            hub,
             views: HashMap::new(),
+            focus_watches: HashMap::new(),
             palette: None,
             pairing: None,
             sidebar: true,
@@ -67,15 +72,10 @@ impl Workspace {
             folder,
             tick: 0,
             ticking: false,
-            focus_watches: HashMap::new(),
             debugged: None,
             stopped_at: None,
             _subscriptions: subscriptions,
         }
-    }
-
-    pub fn request(&self, request: Request, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, cx| hub.request(request, cx));
     }
 
     fn told(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -83,100 +83,105 @@ impl Workspace {
             HubEvent::Failed(error) => {
                 window.push_notification((NotificationType::Error, SharedString::from(error.clone())), cx);
             }
-            HubEvent::Daemon(Event::State(_)) => self.state_changed(window, cx),
+            HubEvent::Outdated => {
+                let this = cx.weak_entity();
+                let note = Notification::new()
+                    .title("Casterm is another version now")
+                    .message("Click here to start the window again. Every program keeps running.")
+                    .autohide(false);
+                let note = note.on_click(move |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.leave(window, cx, App::restart));
+                });
+                window.push_notification(note, cx);
+            }
+            HubEvent::State => self.state_changed(window, cx),
             HubEvent::Daemon(Event::Clipboard { text }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
             HubEvent::Daemon(Event::Notification { pane, title, body }) => {
-                self.notify_user(*pane, title, body, window, cx);
+                let note = Notification::new().title(title.clone()).message(body.clone());
+                // In another app, the user sees only what the system shows.
+                let note = if window.is_window_active() { note } else { note.system() };
+                let pane = *pane;
+                let note = note.on_click(move |_, _, cx| {
+                    if let Some(pane) = pane {
+                        request(Request::Focus { pane }, cx);
+                    }
+                });
+                window.push_notification(note, cx);
             }
             HubEvent::Daemon(Event::Ask { id, request }) => self.answer(*id, request, window, cx),
-            HubEvent::Daemon(Event::Debugger(state)) => self.debugger_changed(state, cx),
+            HubEvent::Daemon(Event::Debugger(_)) => self.debugger_changed(cx),
             HubEvent::Daemon(_) => {}
             HubEvent::Choose { title, places } => {
                 self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
             }
             HubEvent::AskText { title, text, act } => {
-                self.show_palette(
-                    Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() },
-                    window,
-                    cx,
-                );
+                let mode = Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() };
+                self.show_palette(mode, window, cx);
             }
         }
     }
 
     /// Answers what the daemon can only ask a window: about the page in a browser pane.
-    fn answer(&mut self, id: u64, request: &Request, window: &mut Window, cx: &mut Context<Self>) {
+    fn answer(&mut self, id: u64, asked: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let (Request::BrowserRead { pane } | Request::BrowserAct { pane, .. } | Request::BrowserEval { pane, .. }) =
-            request
+            asked
         else {
             return;
         };
-        let state = &self.hub.read(cx).state;
-        let is_browser = |id: &PaneId| {
-            matches!(state.panes.get(id).map(|pane| &pane.content), Some(casterm_proto::PaneContent::Browser { .. }))
-        };
-        let near = state.active().map(|session| session.panes()).unwrap_or_default();
-        let pane = pane.or_else(|| near.into_iter().chain(state.panes.keys().copied()).find(is_browser));
-        let view = pane.and_then(|pane| self.pane_view(pane, window, cx)).and_then(|view| view.browser);
+        let state = state(cx);
+        let is_browser = |id: &PaneId| state.panes.get(id).is_some_and(|pane| pane.content.kind() == Kind::Browser);
+        // The one asked for, or the one in the session of who asks.
+        let session = pane.and_then(|pane| state.place(pane)).map_or(state.active_session, |(session, _)| session);
+        let near = state.session(session).map(|session| session.panes()).unwrap_or_default();
+        let pane = pane.iter().copied().chain(near).find(is_browser);
+        let view = pane.and_then(|pane| self.pane_view(pane, window, cx)).and_then(|view| view.as_a::<BrowserPane>());
         let answer = match view {
-            Some(browser) => browser.update(cx, |browser, cx| browser.answer(request, cx)),
-            None => Task::ready(Err("no browser pane is open; open one with `casterm open <address>`".into())),
+            Some(browser) => browser.update(cx, |browser, cx| browser.answer(asked.clone(), cx)),
+            None => Task::ready(Err("this session has no browser pane; open one with `casterm open <address>`".into())),
         };
-        cx.spawn(async move |this, cx| {
+        cx.spawn(async move |_, cx| {
             let result = answer.await;
-            let _ = this.update(cx, |this, cx| this.request(Request::Answer { id, result }, cx));
+            cx.update(|cx| request(Request::Answer { id, result }, cx));
         })
         .detach();
     }
 
     /// Shows the web views of the tab that shows, and hides the others, which are the system's to draw.
     fn show_browsers(&self, shown: &[PaneId], cx: &mut Context<Self>) {
-        for (id, browser) in self.views.iter().filter_map(|(id, view)| Some((id, view.browser.clone()?))) {
-            browser.update(cx, |browser, cx| browser.set_visible(shown.contains(id), cx));
-        }
-    }
-
-    /// Shows the debugger as a program starts under it, and the line where it stops.
-    fn debugger_changed(&mut self, debugger: &casterm_proto::request::DebuggerState, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
-        let shown = state.active().is_some_and(|session| {
-            session.panes().iter().any(|id| state.panes[id].content == casterm_proto::PaneContent::Debug)
-        });
-        if debugger.run.is_some() && self.debugged != debugger.run && !shown {
-            let open = Open { kind: Some(Kind::Debug), background: true, ..Open::default() };
-            self.request(Request::Split { pane: state.focused(), side: Side::Down, open }, cx);
-        }
-        self.debugged.clone_from(&debugger.run);
-        let stopped = debugger.frames.first().and_then(|frame| Some((frame.path.clone()?, frame.line)));
-        if stopped != self.stopped_at {
-            self.stopped_at = stopped.clone();
-            if let Some((path, line)) = stopped {
-                let target = path.to_string_lossy().into_owned();
-                self.request(Request::Open { target, line: Some(line), pane: self.active_pane(cx), cwd: None }, cx);
+        for (id, view) in &self.views {
+            if let Some(browser) = view.as_a::<BrowserPane>() {
+                browser.update(cx, |browser, cx| browser.set_visible(shown.contains(id), cx));
             }
         }
     }
 
-    fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
-        if let Some(folder) = self.folder.take() {
-            self.request(Request::OpenSession { path: folder, name: None, command: Vec::new() }, cx);
-        } else if state.sessions.is_empty() {
-            self.request(
-                Request::OpenSession { path: casterm_proto::paths::user_home(), name: None, command: Vec::new() },
-                cx,
-            );
+    /// Shows the debugger as a program starts under it, and the line where it stops.
+    fn debugger_changed(&mut self, cx: &mut Context<Self>) {
+        let (state, debugger) = (state(cx), Hub::of(cx).read(cx).debugger.clone());
+        let starts = debugger.run.is_some() && self.debugged != debugger.run;
+        if starts && self.pane_of(Kind::Debug, cx).is_none() {
+            let open = Open { kind: Some(Kind::Debug), background: true, ..Open::default() };
+            request(Request::Split { pane: state.focused(), side: Side::Down, open }, cx);
         }
-        let state = &self.hub.read(cx).state;
+        self.debugged.clone_from(&debugger.run);
+        let stopped = debugger.frames.first().and_then(|frame| Some((frame.path.clone()?, frame.line)));
+        if let Some((path, line)) = stopped.as_ref().filter(|_| stopped != self.stopped_at) {
+            request(Request::open(path, Some(*line), state.focused()), cx);
+        }
+        self.stopped_at = stopped;
+    }
+
+    fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = state(cx);
+        let home = || state.sessions.is_empty().then(paths::user_home);
+        if let Some(folder) = self.folder.take().or_else(home) {
+            request(Request::open_session(folder), cx);
+        }
         self.views.retain(|id, _| state.panes.contains_key(id));
         self.focus_watches.retain(|id, _| state.panes.contains_key(id));
-        let works = state
-            .panes
-            .values()
-            .any(|pane| pane.agent.as_ref().is_some_and(|agent| agent.state == casterm_proto::AgentState::Working));
-        if works && !self.ticking {
+        if state.is_busy() && !self.ticking {
             self.spin(cx);
         }
         self.follow_focus(window, cx);
@@ -185,12 +190,11 @@ impl Workspace {
 
     /// Puts the window's focus where the daemon says the user is.
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.hub.read(cx).state.focused();
+        let focused = state(cx).focused();
         if focused == self.focused || self.palette.is_some() {
             return;
         }
-        let Some(pane) = focused else { return };
-        if let Some(view) = self.pane_view(pane, window, cx) {
+        if let Some(view) = focused.and_then(|pane| self.pane_view(pane, window, cx)) {
             self.focused = focused;
             view.focus.focus(window, cx);
         }
@@ -204,9 +208,7 @@ impl Workspace {
                 cx.background_executor().timer(SPIN).await;
                 let goes_on = this.update(cx, |this, cx| {
                     this.tick = this.tick.wrapping_add(1);
-                    this.ticking = this.hub.read(cx).state.panes.values().any(|pane| {
-                        pane.agent.as_ref().is_some_and(|agent| agent.state == casterm_proto::AgentState::Working)
-                    });
+                    this.ticking = state(cx).is_busy();
                     cx.notify();
                     this.ticking
                 });
@@ -218,165 +220,161 @@ impl Workspace {
         .detach();
     }
 
-    fn notify_user(
-        &mut self,
-        pane: Option<PaneId>,
-        title: &str,
-        body: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !window.is_window_active() {
-            crate::system::notify(title, body, cx);
-            return;
-        }
-        let hub = self.hub.clone();
-        let note = Notification::new()
-            .title(SharedString::from(title.to_owned()))
-            .message(SharedString::from(body.to_owned()));
-        window.push_notification(
-            note.on_click(move |_, _, cx| {
-                if let Some(pane) = pane {
-                    hub.update(cx, |hub, cx| hub.request(Request::Focus { pane }, cx));
-                }
-            }),
-            cx,
-        );
-    }
-
     /// A pane's view, made as it is first shown.
     pub fn pane_view(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) -> Option<PaneView> {
-        let pane = self.hub.read(cx).state.panes.get(&id)?.clone();
-        let hub = self.hub.clone();
-        match self.views.get_mut(&id) {
-            Some(view) => {
-                view.update(&pane, &hub, window, cx);
-                Some(view.clone())
-            }
-            None => {
-                let view = PaneView::new(&pane, &hub, window, cx);
-                // A click in a pane, or anything else that focuses it, tells the daemon where the user is.
-                let watch = cx.on_focus_in(&view.focus, window, move |this, _, cx| {
-                    this.focused = Some(id);
-                    if this.hub.read(cx).state.focused() != Some(id) {
-                        this.request(Request::Focus { pane: id }, cx);
-                    }
-                });
-                self.focus_watches.insert(id, watch);
-                self.views.insert(id, view.clone());
-                Some(view)
-            }
+        let state = state(cx);
+        let pane = state.panes.get(&id)?;
+        if let Some(view) = self.views.get_mut(&id) {
+            view.update(pane, window, cx);
+            return Some(view.clone());
         }
+        let view = PaneView::new(pane, window, cx);
+        // A click in a pane, or anything else that focuses it, tells the daemon where the user is.
+        let watch = cx.on_focus_in(&view.focus, window, move |this, _, cx| {
+            this.focused = Some(id);
+            if super::hub::state(cx).focused() != Some(id) {
+                request(Request::Focus { pane: id }, cx);
+            }
+        });
+        self.focus_watches.insert(id, watch);
+        self.views.insert(id, view.clone());
+        Some(view)
     }
 
     pub fn show_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
-        let hub = self.hub.clone();
-        let palette = cx.new(|cx| palette::Palette::new(mode, hub, window, cx));
-        cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| this.close_palette(window, cx))
-            .detach();
+        let palette = cx.new(|cx| Palette::new(mode, window, cx));
+        cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| {
+            this.palette = None;
+            this.focused = None;
+            this.follow_focus(window, cx);
+            cx.notify();
+        })
+        .detach();
         self.palette = Some(palette);
         cx.notify();
     }
 
-    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
-            self.focused = None;
-            self.follow_focus(window, cx);
-            cx.notify();
-        }
-    }
-
-    fn active_pane(&self, cx: &App) -> Option<PaneId> {
-        self.hub.read(cx).state.focused()
-    }
-
     fn split(&self, side: Side, cx: &mut Context<Self>) {
-        self.request(Request::Split { pane: self.active_pane(cx), side, open: Open::default() }, cx);
+        request(Request::Split { pane: state(cx).focused(), side, open: Open::default() }, cx);
     }
 
     fn focus_beside(&self, side: Side, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
+        let state = state(cx);
         let Some(pane) = state.focused() else { return };
         let tab = state.place(pane).and_then(|(_, tab)| state.tab(tab));
         if let Some(pane) = tab.and_then(|tab| tab.layout.neighbour(pane, side)) {
-            self.request(Request::Focus { pane }, cx);
+            request(Request::Focus { pane }, cx);
         }
     }
 
     /// Goes to the tab some steps away in the session, around its ends.
     fn step_tab(&self, by: isize, cx: &mut Context<Self>) {
-        let Some(session) = self.hub.read(cx).state.active() else { return };
+        let state = state(cx);
+        let Some(session) = state.active() else { return };
         let at = session.tabs.iter().position(|tab| tab.id == session.active_tab).unwrap_or(0);
-        self.go_to_tab((at as isize + by).rem_euclid(session.tabs.len() as isize) as usize, cx);
+        self.go_to_tab((at as isize + by).rem_euclid(session.tabs.len().max(1) as isize) as usize, cx);
     }
 
     fn go_to_tab(&self, place: usize, cx: &mut Context<Self>) {
-        let session = self.hub.read(cx).state.active();
-        if let Some(pane) = session.and_then(|session| session.tabs.get(place)).map(|tab| tab.active_pane) {
-            self.request(Request::Focus { pane }, cx);
+        let state = state(cx);
+        if let Some(tab) = state.active().and_then(|session| session.tabs.get(place)) {
+            request(Request::Focus { pane: tab.active_pane }, cx);
         }
     }
 
     fn step_session(&self, by: isize, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
+        let state = state(cx);
         let at = state.sessions.iter().position(|session| session.id == state.active_session).unwrap_or(0);
         self.go_to_session((at as isize + by).rem_euclid(state.sessions.len().max(1) as isize) as usize, cx);
     }
 
     pub fn go_to_session(&self, place: usize, cx: &mut Context<Self>) {
-        let session = self.hub.read(cx).state.sessions.get(place);
-        let tab = session.and_then(|session| session.tab(session.active_tab).or(session.tabs.first()));
-        if let Some(pane) = tab.map(|tab| tab.active_pane) {
-            self.request(Request::Focus { pane }, cx);
+        let state = state(cx);
+        let session = state.sessions.get(place);
+        if let Some(tab) = session.and_then(|session| session.tab(session.active_tab)) {
+            request(Request::Focus { pane: tab.active_pane }, cx);
         }
     }
 
     pub fn go_to_waiting(&self, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
+        let state = state(cx);
         let here = state.focused();
         if let Some(pane) = state.waiting().into_iter().find(|pane| Some(*pane) != here) {
-            self.request(Request::Focus { pane }, cx);
+            request(Request::Focus { pane }, cx);
         }
     }
 
-    /// Opens a tool of the project beside the user, or goes to the one the session has.
-    pub fn open_tool(&self, kind: Kind, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
-        let same = |content: &casterm_proto::PaneContent| {
-            use casterm_proto::PaneContent as Content;
-            matches!(
-                (kind, content),
-                (Kind::Files, Content::Files)
-                    | (Kind::Git, Content::Git)
-                    | (Kind::Board, Content::Board { .. })
-                    | (Kind::Notes, Content::Notes { .. })
-                    | (Kind::Canvas, Content::Canvas { .. })
-                    | (Kind::Browser, Content::Browser { .. })
-                    | (Kind::Debug, Content::Debug)
-            )
-        };
-        let open = state.active().and_then(|session| {
-            session.panes().into_iter().find(|id| state.panes.get(id).is_some_and(|pane| same(&pane.content)))
-        });
-        match open {
-            Some(pane) if Some(pane) == state.focused() => self.request(Request::Close { pane: Some(pane) }, cx),
-            Some(pane) => self.request(Request::Focus { pane }, cx),
+    /// The session's pane of a kind.
+    fn pane_of(&self, kind: Kind, cx: &App) -> Option<PaneId> {
+        let state = state(cx);
+        state.active()?.panes().into_iter().find(|id| state.panes[id].content.kind() == kind)
+    }
+
+    /// Opens a tool of the project beside the user, goes to the one the session has, or closes it when they are in it.
+    pub fn open_tool(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let here = state(cx).focused();
+        match self.pane_of(kind, cx) {
+            Some(pane) if Some(pane) == here => self.close(Request::Close { pane: here }, window, cx),
+            Some(pane) => request(Request::Focus { pane }, cx),
             None => {
                 let open = Open { kind: Some(kind), ..Open::default() };
-                self.request(Request::Split { pane: state.focused(), side: Side::Right, open }, cx);
+                request(Request::Split { pane: here, side: Side::Right, open }, cx);
             }
         }
     }
 
-    fn debug(&self, step: Step, cx: &mut Context<Self>) {
-        self.request(Request::Debug { step }, cx);
+    fn with_active_tab(&self, cx: &mut Context<Self>, wanted: impl FnOnce(TabId) -> Request) {
+        if let Some(tab) = state(cx).active().map(|session| session.active_tab) {
+            request(wanted(tab), cx);
+        }
     }
 
-    fn with_active_tab(&self, cx: &mut Context<Self>, request: impl FnOnce(casterm_proto::TabId) -> Request) {
-        let state = &self.hub.read(cx).state;
-        if let Some(tab) = state.active().map(|session| session.active_tab) {
-            self.request(request(tab), cx);
+    /// Closes a pane, a tab or a session, once the user has said what becomes of unsaved text in it.
+    pub fn close(&mut self, closing: Request, window: &mut Window, cx: &mut Context<Self>) {
+        let state = state(cx);
+        let panes = match &closing {
+            Request::Close { pane } => pane.iter().copied().collect(),
+            Request::CloseTab { tab } => state.tab(*tab).map(|tab| tab.layout.panes()).unwrap_or_default(),
+            Request::CloseSession { session } => state.session(*session).map(|it| it.panes()).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.once_settled(&panes, window, cx, move |cx| request(closing, cx));
+    }
+
+    pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(window, cx, |cx| cx.quit());
+    }
+
+    /// Quits or restarts, once the user has said what becomes of unsaved text. The daemon keeps every program, so
+    /// nothing else is lost.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>, act: fn(&mut App)) {
+        let panes: Vec<PaneId> = self.views.keys().copied().collect();
+        self.once_settled(&panes, window, cx, act);
+    }
+
+    fn once_settled(
+        &mut self,
+        panes: &[PaneId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        act: impl FnOnce(&mut App) + 'static,
+    ) {
+        let editors = panes.iter().filter_map(|pane| self.views.get(pane)?.as_a::<EditorPane>());
+        let unsaved: Vec<_> = editors.filter(|editor| editor.read(cx).has_unsaved()).collect();
+        if unsaved.is_empty() {
+            return act(cx);
         }
+        let files = unsaved.iter().flat_map(|editor| editor.read(cx).unsaved_names()).collect::<Vec<_>>().join(", ");
+        let answer = crate::panes::editor::ask_to_save(&files, window, cx);
+        cx.spawn(async move |_, cx| {
+            let Some(save) = answer.await else { return };
+            cx.update(|cx| {
+                if !save || unsaved.iter().all(|editor| editor.update(cx, |editor, cx| editor.save_all(cx))) {
+                    act(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Registers what each command does; the panes' own are registered in the panes.
@@ -387,7 +385,7 @@ impl Workspace {
             };
         }
         on! { root,
-            Palette => |this, window, cx| this.show_palette(Mode::Everything, window, cx);
+            ShowPalette => |this, window, cx| this.show_palette(Mode::Everything, window, cx);
             GoToFile => |this, window, cx| this.show_palette(Mode::Files, window, cx);
             FindInFiles => |this, window, cx| this.show_palette(Mode::Lines, window, cx);
             Cast => |this, window, cx| this.show_palette(Mode::Cast, window, cx);
@@ -395,23 +393,30 @@ impl Workspace {
             Run => |this, window, cx| this.show_palette(Mode::Runs { debug: false }, window, cx);
             DebugRun => |this, window, cx| this.show_palette(Mode::Runs { debug: true }, window, cx);
             ChooseTheme => |this, window, cx| this.show_palette(Mode::Themes, window, cx);
-            RenameTab => |this, window, cx| this.rename_tab(window, cx);
-            RenameSession => |this, window, cx| this.rename_session(window, cx);
+            RenameTab => |_this, _window, cx| rename_tab(cx);
+            RenameSession => |_this, _window, cx| rename_session(cx);
 
-            NewTerminal => |this, _window, cx| this.request(Request::NewTab {
-                session: None, name: None, pane: this.active_pane(cx), open: Open::default(),
-            }, cx);
-            NewAgent => |this, _window, cx| this.request(Request::NewAgent {
-                agent: None, prompt: None, cwd: None, worktree: None, background: false,
-            }, cx);
+            NewTerminal => |_this, _window, cx| {
+                let pane = state(cx).focused();
+                request(Request::NewTab { session: None, name: None, pane, open: Open::default() }, cx)
+            };
+            NewAgent => |_this, _window, cx| request(Request::NewAgent(StartAgent::default()), cx);
             SplitRight => |this, _window, cx| this.split(Side::Right, cx);
             SplitDown => |this, _window, cx| this.split(Side::Down, cx);
-            ClosePane => |this, _window, cx| this.request(Request::Close { pane: this.active_pane(cx) }, cx);
-            CloseTab => |this, _window, cx| this.with_active_tab(cx, |tab| Request::CloseTab { tab });
-            ZoomPane => |this, _window, cx| this.request(Request::Zoom { pane: this.active_pane(cx) }, cx);
+            ClosePane => |this, window, cx| {
+                let pane = state(cx).focused();
+                this.close(Request::Close { pane }, window, cx)
+            };
+            CloseTab => |this, window, cx| if let Some(tab) = state(cx).active().map(|session| session.active_tab) {
+                this.close(Request::CloseTab { tab }, window, cx)
+            };
+            CloseSession => |this, window, cx| if let Some(session) = state(cx).active().map(|session| session.id) {
+                this.close(Request::CloseSession { session }, window, cx)
+            };
+            ZoomPane => |_this, _window, cx| request(Request::Zoom { pane: None }, cx);
             BalancePanes => |this, _window, cx| this.with_active_tab(cx, |tab| Request::Balance { tab });
-            PaneToTab => |this, _window, cx| if let Some(pane) = this.active_pane(cx) {
-                this.request(Request::PaneToTab { pane }, cx);
+            PaneToTab => |_this, _window, cx| if let Some(pane) = state(cx).focused() {
+                request(Request::PaneToTab { pane }, cx)
             };
             FocusLeft => |this, _window, cx| this.focus_beside(Side::Left, cx);
             FocusRight => |this, _window, cx| this.focus_beside(Side::Right, cx);
@@ -422,66 +427,63 @@ impl Workspace {
             NextSession => |this, _window, cx| this.step_session(1, cx);
             PreviousSession => |this, _window, cx| this.step_session(-1, cx);
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
-            CloseSession => |this, _window, cx| {
-                let session = this.hub.read(cx).state.active_session;
-                this.request(Request::CloseSession { session }, cx)
-            };
             ToggleSidebar => |this, _window, cx| { this.sidebar = !this.sidebar; cx.notify() };
 
-            OpenGit => |this, _window, cx| this.open_tool(Kind::Git, cx);
-            OpenFiles => |this, _window, cx| this.open_tool(Kind::Files, cx);
-            OpenBoard => |this, _window, cx| this.open_tool(Kind::Board, cx);
-            OpenNotes => |this, _window, cx| this.open_tool(Kind::Notes, cx);
-            OpenCanvas => |this, _window, cx| this.open_tool(Kind::Canvas, cx);
-            OpenBrowser => |this, _window, cx| this.open_tool(Kind::Browser, cx);
-            OpenDebugger => |this, _window, cx| this.open_tool(Kind::Debug, cx);
-            DebugContinue => |this, _window, cx| this.debug(Step::Continue, cx);
-            DebugOver => |this, _window, cx| this.debug(Step::Over, cx);
-            DebugInto => |this, _window, cx| this.debug(Step::Into, cx);
-            DebugOut => |this, _window, cx| this.debug(Step::Out, cx);
-            DebugStop => |this, _window, cx| this.debug(Step::Stop, cx);
+            OpenGit => |this, window, cx| this.open_tool(Kind::Git, window, cx);
+            OpenFiles => |this, window, cx| this.open_tool(Kind::Files, window, cx);
+            OpenBoard => |this, window, cx| this.open_tool(Kind::Board, window, cx);
+            OpenNotes => |this, window, cx| this.open_tool(Kind::Notes, window, cx);
+            OpenCanvas => |this, window, cx| this.open_tool(Kind::Canvas, window, cx);
+            OpenBrowser => |this, window, cx| this.open_tool(Kind::Browser, window, cx);
+            OpenDebugger => |this, window, cx| this.open_tool(Kind::Debug, window, cx);
+            DebugContinue => |_this, _window, cx| request(Request::Debug { step: Step::Continue }, cx);
+            DebugOver => |_this, _window, cx| request(Request::Debug { step: Step::Over }, cx);
+            DebugInto => |_this, _window, cx| request(Request::Debug { step: Step::Into }, cx);
+            DebugOut => |_this, _window, cx| request(Request::Debug { step: Step::Out }, cx);
+            DebugStop => |_this, _window, cx| request(Request::Debug { step: Step::Stop }, cx);
 
             BiggerText => |_this, _window, cx| TextScale::change(1, cx);
             SmallerText => |_this, _window, cx| TextScale::change(-1, cx);
             ResetText => |_this, _window, cx| TextScale::reset(cx);
             ToggleRemote => |this, _window, cx| this.show_remote(cx);
-            Settings => |this, _window, cx| this.open_settings(cx);
+            Settings => |_this, _window, cx| open_settings(cx);
             Minimize => |_this, window, _cx| window.minimize_window();
         }
         .on_action(cx.listener(|this, action: &GoToTab, _, cx| this.go_to_tab(action.0, cx)))
         .on_action(cx.listener(|this, action: &GoToSession, _, cx| this.go_to_session(action.0, cx)))
     }
+}
 
-    pub fn rename_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.hub.read(cx).state.active();
-        let Some(tab) = session.and_then(|session| session.tab(session.active_tab)).cloned() else { return };
-        let hub = self.hub.clone();
-        let title = "The tab's name; empty to name it after its pane".to_owned();
-        super::ask_for_text(title, tab.name.unwrap_or_default(), window, cx, move |name, _, cx| {
-            let request = Request::RenameTab { tab: tab.id, name: Some(name) };
-            hub.update(cx, |hub, cx| hub.request(request, cx));
-        });
-    }
+pub fn rename_tab(cx: &mut App) {
+    let state = state(cx);
+    let Some(tab) = state.active().and_then(|session| session.tab(session.active_tab)) else { return };
+    let id = tab.id;
+    let title = "The tab's name; empty to name it after its pane";
+    ask_for_text(title, tab.name.clone().unwrap_or_default(), cx, move |name, _, cx| {
+        request(Request::RenameTab { tab: id, name: Some(name) }, cx);
+    });
+}
 
-    fn rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.hub.read(cx).state.active().cloned() else { return };
-        let hub = self.hub.clone();
-        super::ask_for_text("The session's name".into(), session.name, window, cx, move |name, _, cx| {
-            if !name.is_empty() {
-                let request = Request::RenameSession { session: session.id, name };
-                hub.update(cx, |hub, cx| hub.request(request, cx));
-            }
-        });
-    }
-
-    fn open_settings(&self, cx: &mut Context<Self>) {
-        let path = casterm_proto::paths::config();
-        if !path.exists() {
-            let _ = std::fs::write(&path, super::config::TEMPLATE);
+fn rename_session(cx: &mut App) {
+    let state = state(cx);
+    let Some(session) = state.active() else { return };
+    let id = session.id;
+    ask_for_text("The session's name", session.name.clone(), cx, move |name, _, cx| {
+        if !name.is_empty() {
+            request(Request::RenameSession { session: id, name }, cx);
         }
-        let target = path.to_string_lossy().into_owned();
-        self.request(Request::Open { target, line: None, pane: self.active_pane(cx), cwd: None }, cx);
+    });
+}
+
+fn open_settings(cx: &mut App) {
+    let path = paths::config();
+    if !path.exists()
+        && let Err(error) = paths::write(&path, config::TEMPLATE)
+    {
+        return super::hub::fail(format!("The settings cannot be made: {error}"), cx);
     }
+    let beside = state(cx).focused();
+    request(Request::open(&path, None, beside), cx);
 }
 
 impl Focusable for Workspace {
@@ -493,14 +495,11 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_focus(window, cx);
-        let state = &self.hub.read(cx).state;
-        let tab = state.active().and_then(|session| session.tab(session.active_tab)).cloned();
-        let tiles = match &tab {
-            Some(tab) => self.render_tiles(tab, window, cx),
-            None => div().size_full().into_any_element(),
-        };
-        let shown = tab.as_ref().map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
+        let state = state(cx);
+        let tab = state.active().and_then(|session| session.tab(session.active_tab));
+        let shown = tab.map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
+        let tiles = tab.map(|tab| self.render_tiles(tab, window, cx));
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
         let tab_bar = self.render_tab_bar(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
@@ -510,7 +509,7 @@ impl Render for Workspace {
             .relative()
             .bg(cx.tones().base)
             .text_color(cx.theme().foreground)
-            .text_size(super::interface_size(cx))
+            .text_size(cx.theme().font_size)
             .child(
                 h_flex().size_full().items_start().children(sidebar).child(
                     v_flex()
@@ -518,7 +517,7 @@ impl Render for Workspace {
                         .min_w_0()
                         .h_full()
                         .child(tab_bar)
-                        .child(div().flex_1().min_h_0().child(tiles))
+                        .child(div().flex_1().min_h_0().children(tiles))
                         .child(status_bar),
                 ),
             )

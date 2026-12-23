@@ -33,7 +33,7 @@ pub const TERMINAL: &str = "Terminal";
 pub const EDITOR: &str = "CodeEditor";
 
 commands! {
-    Palette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
+    ShowPalette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
     GoToFile "go-to-file" "Go to file" None, ["cmd-p", "cmd-shift-o"];
     FindInFiles "find-in-files" "Find in files" None, ["cmd-shift-f"];
     Cast "cast" "Cast a pane: open anything beside this one" None, ["cmd-o"];

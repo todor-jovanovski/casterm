@@ -5,17 +5,17 @@ use std::time::Duration;
 use casterm_proto::{PaneContent, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::{Value, json};
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
-use crate::window::hub::{Hub, HubEvent};
+use crate::ui::icon_button;
+use crate::window::hub::{fail, request};
 
 pub struct BrowserPane {
     pane: PaneId,
-    hub: Entity<Hub>,
     page: Option<Entity<WebView>>,
     address: Entity<InputState>,
     url: String,
@@ -37,9 +37,11 @@ const READ: &str = include_str!("browser.js");
 /// How long a click or typing may take to change the page before an agent reads it again.
 const SETTLES: Duration = Duration::from_millis(350);
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+/// How often to look whether a page has loaded.
+const LOOKS: Duration = Duration::from_millis(50);
 
 impl BrowserPane {
-    pub fn new(pane: PaneId, url: String, hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(pane: PaneId, url: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tell, news) = flume::unbounded();
         let (title, load, open) = (tell.clone(), tell.clone(), tell);
         let builder = WebViewBuilder::new()
@@ -60,8 +62,7 @@ impl BrowserPane {
         let page = match WebView::build(builder, window, cx) {
             Ok(page) => Some(cx.new(|_| page)),
             Err(error) => {
-                let words = format!("The browser does not start: {error}");
-                hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(words)));
+                fail(format!("The browser does not start: {error}"), cx);
                 None
             }
         };
@@ -84,7 +85,6 @@ impl BrowserPane {
         let focus = cx.focus_handle();
         let mut browser = Self {
             pane,
-            hub,
             page,
             address,
             url: String::new(),
@@ -105,6 +105,7 @@ impl BrowserPane {
             && let Some(page) = &self.page
         {
             url.clone_into(&mut self.url);
+            self.loading = true;
             page.update(cx, |page, _| page.load_url(url));
         }
     }
@@ -131,72 +132,112 @@ impl BrowserPane {
                 self.loading = false;
                 self.url = url;
             }
-            News::NewWindow(url) => {
-                let request = Request::Open { target: url, line: None, pane: Some(self.pane), cwd: None };
-                return self.hub.update(cx, |hub, cx| hub.request(request, cx));
+            News::NewWindow(target) => {
+                return request(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
             }
         }
         let title = if self.title.is_empty() { shown(&self.url) } else { self.title.clone() };
-        let request =
-            Request::Shows { pane: self.pane, content: PaneContent::Browser { url: self.url.clone() }, title };
-        self.hub.update(cx, |hub, cx| hub.request(request, cx));
+        let content = PaneContent::Browser { url: self.url.clone() };
+        request(Request::Shows { pane: self.pane, content, title }, cx);
         cx.notify();
     }
 
-    /// Runs a script in the page and answers with its value.
-    fn evaluate(&self, script: &str, cx: &mut App) -> Task<Result<Value, String>> {
+    /// Runs a script as it is, and answers with the JSON of its value, or with nothing when it fails.
+    fn run(&self, script: &str, cx: &mut App) -> Task<Result<String, String>> {
         let Some(page) = &self.page else { return Task::ready(Err("the browser did not start".into())) };
         let (answer, answered) = flume::bounded(1);
-        // A value that is no JSON, or an error, comes back as words.
-        let wrapped = format!(
-            "(() => {{ try {{ const value = eval({}); return JSON.stringify({{ value: value === undefined ? null : value }}); }} \
-             catch (error) {{ return JSON.stringify({{ error: String(error) }}); }} }})()",
-            json!(script)
-        );
-        let ran = page.read(cx).raw().evaluate_script_with_callback(&wrapped, move |value| drop(answer.send(value)));
+        let ran = page.read(cx).raw().evaluate_script_with_callback(script, move |value| drop(answer.send(value)));
         if let Err(error) = ran {
             return Task::ready(Err(error.to_string()));
         }
         cx.spawn(async move |cx| {
             let late = cx.background_executor().timer(ANSWERS_WITHIN);
-            let text = futures::select_biased! {
-                text = futures::FutureExt::fuse(answered.recv_async()) => text.map_err(|error| error.to_string())?,
-                () = futures::FutureExt::fuse(late) => return Err("the page does not answer".into()),
-            };
-            // The web view gives the string as JSON, which holds the answer as JSON again.
-            let inner = serde_json::from_str::<String>(&text).unwrap_or(text);
-            let mut answer: Value = serde_json::from_str(&inner).map_err(|error| error.to_string())?;
+            futures::select_biased! {
+                text = futures::FutureExt::fuse(answered.recv_async()) => text.map_err(|_| "the page went away".into()),
+                () = futures::FutureExt::fuse(late) => Err("the page does not answer".into()),
+            }
+        })
+    }
+
+    /// The value of an expression in the page, or what went wrong in it.
+    fn evaluate(&self, expression: &str, cx: &mut App) -> Task<Result<Value, String>> {
+        let ran = self.run(
+            &format!(
+                "(() => {{ try {{ const value = {expression}\n; return JSON.stringify({{ value: value ?? null }}); }} \
+                 catch (error) {{ return JSON.stringify({{ error: String(error) }}); }} }})()"
+            ),
+            cx,
+        );
+        cx.spawn(async move |_| {
+            // The answer is JSON in a string, which the web view gives as JSON again.
+            let answer: String = serde_json::from_str(&ran.await?).map_err(|error| error.to_string())?;
+            let mut answer: Value = serde_json::from_str(&answer).map_err(|error| error.to_string())?;
             match answer["error"].as_str() {
-                Some(error) => Err(error.to_owned()),
+                Some(error) => Err(error.trim().to_owned()),
                 None => Ok(answer["value"].take()),
             }
         })
     }
 
-    /// Does what an agent asks of the page.
-    pub fn answer(&self, request: &Request, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
-        match request {
-            Request::BrowserEval { script, .. } => self.evaluate(script, cx),
-            Request::BrowserAct { reference, text, submit, .. } => {
-                let act = act_script(*reference, text.as_deref(), *submit);
-                let acting = self.evaluate(&act, cx);
-                cx.spawn(async move |this, cx| {
-                    acting.await?;
+    /// Does what an agent asks of the page, once it is there.
+    pub fn answer(&self, request: Request, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+        cx.spawn(async move |this, cx| {
+            Self::loaded(&this, cx).await;
+            match request {
+                Request::BrowserEval { script, .. } => {
+                    let eval = format!("eval({})", json!(script));
+                    match ask(&this, cx, |this, cx| this.evaluate(&eval, cx)).await {
+                        // Pages may forbid `eval`. What goes wrong in a script that runs without it stays unknown.
+                        Err(error) if error.starts_with("EvalError") => {
+                            let value = ask(&this, cx, |this, cx| this.run(&script, cx)).await?;
+                            serde_json::from_str(&value).map_err(|_| "the script failed, or has no value".into())
+                        }
+                        answer => answer,
+                    }
+                }
+                Request::BrowserAct { reference, text, submit, .. } => {
+                    let act = act_script(reference, text.as_deref(), submit);
+                    ask(&this, cx, |this, cx| this.evaluate(&act, cx)).await?;
                     cx.background_executor().timer(SETTLES).await;
-                    let read =
-                        this.update(cx, |this, cx| this.evaluate(READ, cx)).map_err(|error| error.to_string())?;
-                    read.await
-                })
+                    Self::loaded(&this, cx).await;
+                    ask(&this, cx, |this, cx| this.evaluate(READ, cx)).await
+                }
+                _ => ask(&this, cx, |this, cx| this.evaluate(READ, cx)).await,
             }
-            _ => self.evaluate(READ, cx),
-        }
+        })
     }
 
-    fn with_page(&self, cx: &mut Context<Self>, act: impl FnOnce(&mut WebView)) {
-        if let Some(page) = &self.page {
-            page.update(cx, |page, _| act(page));
+    /// Waits until the page has loaded; one that never ends loading is taken as it is.
+    async fn loaded(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
+        for _ in 0..ANSWERS_WITHIN.as_millis() / LOOKS.as_millis() {
+            if !this.read_with(cx, |this, _| this.loading).unwrap_or_default() {
+                break;
+            }
+            cx.background_executor().timer(LOOKS).await;
         }
     }
+}
+
+/// Has the page do something, if its pane is still there.
+async fn ask<T: 'static>(
+    browser: &WeakEntity<BrowserPane>,
+    cx: &mut AsyncApp,
+    ask: impl FnOnce(&BrowserPane, &mut App) -> Task<Result<T, String>>,
+) -> Result<T, String> {
+    let asked = browser.update(cx, |browser, cx| ask(browser, cx));
+    asked.map_err(|_| "the browser pane was closed".to_owned())?.await
+}
+
+/// Does something with the page when a button is clicked.
+fn with_page(
+    cx: &mut Context<BrowserPane>,
+    act: impl Fn(&mut WebView) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |this, _, _, cx| {
+        if let Some(page) = &this.page {
+            page.update(cx, |page, _| act(page));
+        }
+    })
 }
 
 fn act_script(reference: u32, text: Option<&str>, submit: bool) -> String {
@@ -268,9 +309,6 @@ impl Render for BrowserPane {
                 self.address.update(cx, |address, cx| address.set_value(shown, window, cx));
             }
         }
-        let button = |name: &'static str, icon: IconName, tip: &'static str| {
-            Button::new(name).ghost().small().icon(Icon::new(icon)).tooltip(tip)
-        };
         let reload = if self.loading { IconName::LoaderCircle } else { IconName::RotateCw };
         v_flex()
             .size_full()
@@ -283,23 +321,22 @@ impl Render for BrowserPane {
                     .gap_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(button("back", IconName::ArrowLeft, "Back").on_click(cx.listener(|this, _, _, cx| {
-                        this.with_page(cx, |page| drop(page.back()));
+                    .child(icon_button("back", IconName::ArrowLeft, "Back").on_click(with_page(cx, |page| {
+                        let _ = page.back();
                     })))
-                    .child(button("forward", IconName::ArrowRight, "Forward").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.with_page(cx, |page| drop(page.forward()));
-                        },
-                    )))
-                    .child(button("reload", reload, "Reload").on_click(cx.listener(|this, _, _, cx| {
-                        this.with_page(cx, |page| drop(page.raw().reload()));
+                    .child(icon_button("forward", IconName::ArrowRight, "Forward").on_click(with_page(cx, |page| {
+                        let _ = page.forward();
+                    })))
+                    .child(icon_button("reload", reload, "Reload").on_click(with_page(cx, |page| {
+                        let _ = page.raw().reload();
                     })))
                     .child(div().flex_1().child(Input::new(&self.address).small()))
-                    .child(button("inspect", IconName::Code, "Inspect").on_click(cx.listener(|this, _, _, cx| {
-                        this.with_page(cx, |page| page.raw().open_devtools());
-                    })))
                     .child(
-                        button("outside", IconName::ExternalLink, "Open in the system's browser")
+                        icon_button("inspect", IconName::Code, "Inspect")
+                            .on_click(with_page(cx, |page| page.raw().open_devtools())),
+                    )
+                    .child(
+                        icon_button("outside", IconName::ExternalLink, "Open in the system's browser")
                             .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url))),
                     ),
             )

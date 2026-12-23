@@ -1,16 +1,61 @@
-//! JSON messages with a length before each, as language servers and debug adapters both speak them.
+//! Talking to a program in JSON messages with a length before each, as language servers and debug adapters both do.
 
-use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
 
-/// Reads and writes messages on tasks of their own, and gives the ends to talk through. The receiver ends with the
-/// program.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The program at the other end: messages to it, and the questions it has not answered yet.
+pub struct Peer {
+    send: UnboundedSender<Value>,
+    last_id: AtomicI64,
+    asked: Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>,
+}
+
+impl Peer {
+    pub fn tell(&self, message: Value) {
+        let _ = self.send.send(message);
+    }
+
+    /// Asks what `question` makes of the next number, and waits for whoever hears the answer to pass it on.
+    pub async fn ask(&self, question: impl FnOnce(i64) -> Value) -> Result<Value> {
+        let id = self.next_id();
+        let (answer, answered) = oneshot::channel();
+        lock(&self.asked).insert(id, answer);
+        self.send.send(question(id))?;
+        answered.await.map_err(|_| anyhow!("the program ended"))?
+    }
+
+    pub fn answered(&self, id: Option<i64>, answer: Result<Value>) {
+        if let Some(asked) = id.and_then(|id| lock(&self.asked).remove(&id)) {
+            let _ = asked.send(answer);
+        }
+    }
+
+    /// Lets go of every question, once the program has ended.
+    pub fn ended(&self) {
+        lock(&self.asked).clear();
+    }
+
+    pub fn next_id(&self) -> i64 {
+        self.last_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+}
+
+/// Reads and writes messages on tasks of their own. The receiver ends with the program.
 pub fn connect(
     read: impl AsyncRead + Unpin + Send + 'static,
     mut write: impl AsyncWrite + Unpin + Send + 'static,
-) -> (UnboundedSender<Value>, UnboundedReceiver<Value>) {
+) -> (Peer, UnboundedReceiver<Value>) {
     let (send, mut to_write) = unbounded_channel::<Value>();
     let (deliver, received) = unbounded_channel();
     tokio::spawn(async move {
@@ -30,7 +75,7 @@ pub fn connect(
             }
         }
     });
-    (send, received)
+    (Peer { send, last_id: AtomicI64::new(0), asked: Mutex::default() }, received)
 }
 
 async fn read_message(read: &mut (impl AsyncBufReadExt + Unpin)) -> Result<Value> {

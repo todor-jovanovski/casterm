@@ -76,8 +76,8 @@ pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional
 
 [window]
 # appearance = "dark"            # dark, light or system
-# theme = "foundry"              # the dark one: foundry, rose-pine-moon, catppuccin-mocha, tokyo-night, gruvbox, nord
-# light-theme = "plaster"        # the light one: plaster, github-light
+# theme = "foundry"              # the dark one; Choose theme, in Find action (cmd-k), lists them all
+# light-theme = "plaster"
 # font = "JetBrains Mono"
 # font-size = 14
 # interface-size = 13

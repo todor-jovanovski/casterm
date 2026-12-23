@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use casterm_git::{Origin, Repo, parse_diff};
-use casterm_proto::request::DebuggerState;
+use casterm_proto::debugger::DebuggerState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};

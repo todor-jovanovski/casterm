@@ -1,4 +1,4 @@
-//! The sessions, tabs and panes the daemon holds and every window shows.
+//! The sessions, tabs and panes the daemon holds and every window shows. How they change is in [`crate::arrange`].
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::request::Kind;
 use crate::{Agent, AgentState, Layout};
 
 pub type SessionId = u64;
@@ -115,12 +116,18 @@ pub enum PaneContent {
 }
 
 impl PaneContent {
-    pub fn shell() -> Self {
-        Self::Terminal { command: Vec::new(), run: None, env: BTreeMap::new() }
-    }
-
-    pub fn is_terminal(&self) -> bool {
-        matches!(self, Self::Terminal { .. })
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Terminal { .. } => Kind::Terminal,
+            Self::Editor { .. } => Kind::Editor,
+            Self::Files => Kind::Files,
+            Self::Git => Kind::Git,
+            Self::Browser { .. } => Kind::Browser,
+            Self::Board { .. } => Kind::Board,
+            Self::Notes { .. } => Kind::Notes,
+            Self::Canvas { .. } => Kind::Canvas,
+            Self::Debug => Kind::Debug,
+        }
     }
 
     /// The file the pane shows, for finding a pane that already has it open.
@@ -130,14 +137,28 @@ impl PaneContent {
             _ => None,
         }
     }
+
+    /// The name of the run configuration a terminal runs.
+    pub fn run(&self) -> Option<&str> {
+        match self {
+            Self::Terminal { run, .. } => run.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether it is a terminal at a shell, rather than one that runs a command.
+    pub fn is_shell(&self) -> bool {
+        matches!(self, Self::Terminal { command, .. } if command.is_empty())
+    }
+}
+
+impl Pane {
+    pub fn agent_state(&self) -> Option<AgentState> {
+        self.agent.as_ref().map(|agent| agent.state)
+    }
 }
 
 impl State {
-    pub fn next_id(&mut self) -> u64 {
-        self.last_id += 1;
-        self.last_id
-    }
-
     pub fn session(&self, id: SessionId) -> Option<&Session> {
         self.sessions.iter().find(|session| session.id == id)
     }
@@ -184,11 +205,20 @@ impl State {
     }
 
     /// The most urgent state among some panes' agents, or none where no pane has one.
-    pub fn urgency<'a>(&self, panes: impl IntoIterator<Item = &'a PaneId>) -> Option<AgentState> {
-        panes
-            .into_iter()
-            .filter_map(|id| self.panes.get(id)?.agent.as_ref().map(|agent| agent.state))
-            .max_by_key(|state| state.urgency())
+    pub fn urgency(&self, panes: &[PaneId]) -> Option<AgentState> {
+        panes.iter().filter_map(|id| self.panes.get(id)?.agent_state()).max_by_key(|state| state.urgency())
+    }
+
+    /// Whether any agent works.
+    pub fn is_busy(&self) -> bool {
+        self.panes.values().any(|pane| pane.agent_state() == Some(AgentState::Working))
+    }
+
+    /// The agent nearest to a pane: in its tab, or else in its session.
+    pub fn agent_near(&self, pane: PaneId) -> Option<PaneId> {
+        let (session, tab) = self.place(pane)?;
+        let beside = self.tab(tab)?.layout.panes();
+        beside.into_iter().chain(self.session(session)?.panes()).find(|id| self.panes[id].agent.is_some())
     }
 }
 

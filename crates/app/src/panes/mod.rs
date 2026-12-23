@@ -1,103 +1,112 @@
-//! What a pane shows. Each kind is a view of its own; the window knows only this.
+//! What a pane shows. Each kind is a view of its own; the window knows only what is here.
 
-pub mod board;
+mod board;
 pub mod browser;
-pub mod canvas;
-pub mod debugger;
+mod canvas;
+mod debugger;
 pub mod editor;
-pub mod files;
-pub mod git;
-pub mod notes;
-pub mod terminal;
+mod files;
+mod git;
+mod notes;
+mod terminal;
 
+use std::rc::Rc;
+
+use casterm_proto::request::Kind;
 use casterm_proto::{Pane, PaneContent};
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
-use crate::window::hub::Hub;
+/// A pane that is opened by name, or by its letter after ⌘O.
+pub struct Tool {
+    pub kind: Kind,
+    pub name: &'static str,
+    pub icon: IconName,
+    pub letter: char,
+}
 
-type Shows = std::rc::Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
+pub const TOOLS: [Tool; 8] = [
+    Tool { kind: Kind::Terminal, name: "Terminal", icon: IconName::SquareTerminal, letter: 't' },
+    Tool { kind: Kind::Files, name: "Files", icon: IconName::Folder, letter: 'f' },
+    Tool { kind: Kind::Git, name: "Git", icon: IconName::GitBranch, letter: 'g' },
+    Tool { kind: Kind::Board, name: "Board", icon: IconName::SquareKanban, letter: 'b' },
+    Tool { kind: Kind::Notes, name: "Notes", icon: IconName::NotebookPen, letter: 'n' },
+    Tool { kind: Kind::Canvas, name: "Canvas", icon: IconName::PencilRuler, letter: 'c' },
+    Tool { kind: Kind::Browser, name: "Web browser", icon: IconName::Globe, letter: 'w' },
+    Tool { kind: Kind::Debug, name: "Debugger", icon: IconName::Bug, letter: 'd' },
+];
+
+pub fn icon(content: &PaneContent) -> IconName {
+    if content.run().is_some() {
+        return IconName::Play;
+    }
+    TOOLS.iter().find(|tool| tool.kind == content.kind()).map_or(IconName::FileCode, |tool| tool.icon)
+}
+
+type Shows = Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
 
 /// A pane's view, whatever its kind.
 #[derive(Clone)]
 pub struct PaneView {
     pub view: AnyView,
     pub focus: FocusHandle,
-    /// The view again when it is a browser, which agents ask and which is hidden with its tab.
-    pub browser: Option<Entity<browser::BrowserPane>>,
     /// Takes over other content of the same kind, such as another file.
     show: Option<Shows>,
     content: PaneContent,
 }
 
 impl PaneView {
-    pub fn new(pane: &Pane, hub: &Entity<Hub>, window: &mut Window, cx: &mut App) -> Self {
-        let content = pane.content.clone();
-        match &content {
+    pub fn new(pane: &Pane, window: &mut Window, cx: &mut App) -> Self {
+        let (id, content) = (pane.id, pane.content.clone());
+        let project = || casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
+        match &pane.content {
             PaneContent::Terminal { .. } => {
-                let view = cx.new(|cx| terminal::TerminalView::new(pane.id, hub.clone(), window, cx));
-                Self::of(view, content, cx)
+                Self::of(cx.new(|cx| terminal::TerminalView::new(id, window, cx)), content, cx)
             }
+            PaneContent::Files => Self::of(cx.new(|cx| files::FilesPane::new(id, project(), cx)), content, cx),
+            PaneContent::Git => Self::of(cx.new(|cx| git::GitPane::new(project(), window, cx)), content, cx),
+            PaneContent::Notes { path } => {
+                Self::of(cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx)), content, cx)
+            }
+            PaneContent::Board { path } => Self::of(cx.new(|cx| board::BoardPane::new(path.clone(), cx)), content, cx),
+            PaneContent::Canvas { path } => {
+                Self::of(cx.new(|cx| canvas::CanvasPane::new(id, path.clone(), cx)), content, cx)
+            }
+            PaneContent::Debug => Self::of(cx.new(|cx| debugger::DebuggerPane::new(id, window, cx)), content, cx),
             PaneContent::Editor { path } => {
-                let view = cx.new(|cx| editor::EditorPane::new(pane.id, path, hub.clone(), window, cx));
-                let shown = view.clone();
-                Self::of(view, content, cx).showing(move |content, window, cx| {
+                let editor = cx.new(|cx| editor::EditorPane::new(id, path, window, cx));
+                Self::of(editor.clone(), content, cx).showing(move |content, window, cx| {
                     if let PaneContent::Editor { path } = content {
-                        shown.update(cx, |editor, cx| editor.show(path, window, cx));
+                        editor.update(cx, |editor, cx| editor.show(path, window, cx));
                     }
                 })
             }
-            PaneContent::Files => {
-                let root = casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
-                let view = cx.new(|cx| files::FilesPane::new(pane.id, root, hub.clone(), cx));
-                Self::of(view, content, cx)
-            }
-            PaneContent::Git => {
-                let root = casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
-                let view = cx.new(|cx| git::GitPane::new(root, hub.clone(), window, cx));
-                Self::of(view, content, cx)
-            }
-            PaneContent::Notes { path } => {
-                let view = cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx));
-                Self::of(view, content, cx)
-            }
-            PaneContent::Board { path } => {
-                let view = cx.new(|cx| board::BoardPane::new(path.clone(), hub.clone(), cx));
-                Self::of(view, content, cx)
-            }
-            PaneContent::Canvas { path } => {
-                let view = cx.new(|cx| canvas::CanvasPane::new(pane.id, path.clone(), hub.clone(), cx));
-                Self::of(view, content, cx)
-            }
-            PaneContent::Debug => {
-                let view = cx.new(|cx| debugger::DebuggerPane::new(pane.id, hub.clone(), window, cx));
-                Self::of(view, content, cx)
-            }
             PaneContent::Browser { url } => {
-                let view = cx.new(|cx| browser::BrowserPane::new(pane.id, url.clone(), hub.clone(), window, cx));
-                let shown = view.clone();
-                let mut pane = Self::of(view.clone(), content, cx).showing(move |content, _, cx| {
+                let browser = cx.new(|cx| browser::BrowserPane::new(id, url.clone(), window, cx));
+                Self::of(browser.clone(), content, cx).showing(move |content, _, cx| {
                     if let PaneContent::Browser { url } = content {
-                        shown.update(cx, |browser, cx| browser.go(url, cx));
+                        browser.update(cx, |browser, cx| browser.go(url, cx));
                     }
-                });
-                pane.browser = Some(view);
-                pane
+                })
             }
         }
     }
 
     fn of<V: Render + Focusable>(view: Entity<V>, content: PaneContent, cx: &App) -> Self {
-        Self { focus: view.focus_handle(cx), view: view.into(), browser: None, show: None, content }
+        Self { focus: view.focus_handle(cx), view: view.into(), show: None, content }
     }
 
-    fn showing(mut self, show: impl Fn(&PaneContent, &mut Window, &mut App) + 'static) -> Self {
-        self.show = Some(std::rc::Rc::new(show));
-        self
+    fn showing(self, show: impl Fn(&PaneContent, &mut Window, &mut App) + 'static) -> Self {
+        Self { show: Some(Rc::new(show)), ..self }
+    }
+
+    /// The view as the kind of pane it is, or `None` when it is another.
+    pub fn as_a<V: 'static>(&self) -> Option<Entity<V>> {
+        self.view.clone().downcast().ok()
     }
 
     /// Brings the view to what the pane shows now.
-    pub fn update(&mut self, pane: &Pane, hub: &Entity<Hub>, window: &mut Window, cx: &mut App) {
+    pub fn update(&mut self, pane: &Pane, window: &mut Window, cx: &mut App) {
         if self.content == pane.content {
             return;
         }
@@ -106,22 +115,7 @@ impl PaneView {
                 show.clone()(&pane.content, window, cx);
                 self.content = pane.content.clone();
             }
-            None => *self = Self::new(pane, hub, window, cx),
+            None => *self = Self::new(pane, window, cx),
         }
-    }
-}
-
-pub fn icon(content: &PaneContent) -> IconName {
-    match content {
-        PaneContent::Terminal { run: Some(_), .. } => IconName::Play,
-        PaneContent::Terminal { .. } => IconName::SquareTerminal,
-        PaneContent::Editor { .. } => IconName::FileCode,
-        PaneContent::Files => IconName::Folder,
-        PaneContent::Git => IconName::GitBranch,
-        PaneContent::Browser { .. } => IconName::Globe,
-        PaneContent::Board { .. } => IconName::SquareKanban,
-        PaneContent::Notes { .. } => IconName::NotebookPen,
-        PaneContent::Canvas { .. } => IconName::PencilRuler,
-        PaneContent::Debug => IconName::Bug,
     }
 }

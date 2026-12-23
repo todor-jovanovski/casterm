@@ -1,44 +1,47 @@
-# Languages, and the servers that know them. A file is a language's by its ending or its name.
-# `roots` are what marks a project's folder, `install` the command that installs a server into $TOOLS.
-# Several servers for one language all start, and the first that can answers. config.toml adds more under [[servers]].
-
+# What Casterm knows about languages, and the programs that know more about them.
+#
+# A file is a language's by its ending or its name. `comment` is what comments a line out, "//" when not given, and
+# `highlight` the language that colors it where it has no colors of its own.
 [languages]
-rust = ["rs"]
-typescript = ["ts", "mts", "cts"]
-typescriptreact = ["tsx"]
-javascript = ["js", "mjs", "cjs"]
-javascriptreact = ["jsx"]
-python = ["py", "pyi"]
-csharp = ["cs", "csx"]
-razor = ["razor", "cshtml"]
-go = ["go"]
-c = ["c", "h"]
-cpp = ["cpp", "cc", "cxx", "hpp", "hh"]
-java = ["java"]
-kotlin = ["kt", "kts"]
-swift = ["swift"]
-ruby = ["rb", "Gemfile", "Rakefile"]
-php = ["php"]
-lua = ["lua"]
-zig = ["zig"]
-html = ["html", "htm"]
-css = ["css"]
-scss = ["scss"]
-less = ["less"]
-json = ["json"]
-jsonc = ["jsonc"]
-yaml = ["yaml", "yml"]
-toml = ["toml"]
-markdown = ["md", "markdown"]
-bash = ["sh", "bash", "zsh"]
-sql = ["sql"]
-dockerfile = ["Dockerfile", "dockerfile"]
-terraform = ["tf", "tfvars"]
-vue = ["vue"]
-svelte = ["svelte"]
-make = ["Makefile", "mk"]
-xml = ["xml", "csproj", "props", "targets", "plist"]
+rust = { files = ["rs"] }
+typescript = { files = ["ts", "mts", "cts"] }
+typescriptreact = { files = ["tsx"], highlight = "tsx" }
+javascript = { files = ["js", "mjs", "cjs"] }
+javascriptreact = { files = ["jsx"], highlight = "tsx" }
+python = { files = ["py", "pyi"], comment = "#" }
+csharp = { files = ["cs", "csx"] }
+razor = { files = ["razor", "cshtml"], comment = "@* *@", highlight = "html" }
+go = { files = ["go"] }
+c = { files = ["c", "h"] }
+cpp = { files = ["cpp", "cc", "cxx", "hpp", "hh"] }
+java = { files = ["java"] }
+kotlin = { files = ["kt", "kts"] }
+swift = { files = ["swift"] }
+ruby = { files = ["rb", "Gemfile", "Rakefile"], comment = "#" }
+php = { files = ["php"] }
+lua = { files = ["lua"], comment = "--" }
+zig = { files = ["zig"] }
+html = { files = ["html", "htm"], comment = "<!-- -->" }
+css = { files = ["css"], comment = "/* */" }
+scss = { files = ["scss"], highlight = "css" }
+less = { files = ["less"], highlight = "css" }
+json = { files = ["json"] }
+jsonc = { files = ["jsonc"], highlight = "json" }
+yaml = { files = ["yaml", "yml"], comment = "#" }
+toml = { files = ["toml"], comment = "#" }
+markdown = { files = ["md", "markdown"], comment = "<!-- -->" }
+bash = { files = ["sh", "bash", "zsh"], comment = "#" }
+sql = { files = ["sql"], comment = "--" }
+dockerfile = { files = ["Dockerfile", "dockerfile"], comment = "#" }
+terraform = { files = ["tf", "tfvars"], comment = "#" }
+vue = { files = ["vue"], comment = "<!-- -->", highlight = "html" }
+svelte = { files = ["svelte"], comment = "<!-- -->", highlight = "html" }
+make = { files = ["Makefile", "mk"], comment = "#" }
+xml = { files = ["xml", "csproj", "props", "targets", "plist"], comment = "<!-- -->", highlight = "html" }
+diff = { files = ["diff", "patch"] }
 
+# Language servers. `roots` are what marks a project's folder, `install` the command that installs a server into $TOOLS.
+# Several servers for one language all start, and the first that can answers. config.toml adds more under [[servers]].
 [[servers]]
 name = "rust-analyzer"
 languages = ["rust"]
@@ -237,3 +240,37 @@ command = ["shfmt", "-filename", "$FILE"]
 [[formatters]]
 languages = ["lua"]
 command = ["stylua", "--stdin-filepath", "$FILE", "-"]
+
+# Debug adapters, by the name run configurations ask for them. $PORT marks one that listens on a port rather than on its
+# standard input.
+[[adapters]]
+name = "lldb"
+command = ["lldb-dap"]
+install = "xcode-select --install"
+
+[[adapters]]
+name = "node"
+command = ["js-debug-adapter", "$PORT", "127.0.0.1"]
+install = """
+mkdir -p $TOOLS/bin && \\
+curl -fsSL $(curl -fsSL https://api.github.com/repos/microsoft/vscode-js-debug/releases/latest | \\
+  grep -o 'https://[^"]*js-debug-dap-[^"]*tar.gz') | tar xz -C $TOOLS && \\
+printf '#!/bin/sh\\nexec node "%s/js-debug/src/dapDebugServer.js" "$@"\\n' $TOOLS > $TOOLS/bin/js-debug-adapter && \\
+chmod +x $TOOLS/bin/js-debug-adapter"""
+
+[[adapters]]
+name = "go"
+command = ["dlv", "dap", "--listen=127.0.0.1:$PORT"]
+install = "go install github.com/go-delve/delve/cmd/dlv@latest"
+
+[[adapters]]
+name = "python"
+command = ["debugpy-adapter"]
+install = """
+python3 -m venv $TOOLS/debugpy && $TOOLS/debugpy/bin/pip install debugpy && \\
+mkdir -p $TOOLS/bin && ln -sf $TOOLS/debugpy/bin/debugpy-adapter $TOOLS/bin/"""
+
+[[adapters]]
+name = "coreclr"
+command = ["netcoredbg", "--interpreter=vscode"]
+install = "echo 'Put netcoredbg from https://github.com/Samsung/netcoredbg/releases on your PATH'"

@@ -1,9 +1,10 @@
 //! Notes: Markdown files in a folder.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
+use casterm_proto::paths;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
@@ -49,11 +50,12 @@ fn note(path: PathBuf, text: &str, changed: SystemTime) -> Note {
     Note { path, title, excerpt: excerpt.chars().take(120).collect(), changed }
 }
 
-/// The file a note's name stands for.
+/// The file a note's name stands for, which is always one in the folder.
 pub fn file(folder: &Path, name: &str) -> PathBuf {
-    let safe: String = name.trim().chars().map(|c| if matches!(c, ':' | '\\' | '\0') { '-' } else { c }).collect();
-    let safe = safe.trim_start_matches(['/', '.']).replace("../", "");
-    folder.join(if safe.ends_with(".md") { safe } else { format!("{safe}.md") })
+    let name = name.trim().replace([':', '\\', '\0'], "-");
+    let name = if name.ends_with(".md") { name } else { format!("{name}.md") };
+    let inside = Path::new(&name).components().filter(|part| matches!(part, Component::Normal(_)));
+    folder.join(inside.collect::<PathBuf>())
 }
 
 /// Makes a note with its name as its heading, and answers with its file; one that exists stays as it is.
@@ -61,26 +63,16 @@ pub fn create(folder: &Path, name: &str) -> Result<PathBuf> {
     let path = file(folder, name);
     if !path.exists() {
         let heading = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        crate::folder::write(&path, &format!("# {heading}\n\n"))
-            .with_context(|| format!("cannot write {}", path.display()))?;
+        paths::write(&path, format!("# {heading}\n\n")).with_context(|| format!("cannot write {}", path.display()))?;
     }
     Ok(path)
 }
 
 pub fn append(folder: &Path, name: &str, text: &str) -> Result<PathBuf> {
     let path = create(folder, name)?;
-    let mut note = std::fs::read_to_string(&path)?;
-    let gap = if note.ends_with("\n\n") || note.is_empty() {
-        ""
-    } else if note.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
-    note.push_str(gap);
-    note.push_str(text.trim_end());
-    note.push('\n');
-    std::fs::write(&path, note)?;
+    let note = std::fs::read_to_string(&path)?;
+    let gap = if note.trim().is_empty() { "" } else { "\n\n" };
+    paths::write(&path, format!("{}{gap}{}\n", note.trim_end(), text.trim_end()))?;
     Ok(path)
 }
 
@@ -92,6 +84,7 @@ mod tests {
     fn a_name_cannot_leave_the_notes_folder() {
         let folder = Path::new("/notes");
         assert_eq!(file(folder, "../../etc/passwd"), Path::new("/notes/etc/passwd.md"));
+        assert_eq!(file(folder, "a/....//....//b"), Path::new("/notes/a/..../..../b.md"));
         assert_eq!(file(folder, "ideas/New: one"), Path::new("/notes/ideas/New- one.md"));
     }
 }

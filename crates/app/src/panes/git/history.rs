@@ -1,16 +1,15 @@
 //! The history: its commits beside the graph of their branches, and the one that is looked at.
 
-use std::ops::Range;
-
-use casterm_git::{Commit, GraphRow};
+use casterm_git::{ChangeKind, Commit, GraphRow};
+use gpui_kit::component::diff::DiffFileStatus;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::GitPane;
 use super::changes::kind_color;
-use super::{GitPane, Shown};
+use crate::ui::{Looks, elapsed, rows};
 use crate::window::theme::ActiveTones;
 
 const ROW: Pixels = px(28.0);
@@ -24,32 +23,15 @@ fn lane_color(index: usize, cx: &App) -> Hsla {
 }
 
 impl GitPane {
-    pub(super) fn show_commit(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(commit) = self.commits.get(index).cloned() else { return };
+    pub fn show_commit(&mut self, commit: Commit, cx: &mut Context<Self>) {
         let hash = commit.hash.clone();
-        let files = self.repo.commit_files(&hash).unwrap_or_default();
-        let message = self.repo.message(&hash).unwrap_or_default();
-        self.commit = Some(Shown { commit, message, files, file: None });
-        self.show_diff(cx, move |repo| repo.commit_diff(&hash, None));
+        self.commit = Some(commit);
+        self.show_diff(cx, move |repo| repo.commit_diff(&hash));
         cx.notify();
     }
 
-    fn show_file(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        let Some(shown) = &mut self.commit else { return };
-        shown.file.clone_from(&path);
-        let hash = shown.commit.hash.clone();
-        self.show_diff(cx, move |repo| repo.commit_diff(&hash, path.as_deref()));
-        cx.notify();
-    }
-
-    pub(super) fn render_history(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let list = uniform_list(
-            "commits",
-            self.commits.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range.map(|index| this.render_commit(index, cx)).collect::<Vec<_>>()
-            }),
-        );
+    pub fn render_history(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let list = rows("commits", self.history.commits.len(), cx, |this, index, cx| this.render_commit(index, cx));
         v_flex()
             .size_full()
             .child(
@@ -62,12 +44,12 @@ impl GitPane {
                     .child(Input::new(&self.search).small().appearance(false).cleanable(true)),
             )
             .child(div().flex_1().min_h_0().child(list.size_full().track_scroll(&self.commit_scroll)))
-            .children(self.commit.as_ref().map(|shown| self.render_shown(shown, cx)))
+            .children(self.commit.as_ref().map(|commit| self.render_shown(commit, cx)))
     }
 
     fn render_commit(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let commit = &self.commits[index];
-        let active = self.commit.as_ref().is_some_and(|shown| shown.commit.hash == commit.hash);
+        let commit = &self.history.commits[index];
+        let active = self.commit.as_ref().is_some_and(|shown| shown.hash == commit.hash);
         let refs = commit.refs.iter().filter(|name| !name.ends_with("/HEAD")).take(4).map(|name| {
             let (name, color) = match (name.strip_prefix("HEAD -> "), name.strip_prefix("tag: ")) {
                 (Some(branch), _) => (branch, cx.theme().primary),
@@ -90,12 +72,10 @@ impl GitPane {
             .w_full()
             .pr_3()
             .gap_2()
-            .cursor_pointer()
-            .when(active, |row| row.bg(cx.theme().list_active))
-            .when(!active, |row| row.hover(|row| row.bg(cx.tones().raised.opacity(0.6))))
+            .choice(active.then(|| cx.theme().list_active), cx)
             .child(self.render_graph(index, cx))
             .children(refs)
-            .child(div().flex_1().truncate().child(commit.subject.clone()))
+            .child(div().flex_1().truncate().child(commit.subject().to_owned()))
             .child(
                 div()
                     .flex_none()
@@ -111,67 +91,16 @@ impl GitPane {
                     .text_right()
                     .text_xs()
                     .text_color(cx.tones().faint)
-                    .child(crate::window::elapsed(commit.time as u64)),
+                    .child(elapsed(commit.time as u64)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.show_commit(index, cx)));
-        self.with_commit_menu(row, commit, cx).into_any_element()
-    }
-
-    fn with_commit_menu(
-        &self,
-        row: Stateful<Div>,
-        commit: &Commit,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let (this, hash) = (cx.entity(), commit.hash.clone());
-        row.context_menu(move |menu, _, _| {
-            let run = |label: &'static str, before: &'static [&'static str]| {
-                let (this, hash) = (this.clone(), hash.clone());
-                PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                    let hash = hash.clone();
-                    this.update(cx, |this, cx| {
-                        this.run(label, cx, move |repo| {
-                            repo.run(&before.iter().copied().chain([hash.as_str()]).collect::<Vec<_>>()).map(drop)
-                        });
-                    });
-                })
-            };
-            let (branch, at) = (this.clone(), hash.clone());
-            let (reset, to) = (this.clone(), hash.clone());
-            let copied = hash.clone();
-            menu.item(PopupMenuItem::new("Branch from here").on_click(move |_, window, cx| {
-                branch.update(cx, |this, cx| this.new_branch(at.clone(), window, cx));
-            }))
-            .item(run("Cherry-pick", &["cherry-pick"]))
-            .item(run("Revert", &["revert", "--no-edit"]))
-            .item(run("Check out", &["switch", "--detach"]))
-            .separator()
-            .item(run("Reset the branch here, keeping changes", &["reset", "--mixed"]))
-            .item(PopupMenuItem::new("Reset the branch here, discarding changes").on_click(move |_, window, cx| {
-                let to = to.clone();
-                reset.update(cx, |this, cx| {
-                    let detail = "Changes that are not committed are lost, and later commits leave the branch.";
-                    this.run_if_sure(
-                        "Reset the branch and the files?".into(),
-                        detail,
-                        "Reset",
-                        window,
-                        cx,
-                        move |repo| repo.run(&["reset", "--hard", &to]).map(drop),
-                    );
-                });
-            }))
-            .separator()
-            .item(PopupMenuItem::new("Copy hash").on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-            }))
-        })
+            .on_click(cx.listener(move |this, _, _, cx| this.show_commit(this.history.commits[index].clone(), cx)));
+        with_commit_menu(row, commit, cx).into_any_element()
     }
 
     /// Draws a commit's part of the graph: its dot, the lines that pass it, and those that leave it.
     fn render_graph(&self, index: usize, cx: &App) -> impl IntoElement + use<> {
-        let row = self.graph.get(index).cloned().unwrap_or_default();
-        let above = index.checked_sub(1).and_then(|above| self.graph.get(above)).cloned().unwrap_or_default();
+        let row = self.history.graph[index].clone();
+        let above = index.checked_sub(1).map(|above| self.history.graph[above].clone()).unwrap_or_default();
         let widest =
             |row: &GraphRow| row.links.iter().map(|link| link.from.max(link.to)).max().unwrap_or(0).max(row.lane);
         let lanes = (widest(&row).max(widest(&above)) + 1).min(LANES);
@@ -214,35 +143,30 @@ impl GitPane {
         .h_full()
     }
 
-    fn render_shown(&self, shown: &Shown, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let whole = shown.file.is_none();
-        let all = h_flex()
-            .id("all-files")
-            .px_2()
-            .py(px(2.0))
-            .cursor_pointer()
-            .when(whole, |row| row.bg(cx.theme().list_active))
-            .child("The whole commit")
-            .on_click(cx.listener(|this, _, _, cx| this.show_file(None, cx)));
-        let files: Vec<_> = shown
-            .files
-            .iter()
-            .enumerate()
-            .map(|(index, file)| {
-                let path = file.path.clone();
-                h_flex()
-                    .id(("commit-file", index))
-                    .px_2()
-                    .py(px(2.0))
-                    .gap_2()
-                    .cursor_pointer()
-                    .when(shown.file.as_ref() == Some(&file.path), |row| row.bg(cx.theme().list_active))
-                    .child(div().flex_none().text_xs().text_color(kind_color(file.kind, cx)).child(file.kind.letter()))
-                    .child(div().truncate().child(file.path.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_file(Some(path.clone()), cx)))
-            })
-            .collect();
-        let commit = &shown.commit;
+    /// The chosen commit: what it says, the files it changed, and how.
+    fn render_shown(&self, commit: &Commit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let files = self.patch.view.read(cx).files().to_vec();
+        let files = files.into_iter().enumerate().map(|(index, file)| {
+            let kind = match file.status() {
+                DiffFileStatus::Added => ChangeKind::Added,
+                DiffFileStatus::Deleted => ChangeKind::Deleted,
+                DiffFileStatus::Renamed | DiffFileStatus::Copied => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            let (view, path) = (self.patch.view.clone(), file.path().clone());
+            h_flex()
+                .id(("commit-file", index))
+                .px_2()
+                .py(px(2.0))
+                .gap_2()
+                .choice(None, cx)
+                .child(div().flex_none().text_xs().text_color(kind_color(kind, cx)).child(kind.letter()))
+                .child(div().truncate().child(path.clone()))
+                .on_click(move |_, _, cx| view.update(cx, |view, cx| view.scroll_to_file(&path, cx)))
+        });
+        let files: Vec<_> = files.collect();
+        let hash = &commit.hash[..commit.hash.len().min(10)];
+        let who = format!("{} <{}> · {hash}", commit.author, commit.email);
         h_flex()
             .flex_none()
             .h(relative(0.55))
@@ -253,22 +177,57 @@ impl GitPane {
                 v_flex()
                     .id("commit")
                     .flex_none()
-                    .w(px(290.0))
+                    .w(relative(0.36))
+                    .max_w(px(290.0))
                     .h_full()
                     .overflow_y_scroll()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(v_flex().p_3().gap_1().child(div().child(shown.message.clone())).child(
-                        div().text_xs().text_color(cx.theme().muted_foreground).child(format!(
-                            "{} <{}> · {}",
-                            commit.author,
-                            commit.email,
-                            &commit.hash[..commit.hash.len().min(10)]
-                        )),
-                    ))
-                    .child(all)
+                    .child(
+                        v_flex()
+                            .p_3()
+                            .gap_1()
+                            .child(div().child(commit.message.clone()))
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(who)),
+                    )
                     .children(files),
             )
             .child(div().flex_1().min_w_0().h_full().child(self.render_diff(None, cx)))
     }
+}
+
+fn with_commit_menu(row: Stateful<Div>, commit: &Commit, cx: &mut Context<GitPane>) -> impl IntoElement + use<> {
+    let (this, hash) = (cx.entity(), commit.hash.clone());
+    row.context_menu(move |menu, _, _| {
+        let run = |label: &'static str, command: &'static [&'static str]| {
+            let (this, hash) = (this.clone(), hash.clone());
+            PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                this.update(cx, |this, cx| this.git(label, &[command, &[&hash]].concat(), cx));
+            })
+        };
+        let (branch, at) = (this.clone(), hash.clone());
+        let (reset, to) = (this.clone(), hash.clone());
+        let copied = hash.clone();
+        menu.item(PopupMenuItem::new("Branch from here").on_click(move |_, _, cx| {
+            branch.update(cx, |_, cx| GitPane::new_branch(at.clone(), cx));
+        }))
+        .item(run("Cherry-pick", &["cherry-pick"]))
+        .item(run("Revert", &["revert", "--no-edit"]))
+        .item(run("Check out", &["switch", "--detach"]))
+        .separator()
+        .item(run("Reset the branch here, keeping changes", &["reset", "--mixed"]))
+        .item(PopupMenuItem::new("Reset the branch here, discarding changes").on_click(move |_, window, cx| {
+            let (question, to) = ("Reset the branch and the files?".to_owned(), to.clone());
+            let detail = "Changes that are not committed are lost, and later commits leave the branch.";
+            reset.update(cx, |this, cx| {
+                this.run_if_sure(question, detail, &["Reset"], window, cx, move |repo| {
+                    repo.run(&["reset", "--hard", &to]).map(drop)
+                });
+            });
+        }))
+        .separator()
+        .item(PopupMenuItem::new("Copy hash").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+        }))
+    })
 }

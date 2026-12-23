@@ -6,9 +6,12 @@ use std::sync::Arc;
 use libghostty_vt::Terminal;
 use libghostty_vt::color::Rgb;
 use libghostty_vt::kitty::graphics::ImageFormat;
-use libghostty_vt::render::{CellIterator, Dirty, ImageIterator, ImageLayer, ImageProtocol, RenderState, RowIterator};
+use libghostty_vt::render::{
+    CellIteration, CellIterator, Colors, Dirty, ImageIterator, ImageLayer, ImageProtocol, RenderState, RowIterator,
+    Snapshot,
+};
 use libghostty_vt::screen::CellWide;
-use libghostty_vt::style::StyleColor;
+use libghostty_vt::style::{Style, StyleColor};
 use libghostty_vt::terminal::CursorStyle;
 
 use crate::Result;
@@ -38,6 +41,22 @@ pub struct Run {
     pub cells: u16,
     pub text: String,
     pub style: RunStyle,
+}
+
+impl Run {
+    /// Whether it is one wide character or cluster, rather than a character for each cell.
+    pub fn is_alone(&self) -> bool {
+        self.text.chars().count() != usize::from(self.cells)
+    }
+
+    /// The part of the run in a column, as a run of its own.
+    pub fn at(&self, col: u16) -> Option<Self> {
+        let offset = usize::from(col.checked_sub(self.col).filter(|offset| *offset < self.cells)?);
+        if self.is_alone() {
+            return Some(self.clone());
+        }
+        Some(Self { col, cells: 1, text: self.text.chars().skip(offset).take(1).collect(), style: self.style })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,84 +138,20 @@ impl Drawing {
 
     pub fn update(&mut self, terminal: &Terminal<'static>) -> Result<&Frame> {
         let snapshot = self.state.update(terminal)?;
-        let (cols, rows) = (snapshot.cols()?, snapshot.rows()?);
-        let colors = snapshot.colors()?;
+        let (cols, rows, colors) = (snapshot.cols()?, usize::from(snapshot.rows()?), snapshot.colors()?);
         let frame = &mut self.frame;
         let all = std::mem::take(&mut self.stale)
             || snapshot.dirty()? == Dirty::Full
-            || (frame.cols, frame.lines.len()) != (cols, rows.into());
-        frame.cols = cols;
-        frame.foreground = colors.foreground;
-        frame.background = colors.background;
-        frame.lines.resize(rows.into(), Line::default());
+            || (frame.cols, frame.lines.len()) != (cols, rows);
+        (frame.cols, frame.foreground, frame.background) = (cols, colors.foreground, colors.background);
+        frame.lines.resize(rows, Line::default());
 
-        let mut row_iteration = self.rows.update(&snapshot)?;
-        let mut text = String::new();
-        let mut index = 0;
-        while let Some(row) = row_iteration.next() {
-            let Some(line) = frame.lines.get_mut(index) else { break };
-            index += 1;
+        let mut iteration = self.rows.update(&snapshot)?;
+        for line in &mut frame.lines {
+            let Some(row) = iteration.next() else { break };
             line.selected = row.selection()?.map(|selection| selection.start_x..selection.end_x + 1);
-            if !all && !row.dirty()? {
-                continue;
-            }
-            row.set_dirty(false)?;
-            line.runs.clear();
-            line.backgrounds.clear();
-
-            let mut cells = self.cells.update(row)?;
-            let mut col = 0;
-            while let Some(cell) = cells.next() {
-                let at = col;
-                col += 1;
-                let raw = cell.raw_cell()?;
-                let wide = raw.wide()?;
-                if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
-                    continue;
-                }
-                let width = if wide == CellWide::Wide { 2 } else { 1 };
-                let style = cell.has_styling()?.then(|| cell.style()).transpose()?;
-                let inverse = style.is_some_and(|style| style.inverse);
-                let mut color = cell.fg_color()?.unwrap_or(colors.foreground);
-                let mut background = cell.bg_color()?;
-                if inverse {
-                    let old = background.unwrap_or(colors.background);
-                    background = Some(std::mem::replace(&mut color, old));
-                }
-                if let Some(background) = background {
-                    match line.backgrounds.last_mut() {
-                        Some((range, last)) if range.end == at && *last == background => range.end = at + width,
-                        _ => line.backgrounds.push((at..at + width, background)),
-                    }
-                }
-                if cell.graphemes_len()? == 0 || style.is_some_and(|style| style.invisible) {
-                    continue;
-                }
-                cell.graphemes_utf8(&mut text)?;
-                let run_style = RunStyle {
-                    color,
-                    bold: style.is_some_and(|style| style.bold),
-                    italic: style.is_some_and(|style| style.italic),
-                    faint: style.is_some_and(|style| style.faint),
-                    strikethrough: style.is_some_and(|style| style.strikethrough),
-                    underline: style.and_then(|style| underline(&style)),
-                };
-                if text == " " && run_style.underline.is_none() && !run_style.strikethrough {
-                    continue;
-                }
-                let alone = width == 2 || text.chars().count() > 1;
-                match line.runs.last_mut() {
-                    Some(run)
-                        if !alone
-                            && run.style == run_style
-                            && run.col + run.cells == at
-                            && run.text.chars().count() == usize::from(run.cells) =>
-                    {
-                        run.text.push_str(&text);
-                        run.cells += 1;
-                    }
-                    _ => line.runs.push(Run { col: at, cells: width, text: text.clone(), style: run_style }),
-                }
+            if all || row.dirty()? {
+                read_line(self.cells.update(row)?, &colors, line)?;
             }
         }
 
@@ -217,7 +172,7 @@ impl Drawing {
         let generation = snapshot.image_placements_generation()?;
         if self.images_generation != Some(generation) {
             self.images_generation = Some(generation);
-            frame.images = images(&mut self.images, &snapshot, terminal)?;
+            frame.images = images(&mut self.images, &snapshot, terminal, &frame.images)?;
         }
         snapshot.clean()?;
         Ok(&self.frame)
@@ -228,44 +183,104 @@ impl Drawing {
     }
 }
 
-fn underline(style: &libghostty_vt::style::Style) -> Option<Underline> {
+fn read_line(mut cells: CellIteration, colors: &Colors, line: &mut Line) -> Result<()> {
+    line.runs.clear();
+    line.backgrounds.clear();
+    let mut text = String::new();
+    // Whether the last run may go on, which one of a wide character or a cluster may not.
+    let mut goes_on = false;
+    let mut next = 0;
+    while let Some(cell) = cells.next() {
+        let col = next;
+        next += 1;
+        let width = match cell.raw_cell()?.wide()? {
+            CellWide::SpacerTail | CellWide::SpacerHead => continue,
+            CellWide::Wide => 2,
+            _ => 1,
+        };
+        let style = if cell.has_styling()? { Some(cell.style()?) } else { None };
+        let is = |attribute: fn(&Style) -> bool| style.as_ref().is_some_and(attribute);
+        let mut color = cell.fg_color()?.unwrap_or(colors.foreground);
+        let mut background = cell.bg_color()?;
+        if is(|style| style.inverse) {
+            background = Some(std::mem::replace(&mut color, background.unwrap_or(colors.background)));
+        }
+        if let Some(background) = background {
+            match line.backgrounds.last_mut() {
+                Some((range, last)) if range.end == col && *last == background => range.end = col + width,
+                _ => line.backgrounds.push((col..col + width, background)),
+            }
+        }
+        if cell.graphemes_len()? == 0 || is(|style| style.invisible) {
+            continue;
+        }
+        cell.graphemes_utf8(&mut text)?;
+        let look = RunStyle {
+            color,
+            bold: is(|style| style.bold),
+            italic: is(|style| style.italic),
+            faint: is(|style| style.faint),
+            strikethrough: is(|style| style.strikethrough),
+            underline: style.as_ref().and_then(underline),
+        };
+        if text == " " && look.underline.is_none() && !look.strikethrough {
+            continue;
+        }
+        let single = width == 1 && text.chars().nth(1).is_none();
+        match line.runs.last_mut() {
+            Some(run) if goes_on && single && run.style == look && run.col + run.cells == col => {
+                run.text.push_str(&text);
+                run.cells += 1;
+            }
+            _ => line.runs.push(Run { col, cells: width, text: text.clone(), style: look }),
+        }
+        goes_on = single;
+    }
+    Ok(())
+}
+
+fn underline(style: &Style) -> Option<Underline> {
     use libghostty_vt::style::Underline as Kind;
-    let wavy = match style.underline {
-        Kind::None => return None,
-        Kind::Curly => true,
-        _ => false,
-    };
     let color = match style.underline_color {
         StyleColor::Rgb(color) => Some(color),
         _ => None,
     };
-    Some(Underline { wavy, color })
+    (style.underline != Kind::None).then_some(Underline { wavy: style.underline == Kind::Curly, color })
 }
 
+/// The images on the screen, taking the pixels of those that were there before from `known`.
 fn images(
     iterator: &mut ImageIterator<'static>,
-    snapshot: &libghostty_vt::render::Snapshot<'static, '_>,
+    snapshot: &Snapshot<'static, '_>,
     terminal: &Terminal<'static>,
+    known: &[Image],
 ) -> Result<Vec<Image>> {
     let Ok(graphics) = terminal.kitty_graphics() else { return Ok(Vec::new()) };
     let mut placed = Vec::new();
     let mut placements = iterator.update(snapshot)?;
     while let Some(placement) = placements.next() {
         let Ok(ImageProtocol::Kitty) = placement.protocol() else { continue };
-        let id = placement.image_id()?;
-        let Some(image) = graphics.image(id) else { continue };
+        let key = (placement.image_id()?, placement.image_generation()?);
+        let Some(image) = graphics.image(key.0) else { continue };
         let (width, height) = (image.width()?, image.height()?);
-        let Some(rgba) = image.data()?.and_then(|data| to_rgba(data, image.format().ok()?)) else { continue };
+        let rgba = match known.iter().find(|known| known.key == key) {
+            Some(known) => known.rgba.clone(),
+            None => {
+                let format = image.format()?;
+                let Some(rgba) = image.data()?.and_then(|data| to_rgba(data, format)) else { continue };
+                Arc::new(rgba)
+            }
+        };
         if rgba.len() != width as usize * height as usize * 4 {
             continue;
         }
         placed.push((
             placement.z()?,
             Image {
-                key: (id, placement.image_generation()?),
+                key,
                 width,
                 height,
-                rgba: Arc::new(rgba),
+                rgba,
                 col: placement.viewport_col()?,
                 row: placement.viewport_row()?,
                 offset: (placement.cell_offset_x()?, placement.cell_offset_y()?),

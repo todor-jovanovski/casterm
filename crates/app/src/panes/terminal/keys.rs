@@ -21,8 +21,7 @@ pub fn button(button: MouseButton) -> Option<Button> {
     }
 }
 
-/// Whether a key only types its character, which then comes from the system's text input, composed where the language
-/// needs it.
+/// Whether a key only types its character, which then comes from the system's text input.
 pub fn types_text(keystroke: &Keystroke, option_as_alt: bool) -> bool {
     let Modifiers { control, alt, platform, function, .. } = keystroke.modifiers;
     !control && !platform && !function && (!alt || !option_as_alt) && named(&keystroke.key).is_none()
@@ -83,50 +82,12 @@ fn named(key: &str) -> Option<Key> {
 }
 
 fn printable(character: char) -> Option<Key> {
-    const LETTERS: [Key; 26] = [
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-    ];
-    const DIGITS: [Key; 10] = [
-        Key::Digit0,
-        Key::Digit1,
-        Key::Digit2,
-        Key::Digit3,
-        Key::Digit4,
-        Key::Digit5,
-        Key::Digit6,
-        Key::Digit7,
-        Key::Digit8,
-        Key::Digit9,
-    ];
-    let character = character.to_ascii_lowercase();
+    // The engine numbers letters and digits in their order.
+    let nth =
+        |first: Key, from: char| Key::try_from(first as i32 + character.to_ascii_lowercase() as i32 - from as i32);
     Some(match character {
-        'a'..='z' => LETTERS[character as usize - 'a' as usize],
-        '0'..='9' => DIGITS[character as usize - '0' as usize],
+        'a'..='z' | 'A'..='Z' => return nth(Key::A, 'a').ok(),
+        '0'..='9' => return nth(Key::Digit0, '0').ok(),
         ' ' => Key::Space,
         '-' | '_' => Key::Minus,
         '=' | '+' => Key::Equal,
@@ -141,4 +102,15 @@ fn printable(character: char) -> Option<Key> {
         '/' | '?' => Key::Slash,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_and_digits_are_their_own_keys() {
+        let keys = ['a', 'Z', '0', '9', '/', 'é'].map(printable);
+        assert_eq!(keys, [Some(Key::A), Some(Key::Z), Some(Key::Digit0), Some(Key::Digit9), Some(Key::Slash), None]);
+    }
 }

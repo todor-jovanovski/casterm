@@ -1,5 +1,6 @@
 //! The window: sessions on the left, tabs on top, and panes as tiles.
 
+mod agents;
 pub mod commands;
 pub mod config;
 pub mod hub;
@@ -10,7 +11,7 @@ mod status_bar;
 mod tab_bar;
 pub mod text_scale;
 pub mod theme;
-pub mod tiles;
+mod tiles;
 mod workspace;
 
 use std::path::PathBuf;
@@ -18,7 +19,6 @@ use std::time::Duration;
 
 use anyhow::Result;
 use casterm_proto::paths;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
 use self::commands::Quit;
@@ -46,14 +46,13 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
             eprintln!("{error}");
             Config::default()
         });
+        cx.set_app_identity("dev.casterm.Casterm", "Casterm");
         commands::bind(&config, cx);
         cx.set_global(TextScale::default());
         cx.set_global(config.clone());
-        let hub = cx.new(Hub::new);
-        cx.set_global(AskThroughHub(hub.clone()));
-        theme::apply(&config, None, &hub, cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        watch_config(&hub, cx);
+        Hub::start(cx);
+        theme::apply(&config, None, cx);
+        watch_config(cx);
         cx.activate(true);
 
         let options = WindowOptions {
@@ -67,12 +66,19 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
             ..WindowOptions::default()
         };
         open_window(options, cx, move |window, cx| {
-            window.on_window_should_close(cx, |_, cx| {
-                // The daemon keeps every program, so closing the window loses nothing.
-                cx.quit();
-                true
+            let workspace = cx.new(|cx| Workspace::new(folder, window, cx));
+            let closing = workspace.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing.update(cx, |workspace, cx| workspace.quit(window, cx));
+                false
             });
-            cx.new(|cx| Workspace::new(hub, folder, window, cx))
+            let (handle, quitting) = (window.window_handle(), workspace.clone());
+            cx.on_action(move |_: &Quit, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    quitting.update(cx, |workspace, cx| workspace.quit(window, cx));
+                });
+            });
+            workspace
         })
         .detach_and_log_err(cx);
     });
@@ -80,46 +86,15 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
 }
 
 /// Takes up `config.toml` as soon as it changes.
-fn watch_config(hub: &Entity<Hub>, cx: &mut App) {
-    let hub = hub.clone();
-    crate::watch::watch(vec![paths::home()], Duration::from_millis(100), cx, move |changed, cx| {
-        if !changed.iter().any(|path| path.ends_with("config.toml")) {
-            return;
+fn watch_config(cx: &mut App) {
+    crate::watch::file(&paths::config(), Duration::from_millis(100), cx, |cx| match Config::load() {
+        Ok(config) => {
+            commands::bind(&config, cx);
+            theme::apply(&config, None, cx);
+            cx.set_global(config);
+            cx.refresh_windows();
         }
-        match Config::load() {
-            Ok(config) => {
-                commands::bind(&config, cx);
-                cx.set_global(config.clone());
-                theme::apply(&config, None, &hub, cx);
-                cx.refresh_windows();
-            }
-            Err(error) => hub.update(cx, |_, cx| cx.emit(hub::HubEvent::Failed(error))),
-        }
+        Err(error) => hub::fail(error, cx),
     })
     .detach();
 }
-
-pub use sidebar::elapsed;
-
-/// The text size of the window's own words.
-pub fn interface_size(cx: &App) -> Pixels {
-    cx.theme().font_size
-}
-
-/// Asks the user for a line of text over the window, and does something with it.
-pub fn ask_for_text(
-    title: String,
-    text: String,
-    window: &mut Window,
-    cx: &mut App,
-    act: impl Fn(String, &mut Window, &mut App) + 'static,
-) {
-    let (hub, act) = (cx.global::<AskThroughHub>().0.clone(), std::rc::Rc::new(act));
-    window.defer(cx, move |_, cx| {
-        hub.update(cx, |_, cx| cx.emit(hub::HubEvent::AskText { title, text, act }));
-    });
-}
-
-struct AskThroughHub(Entity<Hub>);
-
-impl Global for AskThroughHub {}

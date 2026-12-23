@@ -1,14 +1,16 @@
 //! The daemon's socket: one task per client, which turns lines into requests and terminals into streams.
 
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener as StdListener;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
-use casterm_proto::request::{Envelope, Reply, SnapshotFormat};
+use casterm_proto::event::Envelope;
+use casterm_proto::request::SnapshotFormat;
 use casterm_proto::stream::Frame;
-use casterm_proto::{PaneId, Request};
+use casterm_proto::{PaneId, Reply, Request};
 use flume::Sender;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -23,17 +25,20 @@ use crate::terminals::Viewer;
 static CLIENTS: AtomicU64 = AtomicU64::new(1);
 
 /// Takes the socket, unless another daemon answers on it.
-pub(crate) fn listen(path: &Path) -> Result<UnixListener> {
-    if std::os::unix::net::UnixStream::connect(path).is_ok() {
-        bail!("a Casterm daemon already runs");
-    }
+pub(crate) fn listen(path: &Path) -> Result<StdListener> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
         // Whoever can reach the socket can type into every terminal.
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
     }
+    // One at a time: of two daemons that start at once, each would take the socket from the other.
+    let starting = std::fs::File::create(path.with_extension("lock"))?;
+    starting.lock()?;
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        bail!("a Casterm daemon already runs");
+    }
     let _ = std::fs::remove_file(path);
-    let listener = UnixListener::bind(path).with_context(|| format!("cannot listen on {}", path.display()))?;
+    let listener = StdListener::bind(path).with_context(|| format!("cannot listen on {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
 }
@@ -89,9 +94,12 @@ impl Client {
         tokio::spawn(async move { replies.send(reply(id, answered.await)) });
         Ok(())
     }
+}
 
-    pub async fn leave(self) {
-        let _ = to_core(&self.core, Message::Unsubscribe(self.id)).await;
+impl Drop for Client {
+    fn drop(&mut self) {
+        // The core reads its messages on a thread of its own, so this waits for no task.
+        let _ = self.core.send(Message::Unsubscribe(self.id));
     }
 }
 
@@ -127,7 +135,6 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
             }
         }
     }
-    client.leave().await;
     Ok(())
 }
 
@@ -180,11 +187,9 @@ impl View {
         match frame {
             // Straight to the program, not through the core, so typing never waits behind output.
             Frame::Input(bytes) => self.input.send_async(bytes).await?,
-            Frame::Size { cols, rows, cell } => {
-                to_core(&self.core, Message::Resize(self.pane, cols, rows, cell)).await?;
-            }
+            Frame::Size(size) => to_core(&self.core, Message::Resize(self.pane, size)).await?,
             Frame::Focus(focused) => to_core(&self.core, Message::Focus(self.pane, self.id, focused)).await?,
-            Frame::Snapshot(_) | Frame::Output(_) | Frame::Exited(_) => {}
+            Frame::Snapshot(_) | Frame::Output(_) => {}
         }
         Ok(())
     }
@@ -192,7 +197,6 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
-        // The core reads its messages on a thread of its own, so this waits for no task.
         let _ = self.core.send(Message::Unview(self.pane, self.id));
     }
 }

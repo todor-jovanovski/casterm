@@ -6,6 +6,8 @@ use crate::Repo;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
+    /// The commit the checkout is on.
+    pub head: String,
     pub branch: Option<String>,
     pub upstream: Option<String>,
     pub ahead: usize,
@@ -111,6 +113,7 @@ fn parse(output: &str) -> Status {
         };
         match kind {
             "#" => match rest.split_once(' ') {
+                Some(("branch.oid", commit)) => status.head = commit.into(),
                 Some(("branch.head", name)) if name != "(detached)" => status.branch = Some(name.into()),
                 Some(("branch.upstream", name)) => status.upstream = Some(name.into()),
                 Some(("branch.ab", counts)) => {
@@ -166,6 +169,7 @@ mod tests {
             2 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0? notes.md\0";
         let status = parse(output);
         assert_eq!((status.branch.as_deref(), status.ahead, status.behind), (Some("main"), 2, 1));
+        assert_eq!(status.head, "abc");
         let paths: Vec<_> =
             status.changes.iter().map(|change| (change.path.as_str(), change.from.as_deref())).collect();
         assert_eq!(paths, [("new.rs", Some("old.rs")), ("notes.md", None), ("src/a file.rs", None)]);

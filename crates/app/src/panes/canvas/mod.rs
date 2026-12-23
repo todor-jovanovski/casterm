@@ -1,10 +1,13 @@
 //! The canvas pane: a drawing the user and agents share. It is an Excalidraw file, so what an agent draws shows at once
 //! and the drawing opens in Excalidraw too.
 
+mod paint;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
-use casterm_paper::canvas::{Element, FONT_SIZE, LINE_HEIGHT, Scene, Shape, arrow_head};
+use casterm_paper::canvas::{Element, Scene, Shape};
+use casterm_proto::request::Paper;
 use casterm_proto::{PaneId, Request, paths};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -13,14 +16,15 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::window::hub::{Hub, HubEvent};
-use crate::window::theme::ActiveTones;
+use crate::ui::{Looks, icon_button};
+use crate::window::hub::{ask, fail, tell_agent_near};
 
 pub struct CanvasPane {
     pane: PaneId,
     path: PathBuf,
-    hub: Entity<Hub>,
     scene: Scene,
+    /// The scene as its file has it, or had when it was last read or written.
+    saved: Scene,
     tool: Tool,
     color: usize,
     filled: bool,
@@ -49,7 +53,7 @@ enum Tool {
 }
 
 enum Gesture {
-    /// Makes the element with this id larger from where it began.
+    /// Makes a new element larger from where it began.
     Make {
         id: String,
         from: Point<f32>,
@@ -92,24 +96,23 @@ const TOOLS: [(Tool, IconName, &str, &str); 9] = [
     (Tool::Draw(Shape::Text), IconName::Type, "Text", "t"),
 ];
 const MOST_UNDOS: usize = 100;
+/// The square by which an element is resized.
 const HANDLE: f32 = 9.0;
+const SETTLES: Duration = Duration::from_millis(40);
 
 impl CanvasPane {
-    pub fn new(pane: PaneId, path: PathBuf, hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
-        }
-        let (this, file) = (cx.entity().downgrade(), path.clone());
-        let watch = crate::watch::watch(vec![path.clone()], Duration::from_millis(40), cx, move |changed, cx| {
-            if changed.contains(&file) {
-                let _ = this.update(cx, |this, cx| this.load(cx));
-            }
+    pub fn new(pane: PaneId, path: PathBuf, cx: &mut Context<Self>) -> Self {
+        // Watched from the start, so its folder must be there.
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let this = cx.weak_entity();
+        let watch = crate::watch::file(&path, SETTLES, cx, move |cx| {
+            let _ = this.update(cx, |this, cx| this.sync(cx));
         });
         let mut canvas = Self {
             pane,
             path,
-            hub,
             scene: Scene::default(),
+            saved: Scene::default(),
             tool: Tool::Select,
             color: 0,
             filled: false,
@@ -125,32 +128,29 @@ impl CanvasPane {
             focus: cx.focus_handle(),
             _watch: watch,
         };
-        canvas.load(cx);
+        canvas.sync(cx);
         canvas
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
-        // What the user is drawing now is newer than the file.
+    /// Takes in what others drew, and writes what the user did, once they are done with it.
+    fn sync(&mut self, cx: &mut Context<Self>) {
         if self.gesture.is_some() || self.writing.is_some() {
             return;
         }
-        match Scene::load(&self.path) {
-            Ok(scene) if scene != self.scene => {
-                let old = std::mem::replace(&mut self.scene, scene);
-                if !old.elements.is_empty() {
-                    self.past.push(old);
-                }
-                cx.notify();
-            }
-            Ok(_) => {}
-            Err(error) => self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(format!("{error:#}")))),
+        let theirs = match Scene::load(&self.path) {
+            Ok(theirs) => theirs,
+            Err(error) => return fail(format!("{error:#}"), cx),
+        };
+        if theirs != self.saved {
+            self.remember();
+            self.scene.merge(&self.saved, theirs.clone());
         }
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.scene.save(&self.path) {
-            self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(format!("{error:#}"))));
+        if theirs != self.scene
+            && let Err(error) = self.scene.save(&self.path)
+        {
+            fail(format!("{error:#}"), cx);
         }
+        self.saved.clone_from(&self.scene);
         cx.notify();
     }
 
@@ -168,7 +168,7 @@ impl CanvasPane {
         if let Some(scene) = from.pop() {
             to.push(std::mem::replace(&mut self.scene, scene));
             self.selected.clear();
-            self.save(cx);
+            self.sync(cx);
         }
     }
 
@@ -190,6 +190,8 @@ impl CanvasPane {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        // Or the pane would take the focus again from a text this begins.
+        window.prevent_default();
         let at = self.in_scene(event.position);
         if event.button == MouseButton::Middle || self.tool == Tool::Hand {
             self.gesture = Some(Gesture::Pan { last: event.position });
@@ -324,14 +326,14 @@ impl CanvasPane {
                 if tiny {
                     // A click, not a drawing.
                     self.scene = self.past.pop().unwrap_or_default();
-                    return cx.notify();
+                    return self.sync(cx);
                 }
                 self.join_ends(&id);
                 if self.tool != Tool::Draw(Shape::Freedraw) {
                     self.tool = Tool::Select;
                     self.selected = vec![id];
                 }
-                self.save(cx);
+                self.sync(cx);
             }
             Some(Gesture::Box { from, to }) => {
                 let (left, right) = (from.x.min(to.x), from.x.max(to.x));
@@ -341,16 +343,16 @@ impl CanvasPane {
                     x0 >= left && x1 <= right && y0 >= top && y1 <= bottom && element.container_id.is_none()
                 };
                 self.selected = self.scene.visible().filter(inside).map(|element| element.id.clone()).collect();
-                cx.notify();
+                self.sync(cx);
             }
             Some(Gesture::Move { .. } | Gesture::Resize { .. }) => {
                 if self.past.last() == Some(&self.scene) {
                     self.past.pop();
-                } else {
-                    self.save(cx);
                 }
+                self.sync(cx);
             }
-            Some(Gesture::Pan { .. }) | None => {}
+            Some(Gesture::Pan { .. }) => self.sync(cx),
+            None => {}
         }
     }
 
@@ -379,7 +381,7 @@ impl CanvasPane {
             id: new_id(),
             shape: Shape::Text,
             x: at.x,
-            y: at.y - FONT_SIZE / 2.0,
+            y: at.y - Element::default().text_size() / 2.0,
             stroke_color: Some(COLORS[self.color].0.into()),
             container_id: on.filter(|id| self.scene.element(id).is_some_and(|it| !it.is_line())),
             ..Element::default()
@@ -388,10 +390,10 @@ impl CanvasPane {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).default_value(text.text.clone()));
         input.update(cx, |input, cx| input.focus(window, cx));
         self.scene.put(text);
-        let events = cx.subscribe_in(&input, window, move |this, input, event, _, cx| {
-            if matches!(event, InputEvent::Blur) {
-                let words = input.read(cx).value().trim().to_owned();
-                this.finish_writing(words, cx);
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| {
+            // The window loses the focus too, as while something is copied from another app.
+            if matches!(event, InputEvent::Blur) && window.is_window_active() {
+                this.finish_writing(cx);
             }
         });
         self.writing = Some((id, input, events));
@@ -399,8 +401,9 @@ impl CanvasPane {
         cx.notify();
     }
 
-    fn finish_writing(&mut self, words: String, cx: &mut Context<Self>) {
-        let Some((id, ..)) = self.writing.take() else { return };
+    fn finish_writing(&mut self, cx: &mut Context<Self>) {
+        let Some((id, input, _)) = self.writing.take() else { return };
+        let words = input.read(cx).value().trim().to_owned();
         if words.is_empty() {
             self.scene.erase(&[id]);
         } else if let Some(text) = self.scene.elements.iter_mut().find(|element| element.id == id) {
@@ -412,7 +415,7 @@ impl CanvasPane {
                 self.scene.settle(&container);
             }
         }
-        self.save(cx);
+        self.sync(cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -444,8 +447,13 @@ impl CanvasPane {
         );
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing.is_some() {
+            if event.keystroke.key == "escape" {
+                self.finish_writing(cx);
+                self.focus.focus(window, cx);
+                cx.stop_propagation();
+            }
             return;
         }
         let Keystroke { key, modifiers, .. } = &event.keystroke;
@@ -454,7 +462,7 @@ impl CanvasPane {
                 self.remember();
                 let selected = std::mem::take(&mut self.selected);
                 self.scene.erase(&selected);
-                self.save(cx);
+                self.sync(cx);
             }
             ("z", true) => self.step_back(modifiers.shift, cx),
             ("a", true) => {
@@ -486,38 +494,26 @@ impl CanvasPane {
                     element.background_color = Some(COLORS[color].1.into());
                 }
             }
-            self.save(cx);
+            self.sync(cx);
         }
         cx.notify();
     }
 
     /// Hands the drawing to the session's agent: its picture to look at, and its file to change.
-    fn send_to_agent(&mut self, cx: &mut Context<Self>) {
-        let state = &self.hub.read(cx).state;
-        let agent = state.place(self.pane).and_then(|(session, tab)| {
-            let near = state.tab(tab)?.layout.panes().into_iter().chain(state.session(session)?.panes());
-            near.into_iter().find(|id| state.panes.get(id).is_some_and(|pane| pane.agent.is_some()))
-        });
-        let Some(agent) = agent else {
-            return self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed("No agent is open in this session".into())));
-        };
-        let path = self.path.clone();
-        let image = self.hub.update(cx, |hub, _| hub.ask(Request::CanvasImage { path: Some(path.clone()), cwd: None }));
-        cx.spawn(async move |this, cx| {
+    fn send_to_agent(&self, cx: &mut Context<Self>) {
+        let (pane, path) = (self.pane, self.path.clone());
+        let image = ask(Request::CanvasImage { paper: Paper { path: Some(path.clone()), cwd: None } }, cx);
+        cx.spawn(async move |_, cx| {
             let answer = image.await;
-            let _ = this.update(cx, |this, cx| {
-                this.hub.update(cx, |hub, cx| match answer {
-                    Ok(answer) => {
-                        let picture = answer["image"].as_str().unwrap_or_default();
-                        let text = format!(
-                            "Look at my drawing: {picture} (its elements are in {}, and `casterm draw --path` adds to it) ",
-                            paths::short(&path)
-                        );
-                        hub.request(Request::Send { pane: agent, text, enter: false }, cx);
-                        hub.request(Request::Focus { pane: agent }, cx);
-                    }
-                    Err(error) => cx.emit(HubEvent::Failed(error)),
-                });
+            cx.update(|cx| match answer {
+                Ok(answer) => {
+                    let (picture, file) = (answer["image"].as_str().unwrap_or_default(), paths::short(&path));
+                    let words = format!(
+                        "Look at my drawing: {picture} (its elements are in {file}, and `casterm draw --path` adds to it) "
+                    );
+                    tell_agent_near(pane, words, cx);
+                }
+                Err(error) => fail(error, cx),
             });
         })
         .detach();
@@ -525,11 +521,9 @@ impl CanvasPane {
 
     fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tools = TOOLS.map(|(tool, icon, name, chord)| {
-            Button::new(name)
+            icon_button(name, icon, format!("{name} ({chord})"))
                 .small()
-                .map(|button| if self.tool == tool { button.secondary() } else { button.ghost() })
-                .icon(Icon::new(icon))
-                .tooltip(format!("{name} ({chord})"))
+                .when(self.tool == tool, |button| button.secondary())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tool = tool;
                     this.focus.focus(window, cx);
@@ -542,7 +536,7 @@ impl CanvasPane {
                 .size(px(16.0))
                 .rounded_full()
                 .cursor_pointer()
-                .bg(ink(COLORS[index].0, cx))
+                .bg(paint::ink(COLORS[index].0, cx))
                 .when(self.color == index, |dot| dot.border_2().border_color(cx.theme().primary))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_color(index, cx)))
         });
@@ -552,36 +546,25 @@ impl CanvasPane {
             .left(px(12.0))
             .gap_1()
             .p_1()
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .shadow_md()
+            .floating(cx)
             .children(tools)
             .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
             .child(h_flex().px_1().gap_1p5().children(colors))
             .child(
-                Button::new("fill")
+                icon_button("fill", IconName::PaintBucket, "Fill new shapes")
                     .small()
-                    .map(|button| if self.filled { button.secondary() } else { button.ghost() })
-                    .icon(Icon::new(IconName::PaintBucket))
-                    .tooltip("Fill new shapes")
+                    .when(self.filled, |button| button.secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.filled = !this.filled;
                         cx.notify();
                     })),
             )
-            .child(
-                Button::new("fit")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(IconName::Maximize))
-                    .tooltip("Show everything (1)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.fit();
-                        cx.notify();
-                    })),
-            )
+            .child(icon_button("fit", IconName::Maximize, "Show everything (1)").small().on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.fit();
+                    cx.notify();
+                },
+            )))
             .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
             .child(
                 Button::new("send")
@@ -608,23 +591,6 @@ fn new_id() -> String {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
     format!("u{now:x}{:x}", LAST.fetch_add(1, Ordering::Relaxed))
-}
-
-/// A drawing's color in the window: black ink, made for white paper, is the text's color on a dark one.
-fn ink(color: &str, cx: &App) -> Hsla {
-    let parsed: Hsla = Rgba::try_from(color).map_or(cx.theme().foreground, Into::into);
-    match (cx.theme().is_dark(), parsed.s < 0.12) {
-        (true, true) => hsla(parsed.h, parsed.s, 1.0 - parsed.l, parsed.a),
-        (true, false) => hsla(parsed.h, parsed.s, parsed.l.max(0.68), parsed.a),
-        (false, _) => parsed,
-    }
-}
-
-/// A fill, softened on a dark ground, where Excalidraw's pastels would glare.
-fn wash(color: &str, cx: &App) -> Option<Hsla> {
-    let parsed: Hsla = Rgba::try_from(color).ok()?.into();
-    (color != "transparent")
-        .then(|| if cx.theme().is_dark() { hsla(parsed.h, parsed.s * 0.55, 0.26, 1.0) } else { parsed })
 }
 
 impl Focusable for CanvasPane {
@@ -683,187 +649,5 @@ impl Render for CanvasPane {
             )
             .children(self.render_writing())
             .child(self.render_tools(cx))
-    }
-}
-
-impl CanvasPane {
-    fn paint(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.paint_grid(window, cx);
-        let written = self.writing.as_ref().map(|(id, ..)| id);
-        for element in self.scene.visible().filter(|element| Some(&element.id) != written) {
-            self.paint_element(element, window, cx);
-        }
-        let accent = cx.theme().primary;
-        for element in self.selected.iter().filter_map(|id| self.scene.element(id)) {
-            let [left, top, right, bottom] = element.bounds();
-            let (from, to) = (self.on_screen(left, top), self.on_screen(right, bottom));
-            let frame = Bounds::from_corners(from - point(px(4.0), px(4.0)), to + point(px(4.0), px(4.0)));
-            window.paint_quad(outline(frame, accent, BorderStyle::Solid));
-            let handle = Bounds::centered_at(frame.bottom_right(), size(px(HANDLE), px(HANDLE)));
-            window.paint_quad(fill(handle, accent).corner_radii(px(2.0)));
-        }
-        if let Some(Gesture::Box { from, to }) = &self.gesture {
-            let corners = [from, to].map(|at| self.on_screen(at.x, at.y));
-            let left_top = point(corners[0].x.min(corners[1].x), corners[0].y.min(corners[1].y));
-            let right_bottom = point(corners[0].x.max(corners[1].x), corners[0].y.max(corners[1].y));
-            window.paint_quad(fill(Bounds::from_corners(left_top, right_bottom), accent.opacity(0.1)));
-        }
-    }
-
-    fn paint_grid(&self, window: &mut Window, cx: &App) {
-        let step = 24.0;
-        if self.zoom < 0.5 {
-            return;
-        }
-        let color = cx.tones().faint.opacity(0.28);
-        let (width, height) =
-            (f32::from(self.bounds.size.width) / self.zoom, f32::from(self.bounds.size.height) / self.zoom);
-        let mut y = (self.origin.y / step).ceil() * step;
-        while y < self.origin.y + height {
-            let mut x = (self.origin.x / step).ceil() * step;
-            while x < self.origin.x + width {
-                window.paint_quad(fill(Bounds::centered_at(self.on_screen(x, y), size(px(1.5), px(1.5))), color));
-                x += step;
-            }
-            y += step;
-        }
-    }
-
-    fn paint_element(&self, element: &Element, window: &mut Window, cx: &mut App) {
-        let faded = element.opacity.unwrap_or(100.0) / 100.0;
-        let stroke = ink(element.stroke_color.as_deref().unwrap_or("#1e1e1e"), cx).opacity(faded);
-        let fill_color =
-            element.background_color.as_deref().and_then(|color| wash(color, cx)).map(|color| color.opacity(faded));
-        let width = px(element.stroke_width.unwrap_or(2.0) * self.zoom);
-        let bounds = Bounds::from_corners(
-            self.on_screen(element.x, element.y),
-            self.on_screen(element.right(), element.bottom()),
-        );
-        match element.shape {
-            Shape::Rectangle | Shape::Ellipse => {
-                let shorter = bounds.size.width.min(bounds.size.height);
-                let radius = if element.shape == Shape::Rectangle {
-                    let round = element.rest.get("roundness").is_some_and(|it| !it.is_null());
-                    if round { (shorter * 0.12).min(px(32.0 * self.zoom)) } else { px(0.0) }
-                } else {
-                    px(0.0)
-                };
-                if element.shape == Shape::Ellipse {
-                    return paint_ellipse(bounds, fill_color, stroke, width, window);
-                }
-                let style = if element.stroke_style.as_deref().is_some_and(|it| it != "solid") {
-                    BorderStyle::Dashed
-                } else {
-                    BorderStyle::Solid
-                };
-                window.paint_quad(quad(
-                    bounds,
-                    radius,
-                    fill_color.unwrap_or(transparent_black()),
-                    width,
-                    stroke,
-                    style,
-                ));
-            }
-            Shape::Diamond => {
-                let center = bounds.center();
-                let corners = [
-                    point(center.x, bounds.top()),
-                    point(bounds.right(), center.y),
-                    point(center.x, bounds.bottom()),
-                    point(bounds.left(), center.y),
-                ];
-                paint_polygon(&corners, fill_color, stroke, width, window);
-            }
-            Shape::Arrow | Shape::Line | Shape::Freedraw => {
-                let points: Vec<[f32; 2]> =
-                    element.points.iter().map(|[x, y]| [element.x + x, element.y + y]).collect();
-                let on_screen: Vec<Point<Pixels>> = points.iter().map(|[x, y]| self.on_screen(*x, *y)).collect();
-                paint_line(&on_screen, element.shape == Shape::Freedraw, stroke, width, window);
-                if element.shape == Shape::Arrow
-                    && let Some(head) = arrow_head(&points)
-                {
-                    paint_line(&head.map(|[x, y]| self.on_screen(x, y)), false, stroke, width, window);
-                }
-            }
-            Shape::Text => self.paint_text(element, stroke, window, cx),
-            Shape::Other => window.paint_quad(outline(bounds, cx.tones().faint, BorderStyle::Dashed)),
-        }
-    }
-
-    fn paint_text(&self, element: &Element, color: Hsla, window: &mut Window, cx: &mut App) {
-        let size = element.font_size.unwrap_or(FONT_SIZE);
-        let centered = element.rest.get("textAlign").is_some_and(|align| align == "center");
-        let line_height = px(size * LINE_HEIGHT * self.zoom);
-        for (index, line) in element.text.lines().enumerate().filter(|(_, line)| !line.is_empty()) {
-            let run = TextRun {
-                len: line.len(),
-                font: window.text_style().font(),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let shaped = window.text_system().shape_line(line.to_owned().into(), px(size * self.zoom), &[run], None);
-            let mut at = self.on_screen(element.x, element.y + index as f32 * size * LINE_HEIGHT);
-            if centered {
-                at.x += (px(element.width * self.zoom) - shaped.width()) / 2.0;
-            }
-            let _ = shaped.paint(at, line_height, TextAlign::Left, None, window, cx);
-        }
-    }
-}
-
-fn paint_polygon(
-    corners: &[Point<Pixels>],
-    fill_color: Option<Hsla>,
-    stroke: Hsla,
-    width: Pixels,
-    window: &mut Window,
-) {
-    let outline = |mut path: PathBuilder| {
-        path.move_to(corners[0]);
-        corners[1..].iter().for_each(|corner| path.line_to(*corner));
-        path.close();
-        path.build()
-    };
-    if let (Some(color), Ok(path)) = (fill_color, outline(PathBuilder::fill())) {
-        window.paint_path(path, color);
-    }
-    if let Ok(path) = outline(PathBuilder::stroke(width)) {
-        window.paint_path(path, stroke);
-    }
-}
-
-fn paint_ellipse(bounds: Bounds<Pixels>, fill_color: Option<Hsla>, stroke: Hsla, width: Pixels, window: &mut Window) {
-    let center = bounds.center();
-    let corners: Vec<Point<Pixels>> = (0..64)
-        .map(|step| {
-            let angle = step as f32 / 64.0 * std::f32::consts::TAU;
-            center + point(bounds.size.width / 2.0 * angle.cos(), bounds.size.height / 2.0 * angle.sin())
-        })
-        .collect();
-    paint_polygon(&corners, fill_color, stroke, width, window);
-}
-
-/// Draws a line through points; one drawn by hand is smoothed.
-fn paint_line(points: &[Point<Pixels>], smooth: bool, color: Hsla, width: Pixels, window: &mut Window) {
-    let [first, rest @ ..] = points else { return };
-    if rest.is_empty() {
-        return;
-    }
-    let mut path = PathBuilder::stroke(width);
-    path.move_to(*first);
-    if smooth {
-        for pair in points.windows(2).skip(1) {
-            let middle = point((pair[0].x + pair[1].x) / 2.0, (pair[0].y + pair[1].y) / 2.0);
-            path.curve_to(middle, pair[0]);
-        }
-        path.line_to(points[points.len() - 1]);
-    } else {
-        rest.iter().for_each(|next| path.line_to(*next));
-    }
-    if let Ok(path) = path.build() {
-        window.paint_path(path, color);
     }
 }

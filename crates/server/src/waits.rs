@@ -74,7 +74,7 @@ impl Core {
         let happened = match wait.until {
             Until::Exit => pane.exited.map(|code| json!({ "exit": code })),
             Until::Agent => {
-                let state = pane.agent.as_ref().map_or(AgentState::Idle, |agent| agent.state);
+                let state = pane.agent_state().unwrap_or_default();
                 wait.worked |= state == AgentState::Working;
                 let started = wait.worked || state.wants_user() || wait.began.elapsed() > AGENT_STARTS_WITHIN;
                 (started && state != AgentState::Working).then(|| json!({ "state": state }))
@@ -84,7 +84,8 @@ impl Core {
                 .then(|| json!({ "quiet": true })),
             Until::Text => {
                 let text = wait.text.as_deref().unwrap_or_default();
-                terminal.is_some_and(|terminal| terminal.screen().contains(text)).then(|| json!({ "found": text }))
+                let screen = terminal.and_then(|terminal| terminal.engine.text(None, false).ok());
+                screen.is_some_and(|screen| screen.contains(text)).then(|| json!({ "found": text }))
             }
         };
         match happened {

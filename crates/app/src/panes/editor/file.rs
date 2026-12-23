@@ -2,22 +2,28 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
+use casterm_lang::Language;
 use casterm_proto::Request;
-use casterm_proto::request::DebuggerState;
+use casterm_proto::debugger::DebuggerState;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{
-    EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, LineDecorationCollection, RopeExt, TabSize,
+    EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent, LineDecorationCollection,
+    RopeExt, TabSize,
 };
 use gpui_kit::*;
 
+use super::EditorPane;
 use super::intelligence::Intelligence;
 use super::marks::{Change, DebugMarks, changes};
-use crate::window::hub::Hub;
+use crate::window::hub::{Hub, request};
 
 pub struct OpenFile {
     pub path: PathBuf,
     pub content: Content,
+    _watch: Task<()>,
+    _typed: Option<Subscription>,
 }
 
 pub enum Content {
@@ -46,14 +52,34 @@ pub struct TextFile {
 /// Larger files are not for reading.
 const LARGEST: u64 = 24 << 20;
 
+const DISK_SETTLES: Duration = Duration::from_millis(60);
+
 impl OpenFile {
-    pub fn open(path: &Path, hub: &Entity<Hub>, window: &mut Window, cx: &mut App) -> Self {
+    pub fn open(path: &Path, window: &mut Window, cx: &mut Context<EditorPane>) -> Self {
         let content = match read(path) {
             _ if is_picture(path) => Content::Picture,
-            Ok(text) => Content::Text(Box::new(TextFile::new(path, text, hub, window, cx))),
+            Ok(text) => Content::Text(Box::new(TextFile::new(path, text, window, cx))),
             Err(why) => Content::Unreadable(why.into()),
         };
-        Self { path: path.to_owned(), content }
+        let mut file = Self { path: path.to_owned(), content, _watch: Self::watch(path, window, cx), _typed: None };
+        let own = path.to_owned();
+        file._typed = file.text().map(|text| {
+            cx.subscribe(&text.editor, move |pane, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    pane.with_text(&own, cx, |text, cx| text.changed(cx));
+                }
+            })
+        });
+        file
+    }
+
+    fn watch(path: &Path, window: &Window, cx: &mut Context<EditorPane>) -> Task<()> {
+        let (pane, window, own) = (cx.weak_entity(), window.window_handle(), path.to_owned());
+        crate::watch::file(path, DISK_SETTLES, cx, move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                pane.update(cx, |pane, cx| pane.with_text(&own, cx, |text, cx| text.changed_on_disk(window, cx)))
+            });
+        })
     }
 
     pub fn text(&self) -> Option<&TextFile> {
@@ -100,40 +126,6 @@ fn read(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
 }
 
-/// The highlighter's name for a file's language.
-fn language(path: &Path) -> &'static str {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
-    match ending.as_str() {
-        "rs" => "rust",
-        "ts" | "mts" | "cts" => "typescript",
-        "tsx" | "jsx" => "tsx",
-        "js" | "mjs" | "cjs" => "javascript",
-        "py" | "pyi" => "python",
-        "cs" | "csx" => "csharp",
-        "go" => "go",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" => "cpp",
-        "java" => "java",
-        "kt" | "kts" => "kotlin",
-        "swift" => "swift",
-        "rb" => "ruby",
-        "php" => "php",
-        "lua" => "lua",
-        "html" | "htm" | "xml" | "csproj" | "vue" | "svelte" | "razor" | "cshtml" => "html",
-        "css" | "scss" | "less" => "css",
-        "json" | "jsonc" | "excalidraw" => "json",
-        "yaml" | "yml" => "yaml",
-        "toml" => "toml",
-        "md" | "markdown" => "markdown",
-        "sh" | "bash" | "zsh" => "bash",
-        "sql" => "sql",
-        "diff" | "patch" => "diff",
-        _ if name == "Makefile" => "make",
-        _ => "text",
-    }
-}
-
 /// The indentation a text uses: that of its first indented line.
 fn indentation(text: &str) -> TabSize {
     let indented = text.lines().take(2000).find(|line| line.starts_with([' ', '\t']) && !line.trim().is_empty());
@@ -148,9 +140,9 @@ fn indentation(text: &str) -> TabSize {
 }
 
 impl TextFile {
-    fn new(path: &Path, text: String, hub: &Entity<Hub>, window: &mut Window, cx: &mut App) -> Self {
-        let intelligence = Intelligence { path: path.to_owned(), hub: hub.clone() };
-        let language = language(path);
+    fn new(path: &Path, text: String, window: &mut Window, cx: &mut App) -> Self {
+        let intelligence = Intelligence { path: path.to_owned() };
+        let language = Language::of(path).map_or("text", |(name, language)| language.highlight(name));
         let (shown, tabs) = (text.clone(), indentation(&text));
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
@@ -186,20 +178,31 @@ impl TextFile {
             changes,
             _changes: Task::ready(()),
         };
-        let text = file.editor.read(cx).text().clone();
-        file.intelligence.tell(&text, false, cx);
+        file.intelligence.tell(&file.rope(cx), false, cx);
         file.refresh_changes(cx);
-        file.show_debugger(&hub.read(cx).debugger.clone(), cx);
+        file.show_debugger(&Hub::of(cx).read(cx).debugger.clone(), cx);
         file
+    }
+
+    pub fn rope(&self, cx: &App) -> ropey::Rope {
+        self.editor.read(cx).text().clone()
     }
 
     pub fn value(&self, cx: &App) -> String {
         self.editor.read(cx).text().to_string()
     }
 
+    /// The text is the file's again.
+    fn settled(&mut self, saved: String, cx: &mut App) {
+        self.saved = saved;
+        (self.dirty, self.conflict) = (false, false);
+        self.intelligence.tell(&self.rope(cx), true, cx);
+        self.refresh_changes(cx);
+    }
+
     /// Takes note that the user typed.
     pub fn changed(&mut self, cx: &mut App) {
-        let text = self.editor.read(cx).text().clone();
+        let text = self.rope(cx);
         self.dirty = text.len() != self.saved.len() || text != self.saved.as_str();
         self.intelligence.tell(&text, false, cx);
     }
@@ -210,12 +213,7 @@ impl TextFile {
             std::fs::create_dir_all(folder)?;
         }
         std::fs::write(&self.intelligence.path, &text)?;
-        self.saved = text;
-        self.dirty = false;
-        self.conflict = false;
-        let text = self.editor.read(cx).text().clone();
-        self.intelligence.tell(&text, true, cx);
-        self.refresh_changes(cx);
+        self.settled(text, cx);
         Ok(())
     }
 
@@ -235,12 +233,7 @@ impl TextFile {
     pub fn take_disk(&mut self, window: &mut Window, cx: &mut App) {
         let Ok(text) = read(&self.intelligence.path) else { return };
         self.replace(&text, window, cx);
-        self.saved = text;
-        self.dirty = false;
-        self.conflict = false;
-        let text = self.editor.read(cx).text().clone();
-        self.intelligence.tell(&text, true, cx);
-        self.refresh_changes(cx);
+        self.settled(text, cx);
     }
 
     /// Puts another text in, changing only the lines that differ, so the view and the cursor stay where they are.
@@ -323,7 +316,7 @@ impl TextFile {
     }
 
     pub fn toggle_breakpoint(&self, line: u32, cx: &mut App) {
-        let request = Request::Breakpoint { path: self.intelligence.path.clone(), line, condition: None, log: None };
-        self.intelligence.hub.update(cx, |hub, cx| hub.request(request, cx));
+        let path = self.intelligence.path.clone();
+        request(Request::Breakpoint { path, line, condition: None, log: None }, cx);
     }
 }

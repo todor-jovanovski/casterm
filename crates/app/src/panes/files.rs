@@ -5,19 +5,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use casterm_git::{ChangeKind, Repo};
+use casterm_proto::request::Open;
 use casterm_proto::{PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::window::hub::Hub;
+use crate::ui::{Looks, rows};
+use crate::window::hub::request;
 use crate::window::theme::ActiveTones;
 
 pub struct FilesPane {
     pane: PaneId,
-    hub: Entity<Hub>,
     root: PathBuf,
     open: BTreeSet<PathBuf>,
     rows: Vec<Row>,
@@ -38,18 +38,18 @@ struct Row {
 }
 
 const ROW: Pixels = px(26.0);
+const SETTLES: Duration = Duration::from_millis(400);
 /// Folders no one opens, which are left out.
 const HIDDEN: [&str; 3] = [".git", ".DS_Store", "node_modules"];
 
 impl FilesPane {
-    pub fn new(pane: PaneId, root: PathBuf, hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        let this = cx.entity().downgrade();
-        let watch = crate::watch::watch(vec![root.clone()], Duration::from_millis(400), cx, move |_, cx| {
+    pub fn new(pane: PaneId, root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let watch = crate::watch::project(&root, SETTLES, cx, move |cx| {
             let _ = this.update(cx, |this, cx| this.refresh(cx));
         });
         let mut files = Self {
             pane,
-            hub,
             root,
             open: BTreeSet::new(),
             rows: Vec::new(),
@@ -116,9 +116,7 @@ impl FilesPane {
             }
             return self.refresh(cx);
         }
-        let target = path.to_string_lossy().into_owned();
-        let request = Request::Open { target, line: None, pane: Some(self.pane), cwd: None };
-        self.hub.update(cx, |hub, cx| hub.request(request, cx));
+        request(Request::open(path, None, Some(self.pane)), cx);
         cx.notify();
     }
 
@@ -172,9 +170,9 @@ impl FilesPane {
             (true, false) => IconName::Folder,
             _ => IconName::File,
         };
-        let (hub, folder) =
-            (self.hub.clone(), if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() });
-        let copied = path.clone();
+        let folder = if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() };
+        let chosen = (self.selected.as_ref() == Some(&path)).then(|| cx.theme().list_active);
+        let own = path.clone();
         h_flex()
             .id(index)
             .h(ROW)
@@ -182,10 +180,8 @@ impl FilesPane {
             .pl(px(10.0 + 14.0 * row.depth as f32))
             .pr_2()
             .gap_1p5()
-            .cursor_pointer()
+            .choice(chosen, cx)
             .text_color(color)
-            .when(self.selected.as_ref() == Some(&path), |it| it.bg(cx.theme().list_active))
-            .hover(|it| it.bg(cx.tones().raised.opacity(0.6)))
             .child(Icon::new(icon).xsmall().text_color(if row.folder { cx.theme().primary } else { cx.tones().faint }))
             .child(div().flex_1().truncate().child(name))
             .children(change.map(|change| div().text_xs().child(change.letter())))
@@ -194,15 +190,12 @@ impl FilesPane {
                 this.act(&path, cx);
             }))
             .context_menu(move |menu, _, _| {
-                let (hub, folder, copied) = (hub.clone(), folder.clone(), copied.clone());
-                let shown = copied.clone();
+                let (folder, copied, shown) = (folder.clone(), own.clone(), own.clone());
                 menu.item(PopupMenuItem::new("Copy path").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string_lossy().into_owned()));
                 }))
                 .item(PopupMenuItem::new("Terminal here").on_click(move |_, _, cx| {
-                    let open = casterm_proto::request::Open { cwd: Some(folder.clone()), ..Default::default() };
-                    let request = Request::NewTab { session: None, name: None, pane: None, open };
-                    hub.update(cx, |hub, cx| hub.request(request, cx));
+                    request(Request::new_tab(Open { cwd: Some(folder.clone()), ..Open::default() }), cx);
                 }))
                 .item(PopupMenuItem::new("Show in the Finder").on_click(move |_, _, cx| cx.reveal_path(&shown)))
             })
@@ -217,13 +210,7 @@ impl Focusable for FilesPane {
 
 impl Render for FilesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = uniform_list(
-            "files",
-            self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|index| this.render_row(index, cx)).collect::<Vec<_>>()
-            }),
-        );
+        let list = rows("files", self.rows.len(), cx, |this, index, cx| this.render_row(index, cx));
         v_flex()
             .size_full()
             .track_focus(&self.focus)

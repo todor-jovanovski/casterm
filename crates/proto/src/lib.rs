@@ -5,14 +5,19 @@
 //! is written once and every kind of caller has it.
 
 pub mod agent;
+mod arrange;
 pub mod client;
+pub mod debugger;
+pub mod event;
 pub mod layout;
 pub mod paths;
 pub mod request;
 pub mod state;
 pub mod stream;
+pub mod terminal;
 
 pub use agent::{Agent, AgentState};
+pub use event::{Event, Reply};
 pub use layout::{Axis, Layout, Side};
-pub use request::{Event, Reply, Request};
+pub use request::Request;
 pub use state::{Pane, PaneContent, PaneId, Session, SessionId, State, Tab, TabId};

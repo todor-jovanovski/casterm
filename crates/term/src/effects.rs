@@ -1,5 +1,7 @@
 //! What a program asks of its terminal besides drawing: answers, titles, notifications and its status.
 
+use casterm_proto::AgentState;
+use casterm_proto::agent::Report;
 use libghostty_vt::Terminal;
 use libghostty_vt::effect::{self, *};
 use libghostty_vt::report::{ColorScheme, SizeReportSize};
@@ -9,9 +11,6 @@ pub enum Effect {
     /// Bytes the program waits for, as the answer to a query.
     Reply(Vec<u8>),
     Title(String),
-    /// The shell's folder (OSC 7).
-    Cwd(String),
-    Bell,
     Notification {
         title: String,
         body: String,
@@ -19,7 +18,7 @@ pub enum Effect {
     /// Text for the clipboard (OSC 52).
     Clipboard(String),
     /// What the program says it is doing (OSC 7501); `None` as it takes that back.
-    Status(Option<Status>),
+    Status(Option<Report>),
     /// Progress in percent (OSC 9;4); `None` as it ends.
     Progress(Option<u8>),
     /// The shell shows its prompt, after a command that ended with this code (OSC 133).
@@ -27,28 +26,11 @@ pub enum Effect {
     CommandStarted,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Status {
-    pub state: StatusState,
-    pub app: String,
-    pub message: String,
-    pub progress: Option<u8>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusState {
-    Idle,
-    Working,
-    Blocked,
-    Done,
-    Failed,
-}
-
 /// Collects effects while the engine reads output; the engine hands them out afterwards.
 #[derive(Default)]
 pub(crate) struct Collector {
     pub effects: Vec<Effect>,
-    pub cell: (u32, u32),
+    pub cell: (u16, u16),
     pub dark: bool,
 }
 
@@ -56,9 +38,7 @@ pub(crate) fn register(terminal: &mut Terminal<'static>, collector: Collector) -
     terminal
         .register_effects(collector)?
         .with_on_pty_write()?
-        .with_on_bell()?
         .with_on_title_changed()?
-        .with_on_pwd_changed()?
         .with_on_size()?
         .with_on_color_scheme()?
         .with_on_device_attributes()?
@@ -86,21 +66,9 @@ impl OnPtyWrite for Collector {
     }
 }
 
-impl OnBell for Collector {
-    fn on_bell(&mut self, _: &Terminal<'_>) {
-        self.effects.push(Effect::Bell);
-    }
-}
-
 impl OnTitleChanged for Collector {
     fn on_title_changed(&mut self, terminal: &Terminal<'_>) {
         self.effects.push(Effect::Title(terminal.title().map(text).unwrap_or_default()));
-    }
-}
-
-impl OnPwdChanged for Collector {
-    fn on_pwd_changed(&mut self, terminal: &Terminal<'_>) {
-        self.effects.push(Effect::Cwd(terminal.pwd().map(text).unwrap_or_default()));
     }
 }
 
@@ -109,8 +77,8 @@ impl OnSize for Collector {
         Some(SizeReportSize {
             rows: terminal.rows().ok()?,
             columns: terminal.cols().ok()?,
-            cell_width: self.cell.0,
-            cell_height: self.cell.1,
+            cell_width: self.cell.0.into(),
+            cell_height: self.cell.1.into(),
         })
     }
 }
@@ -170,21 +138,21 @@ impl OnProgressReport for Collector {
 impl OnProgramStatus for Collector {
     fn on_program_status<'t>(&mut self, _: &'t Terminal<'_>, report: ProgramStatus<'t>) {
         let state = match report.state() {
-            Ok(ProgramStatusState::Idle) => StatusState::Idle,
-            Ok(ProgramStatusState::Working) => StatusState::Working,
-            Ok(ProgramStatusState::Blocked) => StatusState::Blocked,
-            Ok(ProgramStatusState::Done) => StatusState::Done,
-            Ok(ProgramStatusState::Error) => StatusState::Failed,
+            Ok(ProgramStatusState::Idle) => AgentState::Idle,
+            Ok(ProgramStatusState::Working) => AgentState::Working,
+            Ok(ProgramStatusState::Blocked) => AgentState::Blocked,
+            Ok(ProgramStatusState::Done) => AgentState::Done,
+            Ok(ProgramStatusState::Error) => AgentState::Failed,
             Ok(ProgramStatusState::Clear) => return self.effects.push(Effect::Status(None)),
             _ => return,
         };
-        let title = text(report.title());
-        let message = text(report.message());
-        self.effects.push(Effect::Status(Some(Status {
+        let said = |bytes: &[u8]| Some(text(bytes)).filter(|text| !text.is_empty());
+        self.effects.push(Effect::Status(Some(Report {
             state,
-            app: text(report.app()),
-            message: if message.is_empty() { title } else { message },
+            name: said(report.app()),
+            message: said(report.message()).or_else(|| said(report.title())),
             progress: report.progress(),
+            resume: None,
         })));
     }
 }

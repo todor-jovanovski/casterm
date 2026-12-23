@@ -17,16 +17,15 @@ use ropey::Rope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::window::hub::Hub;
+use crate::window::hub::{ask, request};
 
 /// The language servers of one file.
 #[derive(Clone)]
 pub struct Intelligence {
     pub path: PathBuf,
-    pub hub: Entity<Hub>,
 }
 
-pub fn uri(path: &std::path::Path) -> String {
+fn uri(path: &std::path::Path) -> String {
     url::Url::from_file_path(path).map(String::from).unwrap_or_default()
 }
 
@@ -47,20 +46,17 @@ impl Intelligence {
 
     /// Hands the daemon the text the next questions are about.
     pub fn tell(&self, text: &Rope, saved: bool, cx: &mut App) {
-        let request = Request::LspText { path: self.path.clone(), text: Some(text.to_string()), saved };
-        self.hub.update(cx, |hub, cx| hub.request(request, cx));
+        request(Request::LspText { path: self.path.clone(), text: Some(text.to_string()), saved }, cx);
     }
 
     pub fn ask<T: DeserializeOwned + 'static>(
         &self,
         method: &str,
-        params: Value,
+        mut params: Value,
         cx: &mut App,
     ) -> Task<Result<Option<T>>> {
-        let mut params = params;
         params["textDocument"] = json!({ "uri": uri(&self.path) });
-        let request = Request::Lsp { path: self.path.clone(), lsp: method.to_owned(), params };
-        let answer = self.hub.update(cx, |hub, _| hub.ask(request));
+        let answer = ask(Request::Lsp { path: self.path.clone(), lsp: method.to_owned(), params }, cx);
         cx.spawn(async move |_| {
             let answer = answer.await.map_err(|error| anyhow!(error))?;
             Ok(serde_json::from_value(answer)?)
@@ -150,20 +146,20 @@ impl CodeActionProvider for Intelligence {
         _: Entity<EditorState>,
         action: CodeAction,
         _: bool,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
         let this = self.clone();
-        cx.spawn(async move |cx| {
+        window.spawn(cx, async move |cx| {
             // A server may leave the edit out until the action is chosen.
             let action = if action.edit.is_some() {
                 action
             } else {
-                let asked = cx.update(|cx| this.ask::<CodeAction>("codeAction/resolve", json!(action), cx));
+                let asked = cx.update(|_, cx| this.ask::<CodeAction>("codeAction/resolve", json!(action), cx))?;
                 asked.await?.unwrap_or(action)
             };
             if let Some(edit) = action.edit {
-                cx.update(|cx| super::edits::apply(&edit, &this.hub, cx))?;
+                cx.update(|window, cx| super::edits::apply(&edit, window, cx))??;
             }
             Ok(())
         })

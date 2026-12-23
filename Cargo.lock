@@ -1073,6 +1073,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "casterm-git",
+ "casterm-lang",
  "casterm-paper",
  "casterm-proto",
  "casterm-server",
@@ -1087,6 +1088,7 @@ dependencies = [
  "image",
  "lsp-types",
  "notify",
+ "nucleo-matcher",
  "ropey",
  "schemars",
  "serde",
@@ -1130,6 +1132,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1138,6 +1141,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "flume",
  "libc",
  "schemars",
  "serde",
@@ -1158,18 +1162,21 @@ dependencies = [
  "flume",
  "libc",
  "lz4_flex",
+ "percent-encoding",
  "qrcode",
  "regex",
  "serde",
  "serde_json",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
 name = "casterm-term"
 version = "0.1.0"
 dependencies = [
+ "casterm-proto",
  "libghostty-vt",
  "regex",
 ]
@@ -5476,6 +5483,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
 dependencies = [
  "winapi",
+]
+
+[[package]]
+name = "nucleo-matcher"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf33f538733d1a5a3494b836ba913207f14d9d4a1d3cd67030c5061bdd2cac85"
+dependencies = [
+ "memchr",
+ "unicode-segmentation",
 ]
 
 [[package]]

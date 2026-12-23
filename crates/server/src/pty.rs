@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use casterm_term::Size;
+use casterm_proto::terminal::Size;
 
 pub struct Pty {
     master: OwnedFd,
@@ -100,21 +100,51 @@ impl Pty {
         }
     }
 
-    /// The process group in the foreground: the shell itself at its prompt, or what it runs.
-    pub fn foreground(&self) -> Option<i32> {
+    /// What the terminal's program runs, or that program itself, as a shell at its prompt is.
+    pub fn running(&self) -> Running {
+        let foreground = self.foreground().unwrap_or(self.pid);
+        Running {
+            arguments: system::arguments(foreground).unwrap_or_default(),
+            folder: system::folder(foreground).or_else(|| system::folder(self.pid)),
+            is_first: foreground == self.pid,
+        }
+    }
+
+    fn foreground(&self) -> Option<i32> {
         // SAFETY: the descriptor is open.
         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         (group > 0).then_some(group)
     }
 
-    /// The descriptor, kept open across an exec for the daemon that takes over.
-    pub fn descriptor_to_keep(&self) -> io::Result<RawFd> {
-        let descriptor = self.master.as_raw_fd();
-        // SAFETY: the descriptor is open; clearing its flags only keeps it open across exec.
-        match unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) } {
-            -1 => Err(io::Error::last_os_error()),
-            _ => Ok(descriptor),
-        }
+    /// The terminal's descriptor, for the daemon that takes over.
+    pub fn descriptor(&self) -> RawFd {
+        self.master.as_raw_fd()
+    }
+}
+
+/// A program in the foreground of a terminal.
+pub struct Running {
+    /// The program and what it was started with.
+    pub arguments: Vec<String>,
+    pub folder: Option<PathBuf>,
+    /// Whether it is the one the terminal was started with.
+    pub is_first: bool,
+}
+
+impl Running {
+    /// The program's name, without its folder and the dash that marks a login shell.
+    pub fn name(&self) -> &str {
+        let program = self.arguments.first().map(|program| program.trim_start_matches('-'));
+        program.and_then(|program| program.rsplit('/').next()).unwrap_or("terminal")
+    }
+}
+
+/// Keeps a descriptor open across an exec, for the daemon that takes over.
+pub fn hand_over(descriptor: RawFd) -> io::Result<RawFd> {
+    // SAFETY: the descriptor is open; clearing its flags only keeps it open across exec.
+    match unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(descriptor),
     }
 }
 
@@ -129,8 +159,8 @@ fn winsize(size: Size) -> libc::winsize {
     libc::winsize {
         ws_row: size.rows,
         ws_col: size.cols,
-        ws_xpixel: (u32::from(size.cols) * size.cell.0).min(u16::MAX.into()) as u16,
-        ws_ypixel: (u32::from(size.rows) * size.cell.1).min(u16::MAX.into()) as u16,
+        ws_xpixel: size.cols.saturating_mul(size.cell.0),
+        ws_ypixel: size.rows.saturating_mul(size.cell.1),
     }
 }
 
@@ -169,15 +199,6 @@ fn wait(pid: i32) -> i32 {
     if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 128 + libc::WTERMSIG(status) }
 }
 
-/// A process's arguments, the program first.
-pub fn arguments(pid: i32) -> Vec<String> {
-    system::arguments(pid).unwrap_or_default()
-}
-
-pub fn folder(pid: i32) -> Option<PathBuf> {
-    system::folder(pid)
-}
-
 #[cfg(target_os = "macos")]
 mod system {
     use std::ffi::{CStr, OsStr};
@@ -185,6 +206,7 @@ mod system {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
+    /// A process's arguments, the program first.
     pub fn arguments(pid: i32) -> Option<Vec<String>> {
         let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut buffer = vec![0u8; 256 << 10];

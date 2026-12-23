@@ -1,15 +1,17 @@
-//! Language servers: starting the ones a file needs, keeping them told of its text, and asking them.
+//! Languages, and the servers that know them: starting the ones a file needs, keeping them told of its text, and asking
+//! them.
 
 mod answers;
 mod server;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use casterm_proto::Event;
 use casterm_proto::request::Symbol;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,34 +19,65 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::server::Server;
-use crate::tools;
+use crate::tools::{self, Tool};
+use crate::wire::lock;
 
-#[derive(Clone, Debug, Default, Deserialize)]
-struct Rules {
-    /// Each language's file endings and names.
-    #[serde(default)]
-    languages: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
+/// What `languages.toml` says.
+#[derive(Deserialize)]
+pub(crate) struct Known {
+    languages: BTreeMap<String, Language>,
     servers: Vec<ServerRule>,
-    #[serde(default)]
     formatters: Vec<Formatter>,
+    pub adapters: Vec<Tool>,
+}
+
+pub(crate) static KNOWN: LazyLock<Known> = LazyLock::new(|| {
+    let known = toml::from_str(include_str!("languages.toml"));
+    known.unwrap_or_else(|error: toml::de::Error| panic!("languages.toml: {}", error.message()))
+});
+
+#[derive(Debug, Deserialize)]
+pub struct Language {
+    /// Its files' endings, or their whole names.
+    files: Vec<String>,
+    /// What comments a line out: a mark before it, or two around it with a space between them.
+    #[serde(default = "slashes")]
+    pub comment: String,
+    highlight: Option<String>,
+}
+
+fn slashes() -> String {
+    "//".into()
+}
+
+impl Language {
+    /// The language of a file, by the name LSP has for it.
+    pub fn of(path: &Path) -> Option<(&'static str, &'static Self)> {
+        let name = path.file_name()?.to_str()?;
+        let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or(name).to_lowercase();
+        let known = |language: &Self| language.files.iter().any(|it| *it == name || *it == ending);
+        KNOWN.languages.iter().find(|(_, language)| known(language)).map(|(name, language)| (name.as_str(), language))
+    }
+
+    /// The name a highlighter knows it by.
+    pub fn highlight<'a>(&'a self, name: &'a str) -> &'a str {
+        self.highlight.as_deref().unwrap_or(name)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServerRule {
-    name: String,
+    #[serde(flatten)]
+    tool: Tool,
     languages: Vec<String>,
-    command: Vec<String>,
     #[serde(default)]
     roots: Vec<String>,
-    #[serde(default)]
-    install: Option<String>,
     /// What the server gets when it asks for its settings.
     #[serde(default)]
     settings: Option<Value>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 struct Formatter {
     languages: Vec<String>,
     command: Vec<String>,
@@ -52,40 +85,19 @@ struct Formatter {
     marks: Vec<String>,
 }
 
-/// What servers say without being asked.
-#[derive(Clone, Debug)]
-pub enum Notice {
-    Diagnostics {
-        path: PathBuf,
-        diagnostics: Value,
-    },
-    /// What a server does; `None` once it is ready.
-    Status {
-        name: String,
-        status: Option<String>,
-    },
-    /// A server a file needs is not installed; `install` installs it.
-    Missing {
-        name: String,
-        install: Option<String>,
-    },
-}
-
 #[derive(Clone)]
 pub struct Languages(Arc<Inner>);
 
 struct Inner {
-    rules: Rules,
+    rules: Vec<ServerRule>,
     /// One per server and project.
-    servers: Mutex<HashMap<(String, PathBuf), Arc<Server>>>,
+    running: Mutex<HashMap<(String, PathBuf), Arc<Server>>>,
     /// Texts that editors hold, saved or not.
     held: Mutex<HashMap<PathBuf, String>>,
-    missing: Mutex<Vec<String>>,
-    notices: UnboundedSender<Notice>,
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Servers that were said to be missing.
+    missing: Mutex<HashSet<String>>,
+    /// Takes what servers say without being asked.
+    news: UnboundedSender<Event>,
 }
 
 /// How long a server may think. Large solutions take their time when they are first asked.
@@ -93,24 +105,21 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 const FORMAT_WITHIN: Duration = Duration::from_secs(20);
 
 impl Languages {
-    pub fn new(added: Vec<ServerRule>, notices: UnboundedSender<Notice>) -> Result<Self> {
-        let mut rules: Rules = toml::from_str(include_str!("languages.toml")).context("languages.toml")?;
-        rules.servers.retain(|rule| added.iter().all(|own| own.name != rule.name));
-        rules.servers.splice(0..0, added);
-        Ok(Self(Arc::new(Inner {
+    /// The user's servers come first, and replace a built-in one of the same name.
+    pub fn new(added: Vec<ServerRule>, news: UnboundedSender<Event>) -> Self {
+        let mut rules = added;
+        for rule in &KNOWN.servers {
+            if !rules.iter().any(|own| own.tool.name == rule.tool.name) {
+                rules.push(rule.clone());
+            }
+        }
+        Self(Arc::new(Inner {
             rules,
-            servers: Mutex::default(),
+            running: Mutex::default(),
             held: Mutex::default(),
             missing: Mutex::default(),
-            notices,
-        })))
-    }
-
-    pub fn language_of(&self, path: &Path) -> Option<&str> {
-        let name = path.file_name()?.to_str()?;
-        let ending = path.extension().and_then(|ending| ending.to_str()).unwrap_or(name);
-        let known = |names: &Vec<String>| names.iter().any(|it| it == name || it == ending);
-        self.0.rules.languages.iter().find(|(_, names)| known(names)).map(|(language, _)| language.as_str())
+            news,
+        }))
     }
 
     /// The text of a file as an editor holds it, or as it is on disk.
@@ -145,58 +154,53 @@ impl Languages {
     }
 
     fn tell_text(&self, server: &Arc<Server>, path: &Path) {
-        if let (Ok(text), Some(language)) = (self.text(path), self.language_of(path)) {
+        if let (Ok(text), Some((language, _))) = (self.text(path), Language::of(path)) {
             server.text(path, language, &text);
         }
     }
 
-    /// The running servers for a file, starting those that are not.
+    /// The servers for a file, once they are ready, starting those that do not run.
     async fn servers_for(&self, path: &Path) -> Vec<Arc<Server>> {
-        let Some(language) = self.language_of(path) else { return Vec::new() };
-        let mut found = Vec::new();
-        for rule in self.0.rules.servers.iter().filter(|rule| rule.languages.iter().any(|it| it == language)) {
-            let root = tools::root_with(path, &rule.roots);
-            // A server without its project, such as Tailwind's, has nothing to say about the file.
-            let Some(root) = root.or_else(|| path.parent().map(Into::into).filter(|_| rule.install.is_some())) else {
-                continue;
-            };
-            let key = (rule.name.clone(), root.clone());
-            let running = lock(&self.0.servers).get(&key).filter(|server| !server.ended()).cloned();
-            if let Some(server) = running {
-                found.push(server);
-                continue;
-            }
-            let Some(program) = tools::find(&rule.command[0], &root) else {
-                self.say_missing(rule);
-                continue;
-            };
-            match Server::start(rule, &program, &root, path, self.0.notices.clone()) {
-                Ok(server) => {
-                    lock(&self.0.servers).insert(key, server.clone());
-                    found.push(server);
-                }
-                Err(error) => {
-                    let _ = self
-                        .0
-                        .notices
-                        .send(Notice::Status { name: rule.name.clone(), status: Some(format!("{error:#}")) });
-                }
-            }
-        }
-        for server in &found {
+        let Some((language, _)) = Language::of(path) else { return Vec::new() };
+        let rules = self.0.rules.iter().filter(|rule| rule.languages.iter().any(|it| it == language));
+        let servers: Vec<_> = rules.filter_map(|rule| self.server(rule, path)).collect();
+        for server in &servers {
             server.ready().await;
         }
-        found
+        servers
     }
 
-    fn say_missing(&self, rule: &ServerRule) {
-        let mut missing = lock(&self.0.missing);
-        if !missing.contains(&rule.name) && rule.install.is_some() {
-            missing.push(rule.name.clone());
-            let install =
-                rule.install.as_ref().map(|command| command.replace("$TOOLS", &tools::installed().to_string_lossy()));
-            let _ = self.0.notices.send(Notice::Missing { name: rule.name.clone(), install });
+    fn server(&self, rule: &ServerRule, path: &Path) -> Option<Arc<Server>> {
+        let name = &rule.tool.name;
+        // A server without its project, such as Tailwind's, has nothing to say about the file.
+        let alone = rule.tool.install().and(path.parent()).map(Path::to_owned);
+        let root = tools::root_with(path, &rule.roots).or(alone)?;
+        // Held until it runs, so that two who ask at once get one server.
+        let mut running = lock(&self.0.running);
+        let key = (name.clone(), root.clone());
+        if let Some(server) = running.get(&key).filter(|server| !server.has_ended()) {
+            return Some(server.clone());
         }
+        let Some(program) = rule.tool.find(&root) else {
+            if let Some(install) = rule.tool.install().filter(|_| lock(&self.0.missing).insert(name.clone())) {
+                self.say(name, "not installed".into(), Some(install));
+            }
+            return None;
+        };
+        match Server::start(rule, &program, &root, path, self.0.news.clone()) {
+            Ok(server) => {
+                running.insert(key, server.clone());
+                Some(server)
+            }
+            Err(error) => {
+                self.say(name, format!("{error:#}"), None);
+                None
+            }
+        }
+    }
+
+    fn say(&self, server: &str, status: String, install: Option<String>) {
+        let _ = self.0.news.send(Event::LanguageServer { name: server.into(), status: Some(status), install });
     }
 
     /// Asks the servers of a file in turn, until one has an answer.
@@ -263,8 +267,8 @@ impl Languages {
     /// A file's text as its project formats it.
     pub async fn format(&self, path: &Path) -> Result<Option<String>> {
         let text = self.text(path)?;
-        let language = self.language_of(path).context("the file's language is not known")?;
-        for formatter in self.0.rules.formatters.iter().filter(|it| it.languages.iter().any(|it| it == language)) {
+        let (language, _) = Language::of(path).context("the file's language is not known")?;
+        for formatter in KNOWN.formatters.iter().filter(|it| it.languages.iter().any(|it| it == language)) {
             let root = tools::root_with(path, &["package.json".into(), ".git".into()]).unwrap_or_default();
             let marked = formatter.marks.is_empty() || tools::root_with(path, &formatter.marks).is_some();
             if let Some(program) = tools::find(&formatter.command[0], &root).filter(|_| marked) {
@@ -299,4 +303,22 @@ async fn run_formatter(program: &Path, arguments: &[String], path: &Path, text: 
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(String::from_utf8(output.stdout)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_known_by_its_ending_or_its_name() {
+        let known = |path: &str| {
+            Language::of(Path::new(path)).map(|(name, language)| (name, language.highlight(name), &*language.comment))
+        };
+        assert_eq!(known("src/Main.RS"), Some(("rust", "rust", "//")));
+        assert_eq!(known("app.tsx"), Some(("typescriptreact", "tsx", "//")));
+        assert_eq!(known("Dockerfile"), Some(("dockerfile", "dockerfile", "#")));
+        assert_eq!(known("notes"), None);
+        assert!(KNOWN.servers.iter().flat_map(|rule| &rule.languages).all(|it| KNOWN.languages.contains_key(it)));
+        assert!(KNOWN.formatters.iter().flat_map(|rule| &rule.languages).all(|it| KNOWN.languages.contains_key(it)));
+    }
 }

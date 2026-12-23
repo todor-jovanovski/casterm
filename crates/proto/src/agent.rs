@@ -1,6 +1,6 @@
 //! What a pane's agent is doing, as it reports it (OSC 7501 or the API) or as the daemon reads it off its screen.
 
-use clap::ValueEnum;
+use clap::{Args, ValueEnum};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,26 @@ impl AgentState {
             Self::Idle => 0,
         }
     }
+}
+
+/// An agent's own word about what it does.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+pub struct Report {
+    #[arg(long, value_enum)]
+    pub state: AgentState,
+    #[arg(long)]
+    #[serde(default)]
+    pub name: Option<String>,
+    #[arg(long)]
+    #[serde(default)]
+    pub message: Option<String>,
+    #[arg(long)]
+    #[serde(default)]
+    pub progress: Option<u8>,
+    /// The command that brings the conversation back after a restart.
+    #[arg(last = true)]
+    #[serde(default)]
+    pub resume: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

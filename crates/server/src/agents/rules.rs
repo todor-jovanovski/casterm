@@ -1,5 +1,4 @@
-//! Which agent runs in a terminal and what it is doing, read off its processes, title and screen when it does not
-//! report it itself.
+//! Which agent a process is, and what its title and screen say it does. The agents Casterm knows are in `rules.toml`.
 
 use std::path::Path;
 
@@ -46,12 +45,10 @@ pub struct Known {
 
 /// Programs that run agents' scripts, by the start of their name, as `python3.12` has.
 const INTERPRETERS: [&str; 7] = ["node", "bun", "deno", "python", "sh", "bash", "zsh"];
-/// How many of the last lines an agent's own status and questions take.
-pub const STATUS_LINES: usize = 24;
 
 impl Agents {
     pub fn new(added: Vec<Rule>) -> Result<Self> {
-        let rules: Rules = toml::from_str(include_str!("agents.toml")).context("agents.toml")?;
+        let rules: Rules = toml::from_str(include_str!("rules.toml")).context("rules.toml")?;
         let patterns = |any: &[String], own: &[String]| RegexSet::new(any.iter().chain(own));
         // The user's rules come first, so they replace a built-in one for the same program.
         let agents = added
@@ -108,11 +105,8 @@ fn spins(title: &str) -> bool {
 /// A title without the spinner and marks agents put before it, which change while they work, and without the user and
 /// machine shells put before their folder.
 pub fn plain_title(title: &str) -> &str {
-    let title = title
-        .trim_start_matches(|c: char| {
-            c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c) || "✳✶✻✽✢·•●○◐◑◒◓⏳".contains(c)
-        })
-        .trim_end();
+    let is_mark = |c: char| ('\u{2800}'..='\u{28ff}').contains(&c) || "✳✶✻✽✢·•●○◐◑◒◓⏳".contains(c);
+    let title = title.trim_start_matches(|c: char| c.is_whitespace() || is_mark(c)).trim_end();
     match title.split_once(':') {
         Some((machine, folder)) if machine.contains('@') && !machine.contains(' ') => {
             folder.trim().rsplit('/').next().unwrap_or(folder)

@@ -3,9 +3,11 @@
 use gpui_kit::*;
 
 pub fn is_shape(character: char) -> bool {
-    matches!(character, '\u{2500}'..='\u{259f}' | '\u{e0b0}'..='\u{e0b3}') && lines(character).is_some()
-        || matches!(character, '\u{2580}'..='\u{259f}' | '\u{e0b0}' | '\u{e0b2}')
-        || matches!(character, '╭' | '╮' | '╯' | '╰')
+    match character {
+        '╭' | '╮' | '╯' | '╰' | '\u{2580}'..='\u{259f}' | '\u{e0b0}' | '\u{e0b2}' => true,
+        '\u{2500}'..='\u{257f}' => lines(character).is_some(),
+        _ => false,
+    }
 }
 
 /// How strong a box character's arms are, as left, right, up and down: 0 none, 1 light, 2 heavy, 3 double.

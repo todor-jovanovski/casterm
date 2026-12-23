@@ -1,17 +1,20 @@
-//! Everything Casterm can be asked to do, and what it tells its windows.
+//! Everything Casterm can be asked to do.
 //!
 //! A variant's doc comment is its help on the command line and its description as an MCP tool, and its fields are the
-//! flags, the JSON parameters and the tool's schema, so a new capability is added here and handled in the daemon.
+//! flags, the JSON parameters and the tool's schema, so a new capability is added here and handled in the daemon's
+//! `requests.rs`.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentState, PaneContent, PaneId, SessionId, Side, State, TabId};
+use crate::agent::Report;
+use crate::terminal::Colors;
+use crate::{PaneContent, PaneId, SessionId, Side, TabId};
 
 /// What a new pane shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
@@ -61,6 +64,13 @@ pub enum Kind {
     Debug,
 }
 
+impl Kind {
+    /// Its name, as requests have it.
+    pub fn name(self) -> String {
+        self.to_possible_value().map(|value| value.get_name().to_owned()).unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Until {
@@ -95,6 +105,43 @@ pub struct Symbol {
     pub name: String,
 }
 
+/// Which board or canvas: a file, or the one of the project a folder is in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+pub struct Paper {
+    /// Its file; the project's own without one.
+    #[arg(long)]
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    /// A folder of the project; the one you are in without it.
+    #[arg(long)]
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+pub struct NewAgent {
+    /// The agent's command, such as `castro` or `claude`; the configured default without one.
+    #[arg(long)]
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Its first message.
+    #[arg(long)]
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// The folder it works in.
+    #[arg(long)]
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    /// The branch to make a worktree for, which opens as a session of its own.
+    #[arg(long)]
+    #[serde(default)]
+    pub worktree: Option<String>,
+    /// Leaves the focus where it is.
+    #[arg(long)]
+    #[serde(default)]
+    pub background: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Subcommand)]
 #[serde(tag = "method", content = "params", rename_all = "kebab-case")]
 pub enum Request {
@@ -112,18 +159,12 @@ pub enum Request {
         #[serde(default)]
         command: Vec<String>,
     },
-    CloseSession {
-        session: SessionId,
-    },
-    RenameSession {
-        session: SessionId,
-        name: String,
-    },
+    /// Closes a session, ending the programs in it.
+    CloseSession { session: SessionId },
+    /// Names a session.
+    RenameSession { session: SessionId, name: String },
     /// Moves a session to another place in the list.
-    MoveSession {
-        session: SessionId,
-        index: usize,
-    },
+    MoveSession { session: SessionId, index: usize },
 
     /// Opens a tab.
     NewTab {
@@ -142,14 +183,10 @@ pub enum Request {
         #[serde(flatten)]
         open: Open,
     },
-    CloseTab {
-        tab: TabId,
-    },
+    /// Closes a tab, ending the programs in it.
+    CloseTab { tab: TabId },
     /// Names a tab; without a name, its pane names it again.
-    RenameTab {
-        tab: TabId,
-        name: Option<String>,
-    },
+    RenameTab { tab: TabId, name: Option<String> },
     /// Moves a tab to another place, also in another session.
     MoveTab {
         tab: TabId,
@@ -161,6 +198,7 @@ pub enum Request {
 
     /// Splits a pane and opens another beside it.
     Split {
+        /// Your own pane without one.
         #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
@@ -180,15 +218,12 @@ pub enum Request {
         side: Side,
     },
     /// Moves a pane to a tab of its own.
-    PaneToTab {
-        pane: PaneId,
-    },
-    SwapPanes {
-        a: PaneId,
-        b: PaneId,
-    },
+    PaneToTab { pane: PaneId },
+    /// Lets two panes trade places.
+    SwapPanes { a: PaneId, b: PaneId },
     /// Closes a pane, ending its program.
     Close {
+        /// Your own pane without one.
         #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
@@ -204,9 +239,7 @@ pub enum Request {
         pane: PaneId,
     },
     /// Goes to a pane, wherever it is.
-    Focus {
-        pane: PaneId,
-    },
+    Focus { pane: PaneId },
     /// Lets a pane fill its tab, or gives it its size back.
     Zoom {
         #[arg(long, env = "CASTERM_PANE")]
@@ -215,16 +248,9 @@ pub enum Request {
     },
     /// Moves the divider after a child of the split at a path in a tab's layout.
     #[command(skip)]
-    Resize {
-        tab: TabId,
-        path: Vec<usize>,
-        index: usize,
-        share: f32,
-    },
+    Resize { tab: TabId, path: Vec<usize>, index: usize, share: f32 },
     /// Gives every pane of a tab the same space.
-    Balance {
-        tab: TabId,
-    },
+    Balance { tab: TabId },
 
     /// Opens a file, folder or address in the pane that suits it, in the pane that already has it if one does.
     Open {
@@ -236,6 +262,7 @@ pub enum Request {
         #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
+        /// The folder a relative path starts from.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -253,6 +280,7 @@ pub enum Request {
     /// What a terminal shows, or its last lines with its scrollback.
     Read {
         pane: PaneId,
+        /// How many of its last lines; what it shows now without it.
         #[arg(long)]
         #[serde(default)]
         lines: Option<usize>,
@@ -266,11 +294,12 @@ pub enum Request {
         pane: PaneId,
         #[arg(long, value_enum)]
         until: Until,
+        /// The text to wait for.
         #[arg(long)]
         #[serde(default)]
         text: Option<String>,
         /// Seconds to wait at most.
-        #[arg(long, default_value_t = 600)]
+        #[arg(long, default_value_t = default_wait())]
         #[serde(default = "default_wait")]
         timeout: u64,
     },
@@ -279,21 +308,9 @@ pub enum Request {
         #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
-        #[arg(long, value_enum)]
-        state: AgentState,
-        #[arg(long)]
-        #[serde(default)]
-        name: Option<String>,
-        #[arg(long)]
-        #[serde(default)]
-        message: Option<String>,
-        #[arg(long)]
-        #[serde(default)]
-        progress: Option<u8>,
-        /// The command that brings the conversation back after a restart.
-        #[arg(last = true)]
-        #[serde(default)]
-        resume: Option<Vec<String>>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        report: Report,
     },
     /// Shows a notification, and goes to the pane when it is clicked.
     Notify {
@@ -306,26 +323,7 @@ pub enum Request {
         pane: Option<PaneId>,
     },
     /// Starts an agent in a tab of its own, in a new git worktree if asked.
-    NewAgent {
-        /// The agent's command, such as `castro` or `claude`; the configured default without one.
-        #[arg(long)]
-        #[serde(default)]
-        agent: Option<String>,
-        /// Its first message.
-        #[arg(long)]
-        #[serde(default)]
-        prompt: Option<String>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
-        /// The branch to make a worktree for, which opens as a session of its own.
-        #[arg(long)]
-        #[serde(default)]
-        worktree: Option<String>,
-        #[arg(long)]
-        #[serde(default)]
-        background: bool,
-    },
+    NewAgent(NewAgent),
 
     /// Where a symbol is defined.
     Definition {
@@ -346,32 +344,21 @@ pub enum Request {
         symbol: Symbol,
     },
     /// The errors and warnings language servers report for files.
-    Diagnostics {
-        paths: Vec<PathBuf>,
-    },
+    Diagnostics { paths: Vec<PathBuf> },
     /// Raw LSP, for the editor.
     #[command(skip)]
-    Lsp {
-        path: PathBuf,
-        lsp: String,
-        params: Value,
-    },
+    Lsp { path: PathBuf, lsp: String, params: Value },
     /// The text an editor holds for a file, saved or not; `None` as it closes.
     #[command(skip)]
-    LspText {
-        path: PathBuf,
-        text: Option<String>,
-        saved: bool,
-    },
+    LspText { path: PathBuf, text: Option<String>, saved: bool },
 
     /// A file's text as its project formats it, or nothing when it is formatted already.
     #[command(skip)]
-    Format {
-        path: PathBuf,
-    },
+    Format { path: PathBuf },
 
     /// The project's run configurations, and which are running.
     Runs {
+        /// A folder of the project; the one you are in without it.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -379,6 +366,7 @@ pub enum Request {
     /// Starts a run configuration, or restarts it when it runs.
     Run {
         name: String,
+        /// A folder of the project; the one you are in without it.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -387,8 +375,10 @@ pub enum Request {
         #[serde(default)]
         debug: bool,
     },
+    /// Ends a run configuration that runs.
     StopRun {
         name: String,
+        /// A folder of the project; the one you are in without it.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -424,18 +414,13 @@ pub enum Request {
     },
     /// A structured value's members, by the reference the debugger gave it.
     #[command(skip)]
-    Variables {
-        reference: i64,
-    },
+    Variables { reference: i64 },
 
     /// A board's columns and cards.
     Board {
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
     /// Adds a card to a board.
     AddCard {
@@ -444,41 +429,33 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         column: Option<String>,
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
     /// Moves a card, named by its text or its start, to a column.
     MoveCard {
         card: String,
         column: String,
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
     /// Adds text to the end of a note, which it makes if there is none.
     Note {
         /// The note's name, or its path in the notes folder.
         name: String,
         text: String,
+        /// A folder of the project; the one you are in without it.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
     },
     /// The elements on a canvas, as Excalidraw describes them.
     Canvas {
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
     /// Draws on a canvas, which the user sees at once: adds elements, or replaces those with the same id.
     ///
@@ -493,26 +470,21 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         erase: Vec<String>,
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
     /// Saves a canvas as an image and answers with its path.
     CanvasImage {
-        #[arg(long)]
-        #[serde(default)]
-        path: Option<PathBuf>,
-        #[arg(long)]
-        #[serde(default)]
-        cwd: Option<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        paper: Paper,
     },
 
     /// The page in a browser pane: its address, title, text, and its controls with references for `browser-act`.
     BrowserRead {
-        #[arg(long)]
+        /// The browser pane, or any pane of its session; yours without one.
+        #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
     },
@@ -527,14 +499,16 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         submit: bool,
-        #[arg(long)]
+        /// The browser pane, or any pane of its session; yours without one.
+        #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
     },
     /// Runs JavaScript in the page and answers with its value.
     BrowserEval {
         script: String,
-        #[arg(long)]
+        /// The browser pane, or any pane of its session; yours without one.
+        #[arg(long, env = "CASTERM_PANE")]
         #[serde(default)]
         pane: Option<PaneId>,
     },
@@ -546,28 +520,30 @@ pub enum Request {
         #[serde(default)]
         bind: Option<String>,
     },
+    /// Closes Casterm to other devices again.
     RemoteOff,
     /// Whether Casterm can be reached from other devices, and how.
     Remote,
 
-    /// Replaces the daemon with the installed version, keeping every program running.
-    Upgrade,
+    /// Makes this version the running daemon, keeping every program running.
+    Upgrade {
+        /// The program to become; the daemon's own as it is installed now, without one.
+        #[arg(skip = std::env::current_exe().ok())]
+        #[serde(default)]
+        program: Option<PathBuf>,
+    },
+    /// The protocol the daemon speaks (see [`crate::event::protocol`]).
+    #[command(skip)]
+    Protocol,
     /// Ends the daemon and every program in it.
     Shutdown,
 
     /// What a pane shows now, from the window that draws it, such as another file or page.
     #[command(skip)]
-    Shows {
-        pane: PaneId,
-        content: PaneContent,
-        title: String,
-    },
-    /// The window's colors, which programs ask their terminal for: foreground, background, cursor and the 16 ANSI ones.
+    Shows { pane: PaneId, content: PaneContent, title: String },
+    /// The window's colors, which programs ask their terminal for.
     #[command(skip)]
-    Colors {
-        colors: Vec<[u8; 3]>,
-        dark: bool,
-    },
+    Colors(Colors),
     /// Keeps the connection open for events.
     #[command(skip)]
     Subscribe {
@@ -576,16 +552,10 @@ pub enum Request {
     },
     /// Turns the connection into a terminal's stream (see [`crate::stream`]).
     #[command(skip)]
-    Attach {
-        pane: PaneId,
-        format: SnapshotFormat,
-    },
-    /// A window's answer to [`Event::Ask`].
+    Attach { pane: PaneId, format: SnapshotFormat },
+    /// A window's answer to [`Event::Ask`](crate::Event::Ask).
     #[command(skip)]
-    Answer {
-        id: u64,
-        result: Result<Value, String>,
-    },
+    Answer { id: u64, result: Result<Value, String> },
 }
 
 fn default_wait() -> u64 {
@@ -606,6 +576,19 @@ pub enum SnapshotFormat {
 }
 
 impl Request {
+    /// Opens a file or folder beside a pane, or in a tab of its own without one.
+    pub fn open(path: &Path, line: Option<u32>, beside: Option<PaneId>) -> Self {
+        Self::Open { target: path.to_string_lossy().into_owned(), line, pane: beside, cwd: None }
+    }
+
+    pub fn open_session(path: PathBuf) -> Self {
+        Self::OpenSession { path, name: None, command: Vec::new() }
+    }
+
+    pub fn new_tab(open: Open) -> Self {
+        Self::NewTab { session: None, name: None, pane: None, open }
+    }
+
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.
     pub const TOOLS: &'static [&'static str] = &[
         "state",
@@ -641,140 +624,4 @@ impl Request {
         "browser-act",
         "browser-eval",
     ];
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Envelope {
-    pub id: u64,
-    #[serde(flatten)]
-    pub request: Request,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Reply {
-    Result { id: u64, result: Value },
-    Error { id: u64, error: String },
-    Event { event: Box<Event> },
-}
-
-/// What the daemon tells the clients that subscribed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "type", content = "data", rename_all = "kebab-case")]
-pub enum Event {
-    /// The whole state, whenever it changes; it is small, and a client that has it all has nothing to merge.
-    State(State),
-    Notification {
-        pane: Option<PaneId>,
-        title: String,
-        body: String,
-    },
-    /// Something for the clipboard, from a program (OSC 52).
-    Clipboard {
-        text: String,
-    },
-    /// An editor should show a line, from 1.
-    Reveal {
-        path: PathBuf,
-        line: u32,
-    },
-    /// A language server's diagnostics for a file, as LSP describes them.
-    Diagnostics {
-        path: PathBuf,
-        diagnostics: Value,
-    },
-    /// What a language server does, such as indexing; `None` once it is ready. One that is missing comes with the command
-    /// that installs it.
-    LanguageServer {
-        name: String,
-        status: Option<String>,
-        install: Option<String>,
-    },
-    Debugger(DebuggerState),
-    /// A request only a window can answer, with [`Request::Answer`].
-    Ask {
-        id: u64,
-        request: Request,
-    },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DebuggerState {
-    /// The run being debugged, while there is one.
-    pub run: Option<String>,
-    /// Why the program is stopped; `None` while it runs.
-    pub stopped: Option<String>,
-    pub frames: Vec<Frame>,
-    /// The top frame's variables.
-    pub variables: Vec<Variable>,
-    pub breakpoints: Vec<Breakpoint>,
-    /// What the program and the debugger wrote last.
-    pub output: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Frame {
-    pub id: i64,
-    pub name: String,
-    pub path: Option<PathBuf>,
-    pub line: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Variable {
-    pub name: String,
-    pub value: String,
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    /// Asks for its members with `variables`; 0 when it has none.
-    pub reference: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Breakpoint {
-    pub path: PathBuf,
-    pub line: u32,
-    pub condition: Option<String>,
-    pub log: Option<String>,
-    /// Whether the debugger could set it; true while nothing is debugged.
-    pub verified: bool,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_request_is_one_json_line_with_a_method_and_its_parameters() {
-        let line = r#"{"id":7,"method":"split","params":{"side":"down","command":["htop"]}}"#;
-        let envelope: Envelope = serde_json::from_str(line).unwrap();
-        let Request::Split { side, open, .. } = envelope.request else { panic!("a split") };
-        assert_eq!((side, open.command), (Side::Down, vec!["htop".to_owned()]));
-        assert!(serde_json::from_str::<Envelope>(r#"{"id":1,"method":"state"}"#).is_ok());
-    }
-
-    #[test]
-    fn a_state_event_survives_its_line() {
-        let mut state = State::default();
-        let pane = crate::Pane {
-            id: 7,
-            content: crate::PaneContent::shell(),
-            title: "sh".into(),
-            cwd: "/".into(),
-            agent: None,
-            exited: None,
-        };
-        state.panes.insert(7, pane);
-        let line = serde_json::to_string(&Reply::Event { event: Box::new(Event::State(state.clone())) }).unwrap();
-        let Reply::Event { event } = serde_json::from_str(&line).unwrap() else { panic!("an event") };
-        assert!(matches!(*event, Event::State(read) if read == state));
-    }
-
-    #[test]
-    fn every_tool_is_a_request() {
-        let schema = serde_json::to_string(&schemars::schema_for!(Request)).unwrap();
-        for tool in Request::TOOLS {
-            assert!(schema.contains(&format!("\"const\":\"{tool}\"")), "{tool} is no request");
-        }
-    }
 }

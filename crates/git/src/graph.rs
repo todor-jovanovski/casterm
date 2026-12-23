@@ -43,11 +43,10 @@ pub fn graph(commits: &[Commit]) -> Vec<GraphRow> {
             };
             // Every line that led here ends here.
             lanes.iter_mut().filter(|lane| waiting(lane)).for_each(|lane| *lane = None);
-            let through: Vec<(usize, usize)> =
-                lanes.iter().enumerate().filter_map(|(at, lane)| Some((at, lane.as_ref()?.color))).collect();
-
-            let mut links: Vec<Link> =
-                through.into_iter().map(|(at, color)| Link { from: at, to: at, color }).collect();
+            // The others run on past this row.
+            let past = lanes.iter().enumerate();
+            let past = past.filter_map(|(at, lane)| Some(Link { from: at, to: at, color: lane.as_ref()?.color }));
+            let mut links: Vec<Link> = past.collect();
             for (index, parent) in commit.parents.iter().enumerate() {
                 let joined = lanes.iter().position(|lane| lane.as_ref().is_some_and(|lane| lane.next == parent));
                 let to = match joined {
@@ -97,7 +96,7 @@ mod tests {
             email: String::new(),
             time: 0,
             refs: Vec::new(),
-            subject: String::new(),
+            message: String::new(),
         }
     }
 

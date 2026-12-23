@@ -2,15 +2,18 @@
 
 use std::time::{Duration, Instant};
 
+use casterm_proto::terminal::{Colors, Size};
 use libghostty_vt::Terminal;
 use libghostty_vt::color::{Palette, PaletteIndex, Rgb};
 use libghostty_vt::fmt::{Extras, Format, Formatter};
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
+use libghostty_vt::screen::Screen;
 use libghostty_vt::search::Search;
+use libghostty_vt::selection::Selection;
 use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
 use libghostty_vt::snapshot::Decoder;
-use libghostty_vt::terminal::{CompressionMode, ScrollViewport};
+use libghostty_vt::terminal::{CompressionMode, CompressionResult, ScrollViewport};
 use libghostty_vt::{key, mouse};
 
 use crate::effects::{Collector, register};
@@ -19,25 +22,6 @@ use crate::{Effect, Frame};
 
 pub type Error = libghostty_vt::error::Error;
 pub type Result<T> = std::result::Result<T, Error>;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Size {
-    pub cols: u16,
-    pub rows: u16,
-    /// A cell's size in device pixels, which programs that draw images ask for.
-    pub cell: (u32, u32),
-}
-
-/// The theme's colors, which programs can ask for and change.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Colors {
-    pub foreground: Rgb,
-    pub background: Rgb,
-    pub cursor: Rgb,
-    /// The 16 ANSI colors.
-    pub ansi: [Rgb; 16],
-    pub dark: bool,
-}
 
 pub struct Engine {
     pub(crate) terminal: Terminal<'static>,
@@ -62,6 +46,9 @@ const IMAGE_BYTES: u64 = 256 << 20;
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
 
 impl Engine {
+    /// What clears a screen and its scrollback, as a program would.
+    pub const CLEAR: &'static [u8] = b"\x1b[H\x1b[2J\x1b[3J";
+
     pub fn new(size: Size, scrollback_lines: usize, colors: &Colors) -> Result<Self> {
         let mut terminal = Terminal::new(size.cols.max(1), size.rows.max(1))?;
         terminal.set_scrollback_max_bytes(Some(usize::MAX))?;
@@ -70,7 +57,7 @@ impl Engine {
     }
 
     /// An engine from another's [`snapshot`](Self::snapshot).
-    pub fn restore(snapshot: &[u8], cell: (u32, u32), colors: &Colors) -> Result<Self> {
+    pub fn restore(snapshot: &[u8], cell: (u16, u16), colors: &Colors) -> Result<Self> {
         let terminal = Decoder::new_buf(snapshot)?.decode()?;
         let size = Size { cols: terminal.cols()?, rows: terminal.rows()?, cell };
         Self::with_terminal(terminal, size, colors)
@@ -95,7 +82,7 @@ impl Engine {
             held_since: None,
             size,
         };
-        engine.terminal.resize(size.cols.max(1), size.rows.max(1), size.cell.0, size.cell.1)?;
+        engine.terminal.resize(size.cols.max(1), size.rows.max(1), size.cell.0.into(), size.cell.1.into())?;
         engine.set_colors(colors)?;
         Ok(engine)
     }
@@ -119,18 +106,19 @@ impl Engine {
         }
         self.size = size;
         self.terminal.effect_handler_mut::<Collector>()?.cell = size.cell;
-        self.terminal.resize(size.cols, size.rows, size.cell.0, size.cell.1)
+        self.terminal.resize(size.cols, size.rows, size.cell.0.into(), size.cell.1.into())
     }
 
     pub fn set_colors(&mut self, colors: &Colors) -> Result<()> {
+        let rgb = |[r, g, b]: [u8; 3]| Rgb { r, g, b };
         let mut palette = Palette::default();
-        for (index, color) in colors.ansi.iter().enumerate() {
-            palette.set(PaletteIndex(index as u8), *color);
+        for (index, color) in colors.ansi.into_iter().enumerate() {
+            palette.set(PaletteIndex(index as u8), rgb(color));
         }
         self.terminal.set_default_color_palette(Some(palette))?;
-        self.terminal.set_default_fg_color(Some(colors.foreground))?;
-        self.terminal.set_default_bg_color(Some(colors.background))?;
-        self.terminal.set_default_cursor_color(Some(colors.cursor))?;
+        self.terminal.set_default_fg_color(Some(rgb(colors.foreground)))?;
+        self.terminal.set_default_bg_color(Some(rgb(colors.background)))?;
+        self.terminal.set_default_cursor_color(Some(rgb(colors.cursor)))?;
         self.terminal.effect_handler_mut::<Collector>()?.dark = colors.dark;
         self.drawing.invalidate();
         Ok(())
@@ -155,41 +143,53 @@ impl Engine {
 
     /// The terminal as escape codes that draw it in any other terminal.
     pub fn escape_codes(&self) -> Result<Vec<u8>> {
-        self.format(Format::Vt, Extras::ALL, false)
+        let mut formatter = Formatter::new(&self.terminal)?;
+        formatter.set_format(Format::Vt)?.set_extras(Extras::ALL)?;
+        Ok(formatter.format_alloc(None)?.to_vec())
     }
 
-    /// The screen's text, or its last lines with the scrollback.
+    /// The last lines with text, as many as the screen has when `last` does not say.
     pub fn text(&self, last: Option<usize>, ansi: bool) -> Result<String> {
         let format = if ansi { Format::Vt } else { Format::Plain };
-        let text = String::from_utf8_lossy(&self.format(format, Extras::NONE, true)?).into_owned();
         let last = last.unwrap_or(self.size.rows.into());
-        let lines: Vec<&str> = text.trim_end().lines().collect();
-        Ok(lines[lines.len().saturating_sub(last)..].join("\n"))
+        // Only as many rows as that takes, since a long scrollback is slow to read: a line may take several, and the
+        // rows below the last one with text are none.
+        let mut rows = 2 * last.max(self.size.rows.into());
+        loop {
+            let first = self.terminal.total_rows()?.saturating_sub(rows);
+            let text = self.text_of(self.rows_from(first)?, format)?;
+            let lines: Vec<&str> = text.trim_end().lines().collect();
+            // The first line may be the end of one, so there must be one to spare.
+            if first == 0 || lines.len() > last {
+                return Ok(lines[lines.len().saturating_sub(last)..].join("\n"));
+            }
+            rows = rows.saturating_mul(4);
+        }
     }
 
-    fn format(&self, format: Format, extras: Extras, unwrap: bool) -> Result<Vec<u8>> {
+    fn rows_from(&self, first: usize) -> Result<Selection<'_>> {
+        let last = self.terminal.total_rows()?.saturating_sub(1);
+        let at = |x: u16, y: usize| self.terminal.grid_ref(Point::Screen(Coordinate { x, y: y as u32 }));
+        Ok(Selection::new(&self.terminal, at(0, first)?, at(self.size.cols.saturating_sub(1), last)?, false))
+    }
+
+    /// What a selection holds, with the lines the terminal wrapped whole again.
+    fn text_of(&self, selection: Selection<'_>, format: Format) -> Result<String> {
         let mut formatter = Formatter::new(&self.terminal)?;
-        formatter.set_format(format)?.set_extras(extras)?.set_unwrap(unwrap)?;
-        let mut bytes = vec![0; formatter.format_len()?];
-        let written = formatter.format_buf(&mut bytes)?;
-        bytes.truncate(written);
-        Ok(bytes)
+        formatter.set_format(format)?.set_extras(Extras::NONE)?.set_unwrap(true)?.set_selection(Some(selection))?;
+        Ok(String::from_utf8_lossy(&formatter.format_alloc(None)?).into_owned())
     }
 
     /// Whether the program draws the whole screen, as editors and most agents do.
     pub fn full_screen(&self) -> bool {
-        self.terminal.active_screen().is_ok_and(|screen| screen == libghostty_vt::screen::Screen::Alternate)
+        self.terminal.active_screen().is_ok_and(|screen| screen == Screen::Alternate)
     }
 
     pub fn wants_mouse(&self) -> bool {
         self.terminal.is_mouse_tracking().unwrap_or(false)
     }
 
-    pub fn bracketed_paste(&self) -> bool {
-        self.mode(Mode::BRACKETED_PASTE)
-    }
-
-    fn mode(&self, mode: Mode) -> bool {
+    pub(crate) fn mode(&self, mode: Mode) -> bool {
         self.terminal.mode(mode).unwrap_or(false)
     }
 
@@ -221,31 +221,15 @@ impl Engine {
         let _ = self.terminal.scroll_viewport(ScrollViewport::Bottom);
     }
 
-    pub fn scroll_to_row(&mut self, row: usize) {
-        let _ = self.terminal.scroll_viewport(ScrollViewport::Row(row));
-    }
-
     /// Scrolls to an earlier (negative) or later prompt, where the shell marks its prompts.
     pub fn scroll_to_prompt(&mut self, prompts: isize) {
         let _ = self.terminal.scroll_viewport(ScrollViewport::DeltaPrompt(prompts));
     }
 
-    /// The view's first row, its height and the rows there are.
-    pub fn scroll_position(&self) -> (usize, usize, usize) {
-        self.terminal
-            .scrollbar()
-            .map(|bar| (bar.offset as usize, bar.len as usize, bar.total as usize))
-            .unwrap_or_default()
-    }
-
-    /// Squeezes the scrollback of a terminal that has been quiet; it opens again as it is read.
-    pub fn compress(&mut self) {
-        let _ = self.terminal.compress(CompressionMode::Full);
-    }
-
-    /// Clears the screen and its scrollback.
-    pub fn clear(&mut self) -> Vec<Effect> {
-        self.write(b"\x1b[H\x1b[2J\x1b[3J")
+    /// Squeezes a part of the scrollback of a terminal that is quiet; it opens again as it is read. Says whether there is
+    /// more to squeeze.
+    pub fn compress(&mut self) -> bool {
+        matches!(self.terminal.compress(CompressionMode::Incremental), Ok(CompressionResult::Pending))
     }
 
     fn point(&self, x: f64, y: f64) -> Point {
@@ -272,9 +256,9 @@ impl Engine {
         let grid = self.terminal.grid_ref(self.point(x, y))?;
         let geometry = Geometry {
             columns: self.size.cols.into(),
-            cell_width: self.size.cell.0,
+            cell_width: self.size.cell.0.into(),
             padding_left: 0,
-            screen_height: u32::from(self.size.rows) * self.size.cell.1,
+            screen_height: u32::from(self.size.rows) * u32::from(self.size.cell.1),
         };
         let selection = self.drag.set_rectangle(rectangle)?.set_position(x, y)?.apply(
             &mut self.gesture,
@@ -303,20 +287,15 @@ impl Engine {
 
     pub fn selected_text(&self) -> Option<String> {
         let selection = self.terminal.selection().ok()??;
-        let mut formatter = Formatter::new(&self.terminal).ok()?;
-        formatter.set_selection(Some(selection)).ok()?.set_unwrap(true).ok()?.set_trim(true).ok()?;
-        let mut bytes = vec![0; formatter.format_len().ok()?];
-        let written = formatter.format_buf(&mut bytes).ok()?;
-        bytes.truncate(written);
-        Some(String::from_utf8_lossy(&bytes).into_owned()).filter(|text| !text.is_empty())
+        self.text_of(selection, Format::Plain).ok().filter(|text| !text.is_empty())
     }
 
     /// Selects the next match, going up from the newest; returns its place among all matches.
     pub fn find(&mut self, needle: &str, older: bool) -> Result<Option<(usize, usize)>> {
-        if self.search.is_none() {
-            self.search = Some(Search::new(&self.terminal)?);
-        }
-        let Some(search) = self.search.as_mut() else { return Ok(None) };
+        let search = match &mut self.search {
+            Some(search) => search,
+            none => none.insert(Search::new(&self.terminal)?),
+        };
         search.set_needle(&mut self.terminal, needle)?;
         search.run(&self.terminal)?;
         let total = search.total_matches()?;
@@ -334,16 +313,12 @@ impl Engine {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
-    use crate::StatusState;
+    use casterm_proto::AgentState;
 
-    pub fn colors() -> Colors {
-        let grey = Rgb { r: 200, g: 200, b: 200 };
-        Colors { foreground: grey, background: Rgb::default(), cursor: grey, ansi: [grey; 16], dark: true }
-    }
+    use super::*;
 
     pub fn engine() -> Engine {
-        Engine::new(Size { cols: 20, rows: 4, cell: (10, 20) }, 1000, &colors()).unwrap()
+        Engine::new(Size { cols: 20, rows: 4, cell: (10, 20) }, 1000, &Colors::default()).unwrap()
     }
 
     #[test]
@@ -353,10 +328,22 @@ pub(crate) mod tests {
             engine.write(format!("line {line}\r\n").as_bytes());
         }
         engine.write(b"\x1b[31");
-        let mut copy = Engine::restore(&engine.snapshot().unwrap(), (10, 20), &colors()).unwrap();
+        let mut copy = Engine::restore(&engine.snapshot().unwrap(), (10, 20), &Colors::default()).unwrap();
         copy.write(b"mred");
         assert_eq!(copy.text(Some(3), false).unwrap(), "line 8\nline 9\nred");
         assert_eq!(copy.text(Some(100), false).unwrap().lines().count(), 11);
+    }
+
+    #[test]
+    fn the_last_lines_are_whole_however_many_rows_they_take() {
+        let mut engine = engine();
+        for line in 0..30 {
+            engine.write(format!("{line} {}\r\n", "long ".repeat(20)).as_bytes());
+        }
+        engine.write(b"\r\nend\r\n\r\n");
+        let text = engine.text(Some(4), false).unwrap();
+        let starts: Vec<&str> = text.lines().map(|line| line.split(' ').next().unwrap()).collect();
+        assert_eq!(starts, ["28", "29", "", "end"]);
     }
 
     #[test]
@@ -365,8 +352,8 @@ pub(crate) mod tests {
         assert!(matches!(engine.write(b"\x1b[6n").as_slice(), [Effect::Reply(reply)] if reply == b"\x1b[1;1R"));
         let effects = engine.write(b"\x1b]2;hello\x07\x1b]7501;state=blocked:kind=question:msg=T2s/\x07");
         assert_eq!(effects[0], Effect::Title("hello".into()));
-        let Effect::Status(Some(status)) = &effects[1] else { panic!("a status: {effects:?}") };
-        assert_eq!((status.state, status.message.as_str()), (StatusState::Blocked, "Ok?"));
+        let Effect::Status(Some(report)) = &effects[1] else { panic!("a report: {effects:?}") };
+        assert_eq!((report.state, report.message.as_deref()), (AgentState::Blocked, Some("Ok?")));
     }
 
     #[test]

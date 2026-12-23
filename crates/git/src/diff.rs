@@ -6,15 +6,12 @@ pub struct FileDiff {
     /// Everything before the first hunk, which a patch of some of its hunks needs too.
     header: String,
     pub hunks: Vec<Hunk>,
-    pub binary: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub old_start: usize,
     pub new_start: usize,
-    /// What git writes after the ranges: the function or section the hunk is in.
-    pub section: String,
     pub lines: Vec<DiffLine>,
 }
 
@@ -46,13 +43,12 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
             continue;
         }
         let Some(file) = files.last_mut() else { continue };
-        if let Some((old_start, new_start, section)) = hunk_header(text) {
+        if let Some((old_start, new_start)) = hunk_header(text) {
             (old, new) = (old_start, new_start);
-            file.hunks.push(Hunk { old_start, new_start, section, lines: Vec::new() });
+            file.hunks.push(Hunk { old_start, new_start, lines: Vec::new() });
             continue;
         }
         let Some(hunk) = file.hunks.last_mut() else {
-            file.binary |= text.starts_with("Binary files") || text.starts_with("GIT binary patch");
             file.header.push_str(line);
             continue;
         };
@@ -86,27 +82,38 @@ pub fn parse_diff(diff: &str) -> Vec<FileDiff> {
     files
 }
 
-fn hunk_header(line: &str) -> Option<(usize, usize, String)> {
-    let (ranges, section) = line.strip_prefix("@@ -")?.split_once(" @@")?;
+fn hunk_header(line: &str) -> Option<(usize, usize)> {
+    let (ranges, _) = line.strip_prefix("@@ -")?.split_once(" @@")?;
     let (old, new) = ranges.split_once(" +")?;
     let start = |range: &str| range.split(',').next()?.parse().ok();
-    Some((start(old)?, start(new)?, section.trim().into()))
+    Some((start(old)?, start(new)?))
 }
 
 impl FileDiff {
-    pub fn counts(&self) -> (usize, usize) {
-        let count =
-            |origin| self.hunks.iter().flat_map(|hunk| &hunk.lines).filter(|line| line.origin == origin).count();
-        (count(Origin::Added), count(Origin::Removed))
+    /// Where a line is, as hunk and line, by its number in the old file or in the new one.
+    pub fn find(&self, origin: Origin, number: usize) -> Option<(usize, usize)> {
+        let in_hunk = |hunk: &Hunk| {
+            hunk.lines.iter().position(|line| match origin {
+                Origin::Removed => line.old == Some(number),
+                _ => line.new == Some(number),
+            })
+        };
+        self.hunks.iter().enumerate().find_map(|(at, hunk)| Some((at, in_hunk(hunk)?)))
     }
 
-    /// A patch of one hunk, or of only some of its lines. `reverse` says the patch is to be taken back, so a line
-    /// that is left out counts as it is in the new file rather than in the old one.
-    pub fn patch(&self, hunk: usize, only: Option<&[usize]>, reverse: bool) -> Option<String> {
-        let hunk = self.hunks.get(hunk)?;
-        let chosen = |index: usize| only.is_none_or(|only| only.contains(&index));
-        let (mut old_count, mut new_count, mut body) = (0, 0, String::new());
-        for (index, line) in hunk.lines.iter().enumerate() {
+    /// A patch of the changed lines that `chosen` takes, by hunk and line, or `None` when it takes none. `reverse` says
+    /// the patch is to be taken back, so a line that is left out counts as it is in the new file, not in the old one.
+    pub fn patch(&self, chosen: impl Fn(usize, usize) -> bool, reverse: bool) -> Option<String> {
+        let hunks = self.hunks.iter().enumerate();
+        let hunks: String = hunks.filter_map(|(at, hunk)| hunk.patch(|line| chosen(at, line), reverse)).collect();
+        (!hunks.is_empty()).then(|| format!("{}{hunks}", self.header))
+    }
+}
+
+impl Hunk {
+    fn patch(&self, chosen: impl Fn(usize) -> bool, reverse: bool) -> Option<String> {
+        let (mut old_count, mut new_count, mut changes, mut body) = (0, 0, 0, String::new());
+        for (index, line) in self.lines.iter().enumerate() {
             let sign = match line.origin {
                 Origin::Context => ' ',
                 Origin::Added if chosen(index) => '+',
@@ -117,6 +124,7 @@ impl FileDiff {
             };
             old_count += usize::from(sign != '+');
             new_count += usize::from(sign != '-');
+            changes += usize::from(sign != ' ');
             body.push(sign);
             body.push_str(&line.text);
             body.push('\n');
@@ -124,14 +132,13 @@ impl FileDiff {
                 body.push_str("\\ No newline at end of file\n");
             }
         }
-        Some(format!("{}@@ -{},{old_count} +{},{new_count} @@\n{body}", self.header, hunk.old_start, hunk.new_start))
+        let head = format!("@@ -{},{old_count} +{},{new_count} @@\n", self.old_start, self.new_start);
+        (changes > 0).then_some(head + &body)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
     use crate::{ChangeKind, Repo};
 
@@ -161,15 +168,15 @@ mod tests {
         std::fs::write(&file, "ONE\ntwo\nthree\nfour\n").unwrap();
 
         let diff = parse_diff(&repo.diff("a.txt", false).unwrap());
-        assert_eq!(diff[0].counts(), (2, 1));
-        let four = diff[0].hunks[0].lines.iter().position(|line| line.text == "four").unwrap();
-        repo.apply(&diff[0].patch(0, Some(&[four]), false).unwrap(), true, false).unwrap();
+        let (_, four) = diff[0].find(Origin::Added, 4).unwrap();
+        assert_eq!(diff[0].hunks[0].lines[four].text, "four");
+        repo.apply(&diff[0].patch(|_, line| line == four, false).unwrap(), true, false).unwrap();
         assert_eq!(repo.run(&["show", ":a.txt"]).unwrap(), "one\ntwo\nthree\nfour\n");
+        assert_eq!(diff[0].patch(|_, _| false, false), None);
 
         let status = repo.status().unwrap();
         assert_eq!(status.changes[0].staged, Some(ChangeKind::Modified));
         assert_eq!(status.changes[0].unstaged, Some(ChangeKind::Modified));
-        assert_eq!(repo.log(10, None, "").unwrap()[0].subject, "First");
-        assert_eq!(repo.file_at("HEAD", Path::new("a.txt")).unwrap(), "one\ntwo\nthree\n");
+        assert_eq!(repo.log(10, "").unwrap()[0].subject(), "First");
     }
 }

@@ -1,17 +1,17 @@
 //! The window's look, made from a palette: every surface, control, syntax color and terminal color follows from
 //! sixteen named colors, so a new theme is sixteen lines.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use casterm_proto::Request;
-use gpui_kit::component::{ActiveTheme, Theme, ThemeConfig};
+use casterm_proto::terminal::Colors;
+use gpui_kit::component::{Theme, ThemeConfig};
 use gpui_kit::*;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::config::{Appearance, Config};
-use super::hub::Hub;
+use super::hub::request;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Palette {
@@ -58,13 +58,13 @@ pub struct Tones {
 
 impl Global for Tones {}
 
-struct TerminalColors(Vec<[u8; 3]>);
+struct TerminalColors(Colors);
 
 impl Global for TerminalColors {}
 
-/// The colors programs in terminals can ask for: foreground, background, cursor, and the 16 ANSI ones.
-pub fn terminal_colors(cx: &App) -> Vec<[u8; 3]> {
-    cx.global::<TerminalColors>().0.clone()
+/// The colors programs in terminals can ask for.
+pub fn terminal_colors(cx: &App) -> &Colors {
+    &cx.global::<TerminalColors>().0
 }
 
 pub trait ActiveTones {
@@ -94,7 +94,7 @@ pub fn is_light(config: &Config, name: &str) -> bool {
 }
 
 /// Puts the configured theme on, for the light or the dark the window should have.
-pub fn apply(config: &Config, window: Option<&Window>, hub: &Entity<Hub>, cx: &mut App) {
+pub fn apply(config: &Config, window: Option<&Window>, cx: &mut App) {
     let system = window.map_or_else(|| cx.window_appearance(), |window| window.appearance());
     let dark = match config.window.appearance {
         Appearance::Dark => true,
@@ -112,8 +112,7 @@ pub fn apply(config: &Config, window: Option<&Window>, hub: &Entity<Hub>, cx: &m
     palette.apply(config, cx);
     let colors = palette.terminal_colors();
     cx.set_global(TerminalColors(colors.clone()));
-    let dark = palette.mode == Mode::Dark;
-    hub.update(cx, |hub, cx| hub.request(Request::Colors { colors, dark }, cx));
+    request(Request::Colors(colors), cx);
 }
 
 impl Palette {
@@ -127,25 +126,27 @@ impl Palette {
         Theme::update(cx, |current| current.apply_config(&Rc::new(theme)));
     }
 
-    fn terminal_colors(&self) -> Vec<[u8; 3]> {
-        let bytes = |hex: &str| {
+    fn terminal_colors(&self) -> Colors {
+        let dark = self.mode == Mode::Dark;
+        let rgb = |hex: &str| {
             let color = parse(hex);
             [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u8)
         };
-        let dark = self.mode == Mode::Dark;
-        let toward = |hex: &str| {
+        // The bright colors stand out a little more from the background.
+        let bright = |hex: &str| {
             let (end, share) = if dark { (255.0, 0.22) } else { (0.0, 0.18) };
-            bytes(hex).map(|channel| (f32::from(channel) + (end - f32::from(channel)) * share) as u8)
+            rgb(hex).map(|channel| (f32::from(channel) + (end - f32::from(channel)) * share) as u8)
         };
-        let plain = [&self.red, &self.green, &self.yellow, &self.blue, &self.magenta, &self.cyan];
         let (black, white) = if dark { (&self.raised, &self.text) } else { (&self.text, &self.faint) };
-        let mut colors = vec![bytes(&self.text), bytes(&self.surface), bytes(&self.accent), bytes(black)];
-        colors.extend(plain.iter().map(|hex| bytes(hex)));
-        colors.push(bytes(white));
-        colors.push(bytes(&self.faint));
-        colors.extend(plain.iter().map(|hex| toward(hex)));
-        colors.push(if dark { [255; 3] } else { bytes(&self.muted) });
-        colors
+        let mut ansi = [[0; 3]; 16];
+        (ansi[0], ansi[7], ansi[8]) = (rgb(black), rgb(white), rgb(&self.faint));
+        ansi[15] = if dark { [255; 3] } else { rgb(&self.muted) };
+        let hues = [&self.red, &self.green, &self.yellow, &self.blue, &self.magenta, &self.cyan];
+        for (index, hue) in hues.into_iter().enumerate() {
+            (ansi[index + 1], ansi[index + 9]) = (rgb(hue), bright(hue));
+        }
+        let (foreground, background, cursor) = (rgb(&self.text), rgb(&self.surface), rgb(&self.accent));
+        Colors { foreground, background, cursor, ansi, dark }
     }
 
     fn kit_theme(&self, config: &Config) -> Value {
@@ -162,91 +163,37 @@ impl Palette {
         })
     }
 
-    /// The colors of the kit's surfaces and controls, by the kit's names for them.
-    fn kit_colors(&self) -> HashMap<&'static str, String> {
+    /// The colors of the kit's surfaces and controls that do not follow from others by its own rules.
+    fn kit_colors(&self) -> Value {
         let Self { base, surface, raised, border, text, muted, faint, accent, .. } = self;
         let Self { red, green, yellow, blue, magenta, cyan, .. } = self;
         let dark = self.mode == Mode::Dark;
-        let on_accent = if dark { base } else { surface };
-        let (selection_alpha, overlay) = if dark { ("40", "#00000066") } else { ("33", "#2b262233") };
-        HashMap::from([
-            ("background", surface.clone()),
-            ("foreground", text.clone()),
-            ("border", border.clone()),
-            ("accent.background", raised.clone()),
-            ("accent.foreground", text.clone()),
-            ("muted.background", raised.clone()),
-            ("muted.foreground", muted.clone()),
-            ("primary.background", accent.clone()),
-            ("primary.foreground", on_accent.clone()),
-            ("primary.hover.background", fade(accent, "e6")),
-            ("primary.active.background", fade(accent, "cc")),
-            ("secondary.background", raised.clone()),
-            ("secondary.foreground", text.clone()),
-            ("secondary.hover.background", border.clone()),
-            ("secondary.active.background", border.clone()),
-            ("popover.background", raised.clone()),
-            ("popover.foreground", text.clone()),
-            ("input.border", border.clone()),
-            ("ring", fade(accent, "99")),
-            ("caret", accent.clone()),
-            ("selection.background", fade(accent, selection_alpha)),
-            ("link", blue.clone()),
-            ("link.hover", blue.clone()),
-            ("link.active", blue.clone()),
-            ("list.background", surface.clone()),
-            ("list.hover.background", fade(raised, "b0")),
-            ("list.active.background", fade(accent, "26")),
-            ("list.active.border", fade(accent, "80")),
-            ("list.even.background", surface.clone()),
-            ("list.head.background", surface.clone()),
-            ("sidebar.background", base.clone()),
-            ("sidebar.foreground", text.clone()),
-            ("sidebar.border", base.clone()),
-            ("sidebar.accent.background", raised.clone()),
-            ("sidebar.accent.foreground", text.clone()),
-            ("sidebar.primary.background", accent.clone()),
-            ("sidebar.primary.foreground", on_accent.clone()),
-            ("title_bar.background", base.clone()),
-            ("title_bar.border", base.clone()),
-            ("status_bar.background", base.clone()),
-            ("status_bar.border", base.clone()),
-            ("tab_bar.background", base.clone()),
-            ("tab.background", base.clone()),
-            ("tab.foreground", muted.clone()),
-            ("tab.active.background", surface.clone()),
-            ("tab.active.foreground", text.clone()),
-            ("table.background", surface.clone()),
-            ("table.head.background", surface.clone()),
-            ("table.head.foreground", muted.clone()),
-            ("table.even.background", surface.clone()),
-            ("table.row.border", border.clone()),
-            ("table.hover.background", fade(raised, "80")),
-            ("table.active.background", fade(accent, "26")),
-            ("scrollbar.background", fade(surface, "00")),
-            ("scrollbar.thumb.background", fade(faint, "66")),
-            ("scrollbar.thumb.hover.background", fade(faint, "aa")),
-            ("drag.border", accent.clone()),
-            ("drop_target.background", fade(accent, "22")),
-            ("danger.background", red.clone()),
-            ("danger.foreground", on_accent.clone()),
-            ("success.background", green.clone()),
-            ("success.foreground", on_accent.clone()),
-            ("warning.background", yellow.clone()),
-            ("warning.foreground", on_accent.clone()),
-            ("info.background", blue.clone()),
-            ("info.foreground", on_accent.clone()),
-            ("window.border", border.clone()),
-            ("overlay", overlay.to_owned()),
-            ("skeleton.background", raised.clone()),
-            ("progress.bar.background", accent.clone()),
-            ("base.red", red.clone()),
-            ("base.green", green.clone()),
-            ("base.yellow", yellow.clone()),
-            ("base.blue", blue.clone()),
-            ("base.magenta", magenta.clone()),
-            ("base.cyan", cyan.clone()),
-        ])
+        json!({
+            "background": surface,
+            "foreground": text,
+            "border": border,
+            "muted.background": raised,
+            "muted.foreground": muted,
+            "primary.background": accent,
+            "primary.foreground": if dark { base } else { surface },
+            "secondary.background": raised,
+            "secondary.hover.background": border,
+            "popover.background": raised,
+            "info.background": blue,
+            "link": blue,
+            "ring": fade(accent, "99"),
+            "list.active.background": fade(accent, "26"),
+            "scrollbar.background": fade(surface, "00"),
+            "scrollbar.thumb.background": fade(faint, "66"),
+            "scrollbar.thumb.hover.background": fade(faint, "aa"),
+            "overlay": if dark { "#00000066" } else { "#2b262233" },
+            "base.red": red,
+            "base.green": green,
+            "base.yellow": yellow,
+            "base.blue": blue,
+            "base.magenta": magenta,
+            "base.cyan": cyan,
+        })
     }
 
     /// The colors of code.
@@ -314,14 +261,13 @@ fn parse(hex: &str) -> Rgba {
     Rgba::try_from(hex).unwrap_or_else(|_| rgb(0xff00ff))
 }
 
-/// The color of an agent's state, the same wherever it shows.
-pub fn state_color(state: casterm_proto::AgentState, cx: &App) -> Hsla {
-    use casterm_proto::AgentState;
-    match state {
-        AgentState::Blocked => cx.theme().warning,
-        AgentState::Failed => cx.theme().danger,
-        AgentState::Done => cx.theme().success,
-        AgentState::Working => cx.theme().info,
-        AgentState::Idle => cx.tones().faint,
+#[cfg(test)]
+mod tests {
+    use super::{Colors, Config, all};
+
+    #[test]
+    fn programs_are_told_the_built_in_theme_until_a_window_opens() {
+        let foundry = all(&Config::default()).into_iter().find(|theme| theme.name == "foundry").unwrap();
+        assert_eq!(foundry.terminal_colors(), Colors::default());
     }
 }

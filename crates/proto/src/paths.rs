@@ -1,22 +1,23 @@
-//! Where Casterm keeps its files: `~/.casterm`, or `CASTERM_HOME` for a second, separate Casterm.
+//! Where Casterm keeps its files, `~/.casterm`, or `CASTERM_HOME` for a second, separate Casterm, and how it writes them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
 
-/// The variables every pane's program gets, so an agent knows it runs in Casterm and which pane is its own.
+/// The variables every pane's program gets, so an agent knows it runs in Casterm, which pane is its own and where to
+/// ask. Casterm itself only goes by its home, so a second one started from a pane of the first stays apart.
 pub const SOCKET_VAR: &str = "CASTERM_SOCKET";
 pub const PANE_VAR: &str = "CASTERM_PANE";
-pub const HOME_VAR: &str = "CASTERM_HOME";
 
 pub fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os(HOME_VAR).map(PathBuf::from).unwrap_or_else(|| user_home().join(".casterm"))
+    std::env::var_os("CASTERM_HOME").map(PathBuf::from).unwrap_or_else(|| user_home().join(".casterm"))
 }
 
 pub fn socket() -> PathBuf {
-    std::env::var_os(SOCKET_VAR).map(PathBuf::from).unwrap_or_else(|| home().join("casterm.sock"))
+    home().join("casterm.sock")
 }
 
 pub fn config() -> PathBuf {
@@ -35,8 +36,25 @@ pub fn log() -> PathBuf {
     home().join("casterm.log")
 }
 
+/// Replaces a file as one step, making its folder first, so that nothing ever reads half of it.
+pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    // A link stays one, and what it points at is what changes.
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.new", std::process::id()));
+    let new = path.with_file_name(name);
+    fs::write(&new, bytes)?;
+    if let Ok(old) = fs::metadata(&path) {
+        fs::set_permissions(&new, old.permissions())?;
+    }
+    fs::rename(new, path)
+}
+
 /// A path as people write it, with the home folder as `~`.
-pub fn short(path: &std::path::Path) -> String {
+pub fn short(path: &Path) -> String {
     match path.strip_prefix(user_home()) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),

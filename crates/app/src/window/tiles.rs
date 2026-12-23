@@ -4,15 +4,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use casterm_proto::{AgentState, Axis, Layout, PaneId, Request, Side, Tab, TabId};
+use casterm_proto::request::Open;
+use casterm_proto::{Axis, Layout, PaneId, Request, Side, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
-use super::theme::{ActiveTones, state_color};
+use super::agents;
+use super::hub::{Hub, request, state};
 use super::workspace::Workspace;
 use crate::panes;
+use crate::ui::{DragLabel, icon_button};
 
 /// The space between tiles, which is also what the user drags to resize them.
 pub const GAP: Pixels = px(6.0);
@@ -37,29 +40,10 @@ pub struct DraggedPane {
     title: SharedString,
 }
 
-/// Follows the mouse while something is dragged.
-pub struct DragLabel(pub SharedString);
-
-impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.tones().raised)
-            .border_1()
-            .border_color(cx.theme().primary)
-            .text_color(cx.theme().foreground)
-            .text_sm()
-            .shadow_md()
-            .child(self.0.clone())
-    }
-}
-
 impl Workspace {
-    pub fn render_tiles(&mut self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let alone = tab.layout.panes().len() == 1;
-        let layout = tab.zoomed.map_or_else(|| tab.layout.clone(), Layout::Pane);
+    pub fn render_tiles(&mut self, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let zoomed = tab.zoomed.map(Layout::Pane);
+        let layout = zoomed.as_ref().unwrap_or(&tab.layout);
         div()
             .size_full()
             .p(GAP)
@@ -73,8 +57,7 @@ impl Workspace {
                     }
                 }),
             )
-            .child(self.render_layout(&layout, tab, &mut Vec::new(), alone, window, cx))
-            .into_any_element()
+            .child(self.render_layout(layout, tab, &mut Vec::new(), window, cx))
     }
 
     fn render_layout(
@@ -82,13 +65,12 @@ impl Workspace {
         layout: &Layout,
         tab: &Tab,
         path: &mut Vec<usize>,
-        alone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Layout::Split { axis, children, shares } = layout else {
-            let Layout::Pane(pane) = layout else { return div().into_any_element() };
-            return self.render_tile(*pane, tab, alone, window, cx);
+        let (axis, children, shares) = match layout {
+            Layout::Pane(pane) => return self.render_tile(*pane, tab, window, cx),
+            Layout::Split { axis, children, shares } => (axis, children, shares),
         };
         let place = path.clone();
         let splits = self.splits.clone();
@@ -101,7 +83,7 @@ impl Workspace {
                 split = split.child(self.render_divider(tab.id, path, index - 1, *axis, shares, cx));
             }
             path.push(index);
-            let child = self.render_layout(child, tab, path, alone, window, cx);
+            let child = self.render_layout(child, tab, path, window, cx);
             path.pop();
             // Grown from nothing by their shares, so the dividers' own space does not count.
             split = split
@@ -131,8 +113,7 @@ impl Workspace {
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                 if event.click_count == 2 {
-                    let request = Request::Balance { tab };
-                    this.hub.update(cx, |hub, cx| hub.request(request, cx));
+                    request(Request::Balance { tab }, cx);
                 } else {
                     this.resizing = Some(resizing.clone());
                 }
@@ -153,28 +134,23 @@ impl Workspace {
             Axis::Vertical => (event.position.y - bounds.top()) / bounds.size.height,
         };
         let share = at - before;
-        self.hub.update(cx, |hub, cx| {
-            // Shown at once; the daemon's state says the same a moment later.
-            if let Some(tab) = hub.state.tab_mut(tab) {
+        // Shown at once; the daemon's state says the same a moment later.
+        Hub::of(cx).update(cx, |hub, cx| {
+            if let Some(tab) = Rc::make_mut(&mut hub.state).tab_mut(tab) {
                 tab.layout.resize(&path, index, share);
+                cx.notify();
             }
-            hub.request(Request::Resize { tab, path, index, share }, cx);
-            cx.notify();
         });
+        request(Request::Resize { tab, path, index, share }, cx);
     }
 
-    fn render_tile(
-        &mut self,
-        id: PaneId,
-        tab: &Tab,
-        alone: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_tile(&mut self, id: PaneId, tab: &Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.pane_view(id, window, cx) else { return div().into_any_element() };
         let active = tab.active_pane == id;
+        // The tab says all there is to say of a pane that is alone in it.
+        let alone = matches!(tab.layout, Layout::Pane(_));
         let border = if active && !alone { cx.theme().primary.opacity(0.55) } else { cx.theme().border };
-        let header = (!alone || tab.zoomed.is_some()).then(|| self.render_header(id, active, tab.zoomed.is_some(), cx));
+        let header = (!alone).then(|| self.render_header(id, active, tab.zoomed.is_some(), cx));
         let dropping = self.drop_side.filter(|(pane, _)| *pane == id).map(|(_, side)| side);
         v_flex()
             .id(("tile", id))
@@ -202,8 +178,7 @@ impl Workspace {
             }))
             .on_drop(cx.listener(move |this, dragged: &DraggedPane, _, cx| {
                 if let Some((target, side)) = this.drop_side.take().filter(|_| dragged.id != id) {
-                    let request = Request::MovePane { pane: dragged.id, target, side };
-                    this.hub.update(cx, |hub, cx| hub.request(request, cx));
+                    request(Request::MovePane { pane: dragged.id, target, side }, cx);
                 }
                 cx.notify();
             }))
@@ -218,25 +193,25 @@ impl Workspace {
         zoomed: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let pane = self.hub.read(cx).state.panes.get(&id).cloned();
-        let title: SharedString = pane.as_ref().map(|pane| pane.title.clone()).unwrap_or_default().into();
-        let agent = pane.as_ref().and_then(|pane| pane.agent.clone());
-        let icon = pane.as_ref().map_or(IconName::Square, |pane| panes::icon(&pane.content));
-        let button = |name: &'static str, icon: IconName, tip: &'static str| {
-            Button::new((name, id)).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip)
+        let state = state(cx);
+        let pane = &state.panes[&id];
+        let title = SharedString::from(pane.title.clone());
+        let agent = pane.agent.as_ref().map(|agent| {
+            let words = agents::words(agent.state, agent.message.as_deref());
+            h_flex()
+                .gap_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(agents::color(agent.state, cx))
+                .child(agents::dot(agent.state, cx))
+                .child(div().truncate().child(words))
+        });
+        let split = |side| {
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                request(Request::Split { pane: Some(id), side, open: Open::default() }, cx);
+            }
         };
-        let ask = |request: Request| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.hub.update(cx, |hub, cx| hub.request(request.clone(), cx));
-            })
-        };
-        let split = |side| Request::Split { pane: Some(id), side, open: Default::default() };
-        let (right, down, zoom, close) = (
-            ask(split(Side::Right)),
-            ask(split(Side::Down)),
-            ask(Request::Zoom { pane: Some(id) }),
-            ask(Request::Close { pane: Some(id) }),
-        );
+        let zoom = if zoomed { IconName::Minimize2 } else { IconName::Maximize2 };
         h_flex()
             .id(("header", id))
             .group("header")
@@ -248,57 +223,28 @@ impl Workspace {
             .border_color(cx.theme().border)
             .text_sm()
             .text_color(if active { cx.theme().foreground } else { cx.theme().muted_foreground })
-            .child(Icon::new(icon).xsmall())
+            .child(Icon::new(panes::icon(&pane.content)).xsmall())
             .child(div().truncate().child(title.clone()))
-            .children(agent.map(|agent| {
-                let words = agent_words(agent.state, agent.message.as_deref());
-                h_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(state_color(agent.state, cx))
-                    .child(div().flex_none().size(px(6.0)).rounded_full().bg(state_color(agent.state, cx)))
-                    .child(div().truncate().child(words))
-            }))
+            .children(agent)
             .child(div().flex_1())
             .child(
                 h_flex()
                     .flex_none()
                     .invisible()
                     .group_hover("header", |buttons| buttons.visible())
-                    .child(button("split-right", IconName::Columns2, "Split right").on_click(right))
-                    .child(button("split-down", IconName::Rows2, "Split down").on_click(down))
+                    .child(icon_button("right", IconName::Columns2, "Split right").on_click(split(Side::Right)))
+                    .child(icon_button("down", IconName::Rows2, "Split down").on_click(split(Side::Down)))
                     .child(
-                        button("zoom", if zoomed { IconName::Minimize2 } else { IconName::Maximize2 }, "Zoom")
-                            .on_click(zoom),
+                        icon_button("zoom", zoom, "Zoom")
+                            .on_click(move |_, _, cx| request(Request::Zoom { pane: Some(id) }, cx)),
                     )
-                    .child(button("close", IconName::X, "Close").on_click(close)),
+                    .child(icon_button("close", IconName::X, "Close").on_click(cx.listener(
+                        move |this, _, window, cx| this.close(Request::Close { pane: Some(id) }, window, cx),
+                    ))),
             )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.hub.update(cx, |hub, cx| hub.request(Request::Focus { pane: id }, cx));
-                }),
-            )
-            .on_drag(DraggedPane { id, title: title.clone() }, |dragged, _, _, cx| {
-                cx.new(|_| DragLabel(dragged.title.clone()))
-            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| request(Request::Focus { pane: id }, cx))
+            .on_drag(DraggedPane { id, title }, |dragged, _, _, cx| cx.new(|_| DragLabel(dragged.title.clone())))
     }
-}
-
-/// An agent's state in words, or its own words about it.
-pub fn agent_words(state: AgentState, message: Option<&str>) -> SharedString {
-    if let Some(message) = message.filter(|_| state != AgentState::Idle) {
-        return message.to_owned().into();
-    }
-    match state {
-        AgentState::Idle => "idle",
-        AgentState::Working => "working",
-        AgentState::Blocked => "waits for you",
-        AgentState::Done => "done",
-        AgentState::Failed => "failed",
-    }
-    .into()
 }
 
 /// The side of a tile a point is nearest to.

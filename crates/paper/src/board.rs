@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use casterm_proto::paths;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -62,7 +63,7 @@ impl Board {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        crate::folder::write(path, &self.to_markdown()).with_context(|| format!("cannot write {}", path.display()))
+        paths::write(path, self.to_markdown()).with_context(|| format!("cannot write {}", path.display()))
     }
 
     pub fn parse(text: &str) -> Self {

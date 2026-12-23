@@ -5,17 +5,22 @@ mod agents;
 mod code;
 mod config;
 mod core;
+mod disk;
 mod environment;
 mod papers;
 mod persist;
+mod programs;
 mod pty;
 mod remote;
+mod requests;
 mod runs;
 mod socket;
+mod targets;
 mod terminals;
 mod waits;
 mod workspace;
 
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -23,6 +28,7 @@ use casterm_proto::paths;
 
 use crate::config::Config;
 use crate::core::{Core, Message};
+use crate::persist::Handover;
 
 /// Messages that may wait for the core; past this, terminals' readers wait and their programs with them.
 const QUEUE: usize = 256;
@@ -34,32 +40,35 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
-    // While there is one thread, since a variable another thread reads must not change.
-    environment::adopt();
+    let handover = handover.as_deref().and_then(Handover::take);
+    let listener = match &handover {
+        Some(handover) => UnixListener::from(pty::inherited(handover.listener)?),
+        None => {
+            // While there is one thread, since a variable another thread reads must not change.
+            environment::adopt();
+            socket::listen(&paths::socket())?
+        }
+    };
+    listener.set_nonblocking(true)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let (messages, received) = flume::bounded::<Message>(QUEUE);
-    let listener = {
-        let _in_runtime = runtime.enter();
-        socket::listen(&paths::socket())?
-    };
-    write_shell_integration()?;
-    let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load())?;
-    core.restore(handover.as_deref());
+    paths::write(&paths::home().join("shell/zsh/.zshenv"), include_str!("../shell/zsh/.zshenv"))?;
+    let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load(), listener.try_clone()?)?;
+    core.restore(handover);
     if core.config.remote.on {
-        let starting = core.remote(Some(true), None);
+        let starting = core.remote_on(None);
         runtime.spawn(async move {
             if let Err(error) = starting.await {
                 eprintln!("remote control does not start: {error:#}");
             }
         });
     }
+    let listener = {
+        let _in_runtime = runtime.enter();
+        tokio::net::UnixListener::from_std(listener)?
+    };
     runtime.spawn(socket::accept(listener, messages));
     core.run(&received);
     let _ = std::fs::remove_file(paths::socket());
     Ok(())
-}
-
-fn write_shell_integration() -> Result<()> {
-    let file = paths::home().join("shell/zsh/.zshenv");
-    Ok(persist::write_atomically(&file, include_bytes!("../shell/zsh/.zshenv"))?)
 }

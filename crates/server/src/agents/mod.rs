@@ -1,0 +1,132 @@
+//! What the agents in terminals do: what they report themselves, and what their process, title and screen say of those
+//! that do not. The rules for reading them are in [`rules`].
+
+mod rules;
+
+use std::time::{Duration, Instant};
+
+use casterm_proto::agent::Report;
+use casterm_proto::{Agent, AgentState, PaneId};
+
+pub use self::rules::{Agents, Rule, plain_title};
+use crate::core::{Core, now};
+use crate::pty::Running;
+
+/// How many of the last lines an agent's own status and questions take.
+const STATUS_LINES: usize = 24;
+/// An agent that worked is idle once it has looked so for this long, and not between two steps of its work.
+const SETTLED_AFTER: Duration = Duration::from_millis(900);
+
+impl Core {
+    /// An agent's word about itself, which outranks what its screen looks like.
+    pub(crate) fn report(&mut self, id: PaneId, report: Report) {
+        if let Some(terminal) = self.terminals.get_mut(&id) {
+            terminal.reports = true;
+        }
+        let Some(pane) = self.state.panes.get_mut(&id) else { return };
+        let agent = pane.agent.get_or_insert_with(|| idle("agent"));
+        if let Some(name) = report.name {
+            agent.name = name;
+        }
+        agent.message = report.message;
+        agent.progress = report.progress;
+        agent.resume = report.resume.or(agent.resume.take());
+        self.changed();
+        self.agent_is(id, report.state);
+    }
+
+    /// Moves an agent to a state, telling the user when it wants them and they are elsewhere.
+    fn agent_is(&mut self, id: PaneId, state: AgentState) {
+        let focused = self.terminals.get(&id).is_some_and(|terminal| terminal.focused());
+        let Some(pane) = self.state.panes.get_mut(&id) else { return };
+        let Some(agent) = &mut pane.agent else { return };
+        let state = match (state, agent.state) {
+            // News the user sees as it happens is no news.
+            (AgentState::Done | AgentState::Failed, _) if focused => AgentState::Idle,
+            (AgentState::Idle, AgentState::Working) if !focused => AgentState::Done,
+            // Being idle does not take back news the user has not seen.
+            (AgentState::Idle, news @ (AgentState::Done | AgentState::Failed)) if !focused => news,
+            _ => state,
+        };
+        if agent.state == state {
+            return;
+        }
+        (agent.state, agent.since) = (state, now());
+        if !focused && state.wants_user() {
+            let what = match state {
+                AgentState::Blocked => "asks",
+                AgentState::Failed => "failed",
+                _ => "is done",
+            };
+            let title = format!("{} {what}", agent.name);
+            let body = agent.message.clone().unwrap_or_else(|| pane.title.clone());
+            self.notify(Some(id), title, body);
+        }
+        self.changed();
+    }
+
+    /// The user is in a pane, or left it: its agent's news is seen.
+    pub(crate) fn pane_focused(&mut self, id: PaneId, viewer: u64, focused: bool) {
+        let viewers = self.terminals.get_mut(&id).into_iter().flat_map(|terminal| &mut terminal.viewers);
+        viewers.filter(|it| it.id == viewer).for_each(|it| it.focused = focused);
+        let agent = self.state.panes.get(&id).and_then(|pane| pane.agent_state());
+        if let Some(state @ (AgentState::Done | AgentState::Failed)) = agent.filter(|_| focused) {
+            self.agent_is(id, state);
+        }
+    }
+
+    /// Looks at what runs in a terminal and where, and at its screen for an agent that does not report itself.
+    pub(crate) fn check(&mut self, id: PaneId) {
+        let Some(running) = self.terminals.get(&id).map(|terminal| terminal.pty.running()) else { return };
+        self.follow_program(id, &running);
+        self.follow_agent(id, &running);
+        self.check_branch(id);
+        self.settle_waits();
+        self.changed();
+    }
+
+    /// Keeps a pane's folder and title in step with its program's.
+    fn follow_program(&mut self, id: PaneId, running: &Running) {
+        let (Some(terminal), Some(pane)) = (self.terminals.get(&id), self.state.panes.get_mut(&id)) else { return };
+        // A command's own folder is where it starts again; a shell is wherever the user went.
+        if let Some(folder) = running.folder.as_ref().filter(|_| pane.content.is_shell()) {
+            pane.cwd.clone_from(folder);
+        }
+        if terminal.title.is_empty() && pane.content.run().is_none() {
+            running.name().clone_into(&mut pane.title);
+        }
+    }
+
+    fn follow_agent(&mut self, id: PaneId, running: &Running) {
+        let (Some(terminal), Some(pane)) = (self.terminals.get_mut(&id), self.state.panes.get_mut(&id)) else { return };
+        let Some(known) = self.agents.of_process(&running.arguments) else {
+            let at_prompt = running.is_first && pane.content.is_shell();
+            if at_prompt && pane.agent.take().is_some() {
+                // The agent ended, and its title with it.
+                (terminal.reports, terminal.settling) = (false, false);
+                terminal.title.clear();
+                terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
+            }
+            return;
+        };
+        if terminal.reports {
+            return;
+        }
+        if pane.agent.as_ref().is_none_or(|agent| agent.name != known.name) {
+            pane.agent = Some(idle(&known.name));
+        }
+        let screen = terminal.engine.text(Some(STATUS_LINES), false).unwrap_or_default();
+        let state = known.read(&terminal.title, &screen, terminal.progress);
+        let stops = state == AgentState::Idle && pane.agent_state() == Some(AgentState::Working);
+        terminal.settling = stops && !terminal.settling;
+        if terminal.settling {
+            terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
+        } else {
+            self.agent_is(id, state);
+        }
+    }
+}
+
+fn idle(name: &str) -> Agent {
+    Agent { name: name.into(), state: AgentState::Idle, message: None, progress: None, since: now(), resume: None }
+}

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use casterm_proto::client::Connection;
+use casterm_proto::request::{NewAgent, Open};
 use casterm_proto::{Request, paths};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -60,10 +61,9 @@ fn skill(install: bool) -> Result<()> {
     }
     // Claude Code's own place, and the one other agents share.
     for place in [".claude/skills", ".agents/skills"] {
-        let folder = paths::user_home().join(place).join("casterm");
-        std::fs::create_dir_all(&folder)?;
-        std::fs::write(folder.join("SKILL.md"), SKILL)?;
-        println!("{}", paths::short(&folder.join("SKILL.md")));
+        let file = paths::user_home().join(place).join("casterm/SKILL.md");
+        paths::write(&file, SKILL)?;
+        println!("{}", paths::short(&file));
     }
     Ok(())
 }
@@ -76,31 +76,32 @@ fn ask(request: Request) -> Result<()> {
 /// Fills in the current folder, which the daemon cannot know, and makes paths whole.
 pub fn in_this_folder(mut request: Request) -> Result<Request> {
     let here = std::env::current_dir()?;
+    let whole = |path: &mut PathBuf| {
+        *path = if path.as_os_str().is_empty() { here.clone() } else { here.join(&*path) };
+    };
     match &mut request {
-        Request::NewTab { open, .. } | Request::Split { open, .. } => {
-            let cwd = open.cwd.get_or_insert_with(|| here.clone());
-            *cwd = here.join(&*cwd);
-        }
-        Request::Open { cwd, .. }
-        | Request::NewAgent { cwd, .. }
+        Request::NewTab { open: Open { cwd, .. }, .. }
+        | Request::Split { open: Open { cwd, .. }, .. }
+        | Request::Open { cwd, .. }
+        | Request::NewAgent(NewAgent { cwd, .. })
         | Request::Runs { cwd }
         | Request::Run { cwd, .. }
         | Request::StopRun { cwd, .. }
-        | Request::Board { cwd, .. }
-        | Request::AddCard { cwd, .. }
-        | Request::MoveCard { cwd, .. }
-        | Request::Note { cwd, .. }
-        | Request::Canvas { cwd, .. }
-        | Request::Draw { cwd, .. }
-        | Request::CanvasImage { cwd, .. } => {
-            let cwd = cwd.get_or_insert_with(|| here.clone());
-            *cwd = here.join(&*cwd);
+        | Request::Note { cwd, .. } => whole(cwd.get_or_insert_default()),
+        Request::Board { paper }
+        | Request::AddCard { paper, .. }
+        | Request::MoveCard { paper, .. }
+        | Request::Canvas { paper }
+        | Request::Draw { paper, .. }
+        | Request::CanvasImage { paper } => {
+            whole(paper.cwd.get_or_insert_default());
+            paper.path.iter_mut().for_each(whole);
         }
-        Request::OpenSession { path, .. } | Request::Breakpoint { path, .. } => *path = here.join(&*path),
+        Request::OpenSession { path, .. } | Request::Breakpoint { path, .. } => whole(path),
         Request::Definition { symbol } | Request::Usages { symbol } | Request::Hover { symbol } => {
-            symbol.path = here.join(&symbol.path);
+            whole(&mut symbol.path);
         }
-        Request::Diagnostics { paths } => paths.iter_mut().for_each(|path| *path = here.join(&*path)),
+        Request::Diagnostics { paths } => paths.iter_mut().for_each(whole),
         _ => {}
     }
     Ok(request)

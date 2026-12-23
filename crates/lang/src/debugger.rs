@@ -3,56 +3,26 @@
 //! js-debug makes a session of its own for each process it follows, which it asks its client to open; those are
 //! further connections here, and the one that stopped last is the one steps and values are about.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use casterm_proto::request::{Breakpoint, DebuggerState, Frame, Step, Variable};
+use casterm_proto::debugger::{Breakpoint, DebuggerState, Frame, Variable};
+use casterm_proto::request::Step;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
-use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::{oneshot, watch};
+use tokio::process::Command;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
-use crate::languages::lock;
+use crate::languages::KNOWN;
 use crate::runs::{Launch, Run};
-use crate::{tools, wire};
-
-struct Adapter {
-    name: &'static str,
-    /// The program and its arguments; `$PORT` marks one that listens instead of using its standard input and output.
-    command: &'static [&'static str],
-    install: &'static str,
-}
-
-const ADAPTERS: [Adapter; 5] = [
-    Adapter { name: "lldb", command: &["lldb-dap"], install: "xcode-select --install" },
-    Adapter {
-        name: "node",
-        command: &["js-debug-adapter", "$PORT", "127.0.0.1"],
-        install: "mkdir -p $TOOLS/bin && curl -fsSL $(curl -fsSL https://api.github.com/repos/microsoft/vscode-js-debug/releases/latest | grep -o 'https://[^\"]*js-debug-dap-[^\"]*tar.gz') | tar xz -C $TOOLS && printf '#!/bin/sh\\nexec node \"%s/js-debug/src/dapDebugServer.js\" \"$@\"\\n' $TOOLS > $TOOLS/bin/js-debug-adapter && chmod +x $TOOLS/bin/js-debug-adapter",
-    },
-    Adapter {
-        name: "go",
-        command: &["dlv", "dap", "--listen=127.0.0.1:$PORT"],
-        install: "go install github.com/go-delve/delve/cmd/dlv@latest",
-    },
-    Adapter {
-        name: "python",
-        command: &["debugpy-adapter"],
-        install: "python3 -m venv $TOOLS/debugpy && $TOOLS/debugpy/bin/pip install debugpy && mkdir -p $TOOLS/bin && ln -sf $TOOLS/debugpy/bin/debugpy-adapter $TOOLS/bin/",
-    },
-    Adapter {
-        name: "coreclr",
-        command: &["netcoredbg", "--interpreter=vscode"],
-        install: "echo 'Put netcoredbg from https://github.com/Samsung/netcoredbg/releases on your PATH'",
-    },
-];
+use crate::tools::Tool;
+use crate::wire::{self, Peer, lock};
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
@@ -64,9 +34,8 @@ pub struct Debugger(Arc<Inner>);
 
 struct Inner {
     session: Mutex<Option<Arc<Session>>>,
-    breakpoints: Mutex<Vec<Breakpoint>>,
-    state: Mutex<DebuggerState>,
-    changed: UnboundedSender<DebuggerState>,
+    /// What everyone sees. Its breakpoints outlive what is debugged.
+    state: watch::Sender<DebuggerState>,
 }
 
 struct Session {
@@ -78,56 +47,69 @@ struct Session {
 }
 
 struct Connection {
-    send: UnboundedSender<Value>,
-    last_id: AtomicI64,
-    asked: Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>,
+    peer: Peer,
     ready: watch::Sender<bool>,
 }
 
+fn write(state: &mut DebuggerState, words: &str) {
+    state.output.push_str(words);
+    let cut = state.output.ceil_char_boundary(state.output.len().saturating_sub(OUTPUT));
+    state.output.drain(..cut);
+}
+
+fn go_on(state: &mut DebuggerState) {
+    state.stopped = None;
+    state.frames.clear();
+    state.variables.clear();
+}
+
+impl Default for Debugger {
+    fn default() -> Self {
+        Self(Arc::new(Inner { session: Mutex::default(), state: watch::Sender::default() }))
+    }
+}
+
 impl Debugger {
-    pub fn new(changed: UnboundedSender<DebuggerState>) -> Self {
-        Self(Arc::new(Inner {
-            session: Mutex::default(),
-            breakpoints: Mutex::default(),
-            state: Mutex::default(),
-            changed,
-        }))
+    pub fn state(&self) -> DebuggerState {
+        self.0.state.borrow().clone()
     }
 
-    pub fn state(&self) -> DebuggerState {
-        DebuggerState { breakpoints: lock(&self.0.breakpoints).clone(), ..lock(&self.0.state).clone() }
+    /// Tells of changes. A program that writes a lot makes many, of which only the last counts.
+    pub fn changes(&self) -> watch::Receiver<DebuggerState> {
+        self.0.state.subscribe()
     }
 
     fn change(&self, change: impl FnOnce(&mut DebuggerState)) {
-        change(&mut lock(&self.0.state));
-        let _ = self.0.changed.send(self.state());
+        self.0.state.send_modify(change);
     }
 
     /// Starts a run under its language's debugger, in place of what is debugged now.
     pub async fn start(&self, run: &Run) -> Result<()> {
         let launch = run.debug.as_ref().with_context(|| format!("{} cannot be debugged yet", run.name))?;
-        let adapter = ADAPTERS.iter().find(|adapter| adapter.name == launch.adapter).context("no such adapter")?;
-        let program = tools::find(adapter.command[0], &run.cwd).or_else(|| from_xcode(adapter.command[0]));
-        let Some(program) = program else {
-            let install = adapter.install.replace("$TOOLS", &tools::installed().to_string_lossy());
+        let adapter = KNOWN.adapters.iter().find(|it| it.name == launch.adapter).context("no such adapter")?;
+        let Some(program) = adapter.find(&run.cwd).or_else(|| from_xcode(&adapter.command[0])) else {
+            let install = adapter.install().unwrap_or_default();
             bail!("the debugger for {} is not installed; install it with: {install}", launch.adapter);
         };
         self.step(Step::Stop).await.ok();
-        self.change(|state| *state = DebuggerState { run: Some(run.name.clone()), ..DebuggerState::default() });
+        self.change(|state| {
+            go_on(state);
+            state.output.clear();
+            state.run = Some(run.name.clone());
+        });
         let started = self.build_and_launch(run, launch, adapter, &program).await;
         if let Err(error) = &started {
-            let words = format!("{error:#}\n");
             self.change(|state| {
                 state.run = None;
-                state.output.push_str(&words);
+                write(state, &format!("{error:#}\n"));
             });
         }
         started
     }
 
-    async fn build_and_launch(&self, run: &Run, launch: &Launch, adapter: &Adapter, program: &Path) -> Result<()> {
+    async fn build_and_launch(&self, run: &Run, launch: &Launch, adapter: &Tool, program: &Path) -> Result<()> {
         if let Some(build) = &launch.build {
-            self.change(|state| state.output = format!("$ {build}\n"));
+            self.change(|state| write(state, &format!("$ {build}\n")));
             let built = Command::new("sh").args(["-c", build]).current_dir(&run.cwd).output().await?;
             if !built.status.success() {
                 let said = [built.stdout, built.stderr].concat();
@@ -152,7 +134,18 @@ impl Debugger {
             stopped: Mutex::default(),
             ended: watch::Sender::new(false),
         });
-        let connection = self.connect(&session, port, &mut child).await?;
+        let ends = match port {
+            Some(port) => {
+                let (read, write) = reach(port).await?.into_split();
+                wire::connect(read, write)
+            }
+            None => {
+                let pipes = child.stdin.take().zip(child.stdout.take());
+                let (stdin, stdout) = pipes.context("the debugger has no pipes")?;
+                wire::connect(stdout, stdin)
+            }
+        };
+        let connection = self.listen(&session, ends);
         *lock(&self.0.session) = Some(session.clone());
         let (debugger, watched) = (self.clone(), session.clone());
         tokio::spawn(async move {
@@ -168,40 +161,20 @@ impl Debugger {
         self.launch(&connection, launch.config.clone()).await
     }
 
-    /// Opens a connection to the adapter, whose events change the state.
-    async fn connect(&self, session: &Arc<Session>, port: Option<u16>, child: &mut Child) -> Result<Arc<Connection>> {
-        let ends = match port {
-            Some(port) => {
-                let (read, write) = reach(port).await?.into_split();
-                wire::connect(read, write)
-            }
-            None => {
-                let (stdin, stdout) =
-                    child.stdin.take().zip(child.stdout.take()).context("the debugger has no pipes")?;
-                wire::connect(stdout, stdin)
-            }
-        };
-        Ok(self.listen(session, ends))
-    }
-
+    /// Takes a connection to the adapter, whose events change the state.
     fn listen(
         &self,
         session: &Arc<Session>,
-        (send, mut received): (UnboundedSender<Value>, tokio::sync::mpsc::UnboundedReceiver<Value>),
+        (peer, mut received): (Peer, UnboundedReceiver<Value>),
     ) -> Arc<Connection> {
-        let connection = Arc::new(Connection {
-            send,
-            last_id: AtomicI64::new(0),
-            asked: Mutex::default(),
-            ready: watch::Sender::new(false),
-        });
+        let connection = Arc::new(Connection { peer, ready: watch::Sender::new(false) });
         lock(&session.connections).push(connection.clone());
         let (debugger, session, listening) = (self.clone(), session.clone(), connection.clone());
         tokio::spawn(async move {
             while let Some(message) = received.recv().await {
                 debugger.receive(&session, &listening, message);
             }
-            lock(&listening.asked).clear();
+            listening.peer.ended();
             let left = {
                 let mut connections = lock(&session.connections);
                 connections.retain(|connection| !Arc::ptr_eq(connection, &listening));
@@ -240,7 +213,8 @@ impl Debugger {
                 bail!("{}", failed.clone().and_then(Result::err).unwrap_or_default());
             }
         }
-        for path in self.files_with_breakpoints() {
+        let files: BTreeSet<PathBuf> = self.state().breakpoints.into_iter().map(|it| it.path).collect();
+        for path in files {
             self.set_breakpoints(connection, &path).await?;
         }
         let filters: Vec<&str> = abilities["exceptionBreakpointFilters"]
@@ -259,30 +233,26 @@ impl Debugger {
         launched.unwrap_or(Ok(())).map_err(|error| anyhow!(error))
     }
 
-    fn receive(&self, session: &Arc<Session>, connection: &Arc<Connection>, message: Value) {
+    fn receive(&self, session: &Arc<Session>, connection: &Arc<Connection>, mut message: Value) {
         match message["type"].as_str() {
             Some("response") => {
-                let Some(asked) = message["request_seq"].as_i64().and_then(|id| lock(&connection.asked).remove(&id))
-                else {
-                    return;
-                };
-                let _ = asked.send(if message["success"] == true {
-                    Ok(message["body"].clone())
+                let answer = if message["success"] == true {
+                    Ok(message["body"].take())
                 } else {
                     let detail = message["body"]["error"]["format"].as_str().or(message["message"].as_str());
                     Err(anyhow!("{}", detail.unwrap_or("the debugger refused")))
-                });
+                };
+                connection.peer.answered(message["request_seq"].as_i64(), answer);
             }
             Some("request") => {
-                let done = message["command"] == "startDebugging";
-                let id = connection.last_id.fetch_add(1, Ordering::Relaxed) + 1;
-                let _ = connection.send.send(json!({
-                    "seq": id, "type": "response", "request_seq": message["seq"], "command": message["command"],
-                    "success": done, "body": {},
+                let follows = message["command"] == "startDebugging";
+                connection.peer.tell(json!({
+                    "seq": connection.peer.next_id(), "type": "response", "request_seq": message["seq"],
+                    "command": message["command"], "success": follows, "body": {},
                 }));
-                if done {
-                    let mut config = message["arguments"]["configuration"].clone();
-                    config["request"] = message["arguments"]["request"].clone();
+                if follows {
+                    let mut config = message["arguments"]["configuration"].take();
+                    config["request"] = message["arguments"]["request"].take();
                     self.follow(session.clone(), config);
                 }
             }
@@ -303,7 +273,7 @@ impl Debugger {
                 debugger.launch(&connection, config).await
             };
             if let Err(error) = followed.await {
-                debugger.change(|state| state.output.push_str(&format!("{error:#}\n")));
+                debugger.change(|state| write(state, &format!("{error:#}\n")));
             }
         });
         tokio::spawn(following);
@@ -314,17 +284,7 @@ impl Debugger {
         match message["event"].as_str() {
             Some("initialized") => drop(connection.ready.send_replace(true)),
             Some("output") if body["category"] != "telemetry" => {
-                let output = body["output"].as_str().unwrap_or_default().to_owned();
-                self.change(|state| {
-                    state.output.push_str(&output);
-                    if state.output.len() > OUTPUT {
-                        let mut cut = state.output.len() - OUTPUT;
-                        while !state.output.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-                        state.output.drain(..cut);
-                    }
-                });
+                self.change(|state| write(state, body["output"].as_str().unwrap_or_default()));
             }
             Some("stopped") => {
                 let thread = body["threadId"].as_i64().unwrap_or(1);
@@ -372,28 +332,16 @@ impl Debugger {
 
     fn goes_on(&self, session: &Session) {
         *lock(&session.stopped) = None;
-        self.change(|state| {
-            state.stopped = None;
-            state.frames.clear();
-            state.variables.clear();
-        });
+        self.change(go_on);
     }
 
     fn over(&self, session: &Arc<Session>) {
-        let current = {
-            let mut now = lock(&self.0.session);
-            let same = now.as_ref().is_some_and(|now| Arc::ptr_eq(now, session));
-            if same {
-                *now = None;
-            }
-            same
-        };
-        if current {
+        let mut now = lock(&self.0.session);
+        if now.as_ref().is_some_and(|now| Arc::ptr_eq(now, session)) {
+            *now = None;
             self.change(|state| {
+                go_on(state);
                 state.run = None;
-                state.stopped = None;
-                state.frames.clear();
-                state.variables.clear();
             });
         }
     }
@@ -460,43 +408,24 @@ impl Debugger {
         condition: Option<String>,
         log: Option<String>,
     ) -> Result<bool> {
-        let set = {
-            let mut breakpoints = lock(&self.0.breakpoints);
-            let place = breakpoints.iter().position(|it| it.path == path && it.line == line);
-            let wanted = Breakpoint { path: path.clone(), line, condition, log, verified: true };
-            match place {
-                Some(place)
-                    if breakpoints[place].condition == wanted.condition && breakpoints[place].log == wanted.log =>
-                {
-                    breakpoints.remove(place);
-                    false
-                }
-                Some(place) => {
-                    breakpoints[place] = wanted;
-                    true
-                }
-                None => {
-                    breakpoints.push(wanted);
-                    true
-                }
+        let wanted = Breakpoint { path: path.clone(), line, condition, log, verified: true };
+        let mut set = true;
+        self.change(|state| {
+            if let Some(at) = state.breakpoints.iter().position(|it| it.path == wanted.path && it.line == line) {
+                let old = state.breakpoints.remove(at);
+                set = (&old.condition, &old.log) != (&wanted.condition, &wanted.log);
             }
-        };
+            state.breakpoints.extend(set.then_some(wanted));
+        });
         let connections = self.session().map(|session| lock(&session.connections).clone()).unwrap_or_default();
         for connection in connections {
             self.set_breakpoints(&connection, &path).await?;
         }
-        self.change(|_| {});
         Ok(set)
     }
 
-    fn files_with_breakpoints(&self) -> Vec<PathBuf> {
-        let paths: BTreeMap<PathBuf, ()> =
-            lock(&self.0.breakpoints).iter().map(|breakpoint| (breakpoint.path.clone(), ())).collect();
-        paths.into_keys().collect()
-    }
-
     async fn set_breakpoints(&self, connection: &Connection, path: &Path) -> Result<()> {
-        let mine: Vec<Breakpoint> = lock(&self.0.breakpoints).iter().filter(|it| it.path == path).cloned().collect();
+        let mine: Vec<Breakpoint> = self.state().breakpoints.into_iter().filter(|it| it.path == path).collect();
         let wanted: Vec<Value> = mine
             .iter()
             .map(|it| {
@@ -512,40 +441,31 @@ impl Debugger {
             .collect();
         let answer =
             connection.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted })).await?;
-        let set = answer["breakpoints"].as_array().cloned().unwrap_or_default();
-        for (mine, set) in mine.iter().zip(set) {
-            let mut all = lock(&self.0.breakpoints);
-            if let Some(kept) = all.iter_mut().find(|it| it.path == mine.path && it.line == mine.line) {
-                kept.verified = set["verified"] == true;
+        self.change(|state| {
+            for (mine, set) in mine.iter().zip(answer["breakpoints"].as_array().into_iter().flatten()) {
+                if let Some(kept) = state.breakpoints.iter_mut().find(|it| it.path == path && it.line == mine.line) {
+                    kept.verified = set["verified"] == true;
+                }
             }
-        }
+        });
         Ok(())
     }
 }
 
 impl Connection {
     async fn ask(&self, command: &str, arguments: Value) -> Result<Value> {
-        let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let (answer, answered) = oneshot::channel();
-        lock(&self.asked).insert(id, answer);
-        self.send.send(json!({ "seq": id, "type": "request", "command": command, "arguments": arguments }))?;
-        answered.await.map_err(|_| anyhow!("the debugger ended"))?
+        let question = |id| json!({ "seq": id, "type": "request", "command": command, "arguments": arguments });
+        self.peer.ask(question).await
     }
 
     async fn locals(&self, frame: i64) -> Vec<Variable> {
         let scopes = self.ask("scopes", json!({ "frameId": frame })).await.unwrap_or_default();
+        let shown = scopes["scopes"].as_array().into_iter().flatten().filter(|scope| {
+            let registers = scope["name"].as_str().is_some_and(|name| name.contains("Registers"));
+            scope["expensive"] != true && scope["presentationHint"] != "registers" && !registers
+        });
         let mut found = Vec::new();
-        for scope in scopes["scopes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|scope| {
-                scope["expensive"] != true
-                    && scope["presentationHint"] != "registers"
-                    && !scope["name"].as_str().is_some_and(|name| name.contains("Registers"))
-            })
-            .take(3)
-        {
+        for scope in shown.take(3) {
             found.extend(self.variables(scope["variablesReference"].as_i64().unwrap_or(0)).await.unwrap_or_default());
         }
         found

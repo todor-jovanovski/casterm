@@ -11,50 +11,60 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
-use casterm_git::{Commit, CommitFile, FileDiff, GraphRow, Refs, Repo, Status, graph, parse_diff};
+use casterm_git::{ChangeKind, Commit, GraphRow, Refs, Repo, Status, graph};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::window::hub::{Hub, HubEvent};
+use self::diff::Patch;
+use crate::ui::ask_which;
+use crate::window::hub::{ask_for_text, fail};
 
 pub struct GitPane {
-    hub: Entity<Hub>,
     repo: Repo,
     status: Status,
-    refs: Refs,
-    commits: Vec<Commit>,
-    graph: Vec<GraphRow>,
+    history: History,
     view: View,
-    /// The files the diff is of, the selected one first where only one is shown.
-    diff: Vec<FileDiff>,
+    patch: Patch,
     /// The selected change: its path, and whether it is the staged side.
     selected: Option<(String, bool)>,
-    /// Lines chosen to stage alone, as hunk and line.
-    lines: std::collections::BTreeSet<(usize, usize)>,
-    commit: Option<Shown>,
+    /// The commit that is looked at.
+    commit: Option<Commit>,
     message: Entity<TextareaState>,
     amend: bool,
     search: Entity<InputState>,
     /// What git is doing now, for the toolbar.
     busy: Option<SharedString>,
+    /// Whether there is no room for the branches beside everything else.
+    narrow: bool,
     focus: FocusHandle,
     commit_scroll: UniformListScrollHandle,
     _watch: Task<()>,
     _load: Task<()>,
     _diff: Task<()>,
     _run: Task<()>,
-    _search: Subscription,
+    _subscriptions: [Subscription; 4],
 }
 
-/// The commit that is looked at.
-struct Shown {
-    commit: Commit,
-    message: String,
-    files: Vec<CommitFile>,
-    file: Option<String>,
+/// The commits and what points at them.
+#[derive(Default)]
+struct History {
+    refs: Refs,
+    commits: Vec<Commit>,
+    graph: Vec<GraphRow>,
+    /// What it was read for: where every ref stood, and what was searched. While that holds, so does the rest.
+    read_for: (String, String, String),
+}
+
+impl History {
+    fn read(repo: &Repo, read_for: (String, String, String)) -> Result<Self> {
+        let (heads, _, search) = &read_for;
+        let (refs, commits) = (repo.refs(heads)?, repo.log(COMMITS, search)?);
+        Ok(Self { refs, graph: graph(&commits), commits, read_for })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,84 +74,82 @@ enum View {
 }
 
 const COMMITS: usize = 2000;
-
-struct Loaded {
-    status: Status,
-    refs: Refs,
-    commits: Vec<Commit>,
-}
+const SETTLES: Duration = Duration::from_millis(500);
+const NARROW: Pixels = px(860.0);
 
 impl GitPane {
-    pub fn new(root: PathBuf, hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let this = cx.entity().downgrade();
-        let watch = crate::watch::watch(vec![root.clone()], Duration::from_millis(500), cx, move |changed, cx| {
-            // Git's own lock files come and go with every command, this pane's too.
-            if changed.iter().any(|path| path.extension().is_none_or(|ending| ending != "lock")) {
-                let _ = this.update(cx, |this, cx| this.load(cx));
-            }
+    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let this = cx.weak_entity();
+        let watch = crate::watch::project(&root, SETTLES, cx, move |cx| {
+            let _ = this.update(cx, |this, cx| this.load(cx));
         });
-        let message = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10).placeholder("What this commit does"));
+        let message = cx.new(|cx| {
+            TextareaState::new(window, cx).auto_grow(3, 10).placeholder("What this commit does (⌘↩ commits)")
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
-        let searched = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.load(cx);
-            }
-        });
+        let patch = Patch::new(cx);
+        let subscriptions = [
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.load(cx);
+                }
+            }),
+            cx.subscribe_in(&message, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: true, .. }) {
+                    this.commit(false, window, cx);
+                }
+            }),
+            // Its buttons follow what is selected in it.
+            cx.observe(&patch.view, |_, _, cx| cx.notify()),
+            cx.subscribe(&patch.view, Self::diff_event),
+        ];
         let mut pane = Self {
-            hub,
             repo: Repo { root },
             status: Status::default(),
-            refs: Refs::default(),
-            commits: Vec::new(),
-            graph: Vec::new(),
+            history: History::default(),
             view: View::Changes,
-            diff: Vec::new(),
+            patch,
             selected: None,
-            lines: Default::default(),
             commit: None,
             message,
             amend: false,
             search,
             busy: None,
+            narrow: false,
             focus: cx.focus_handle(),
             commit_scroll: UniformListScrollHandle::new(),
             _watch: watch,
             _load: Task::ready(()),
             _diff: Task::ready(()),
             _run: Task::ready(()),
-            _search: searched,
+            _subscriptions: subscriptions,
         };
         pane.load(cx);
         pane
     }
 
-    /// Reads everything again.
+    /// Reads what changed, and the history when it moved.
     fn load(&mut self, cx: &mut Context<Self>) {
         let (repo, search) = (self.repo.clone(), self.search.read(cx).value().trim().to_owned());
+        let known = self.history.read_for.clone();
         let loading = cx.background_spawn(async move {
-            Ok::<_, anyhow::Error>(Loaded {
-                status: repo.status()?,
-                refs: repo.refs()?,
-                commits: repo.log(COMMITS, None, &search)?,
-            })
+            let status = repo.status()?;
+            let read_for = (repo.heads()?, status.head.clone(), search);
+            let history = (read_for != known).then(|| History::read(&repo, read_for)).transpose()?;
+            anyhow::Ok((status, history))
         });
         self._load = cx.spawn(async move |this, cx| {
             let loaded = loading.await;
             let _ = this.update(cx, |this, cx| match loaded {
-                Ok(loaded) => {
-                    this.graph = graph(&loaded.commits);
-                    (this.status, this.refs, this.commits) = (loaded.status, loaded.refs, loaded.commits);
+                Ok((status, history)) => {
+                    this.status = status;
+                    this.history = history.unwrap_or(std::mem::take(&mut this.history));
                     this.keep_selection(cx);
                     cx.notify();
                 }
-                Err(error) => this.fail(&error, cx),
+                Err(error) => fail(format!("{error:#}"), cx),
             });
         });
-    }
-
-    fn fail(&self, error: &anyhow::Error, cx: &mut Context<Self>) {
-        let words = format!("{error:#}");
-        self.hub.update(cx, |_, cx| cx.emit(HubEvent::Failed(words)));
     }
 
     /// Runs a git command beside the window and reads everything again.
@@ -150,6 +158,17 @@ impl GitPane {
         doing: impl Into<SharedString>,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Repo) -> Result<()> + Send + 'static,
+    ) {
+        self.run_then(doing, cx, work, |_, _| {});
+    }
+
+    /// Runs a git command as [`run`](Self::run) does, and goes on once it worked.
+    fn run_then(
+        &mut self,
+        doing: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Repo) -> Result<()> + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         if self.busy.is_some() {
             return;
@@ -162,8 +181,9 @@ impl GitPane {
             let done = running.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = None;
-                if let Err(error) = done {
-                    this.fail(&error, cx);
+                match done {
+                    Ok(()) => then(this, cx),
+                    Err(error) => fail(format!("{error:#}"), cx),
                 }
                 this.load(cx);
                 cx.notify();
@@ -171,54 +191,66 @@ impl GitPane {
         });
     }
 
+    /// Runs git with some arguments, as [`run`](Self::run) does.
+    fn git(&mut self, doing: impl Into<SharedString>, arguments: &[&str], cx: &mut Context<Self>) {
+        let arguments: Vec<String> = arguments.iter().map(|&argument| argument.to_owned()).collect();
+        self.run(doing, cx, move |repo| repo.run(&arguments.iter().map(String::as_str).collect::<Vec<_>>()).map(drop));
+    }
+
     /// Runs a git command the user has to agree to first.
     fn run_if_sure(
         &mut self,
         question: String,
-        detail: &str,
-        yes: &str,
+        detail: &'static str,
+        yes: &'static [&'static str; 1],
         window: &mut Window,
         cx: &mut Context<Self>,
         work: impl FnOnce(&Repo) -> Result<()> + Send + 'static,
     ) {
-        let answer = window.prompt(PromptLevel::Warning, &question, Some(detail), &[yes, "Cancel"], cx);
+        let answer = ask_which(question, detail, yes, window, cx);
         cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| this.run("Working", cx, work));
+            if answer.await.is_some() {
+                let _ = this.update(cx, |this, cx| this.run(yes[0], cx, work));
             }
         })
         .detach();
     }
 
-    fn show_diff(&mut self, cx: &mut Context<Self>, read: impl FnOnce(&Repo) -> Result<String> + Send + 'static) {
-        let repo = self.repo.clone();
-        let reading = cx.background_spawn(async move { read(&repo).map(|diff| parse_diff(&diff)) });
-        self._diff = cx.spawn(async move |this, cx| {
-            let diff = reading.await.unwrap_or_default();
-            let _ = this.update(cx, |this, cx| {
-                this.lines.clear();
-                this.diff = diff;
-                cx.notify();
-            });
+    fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        self.clear_diff(cx);
+        self.keep_selection(cx);
+        cx.notify();
+    }
+
+    fn new_branch(at: String, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        ask_for_text("The new branch's name", "", cx, move |name, _, cx| {
+            if !name.is_empty() {
+                this.update(cx, |this, cx| this.git("Branching", &["switch", "-c", &name, &at], cx));
+            }
+        });
+    }
+
+    fn stash(&mut self, cx: &mut Context<Self>) {
+        let this = cx.entity();
+        ask_for_text("What the stash holds", "", cx, move |message, _, cx| {
+            this.update(cx, |this, cx| this.run("Stashing", cx, move |repo| repo.stash(&message)));
         });
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let count = |count: usize| if count > 0 { format!(" {count}") } else { String::new() };
-        let button = |name: &'static str, icon: IconName, label: String| {
-            Button::new(name).ghost().small().icon(Icon::new(icon)).label(label)
+        let button = |name: &'static str, icon: IconName, count: String| {
+            let words = if self.narrow { count } else { format!("{name}{count}") };
+            Button::new(name).ghost().small().icon(Icon::new(icon)).label(words).tooltip(name)
         };
-        let tab = |name: &'static str, view: View, label: String| {
+        let tab = |name: &'static str, view: View, count: String| {
             Button::new(name)
                 .small()
                 .map(|it| if self.view == view { it.secondary() } else { it.ghost() })
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.view = view;
-                    this.diff.clear();
-                    this.keep_selection(cx);
-                    cx.notify();
-                }))
+                .label(format!("{name}{count}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_view(view, cx)))
         };
         h_flex()
             .flex_none()
@@ -227,65 +259,48 @@ impl GitPane {
             .gap_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(tab("changes", View::Changes, format!("Changes{}", count(self.status.changes.len()))))
-            .child(tab("history", View::History, "History".into()))
+            .child(tab("Changes", View::Changes, count(self.status.changes.len())))
+            .child(tab("History", View::History, String::new()))
             .child(div().flex_1())
             .children(
                 self.busy
                     .clone()
                     .map(|doing| div().px_2().text_xs().text_color(cx.theme().muted_foreground).child(doing)),
             )
-            .child(button("fetch", IconName::RefreshCw, "Fetch".into()).on_click(cx.listener(|this, _, _, cx| {
-                this.run("Fetching", cx, |repo| repo.run(&["fetch", "--all", "--prune"]).map(drop));
-            })))
             .child(
-                button("pull", IconName::ArrowDownToLine, format!("Pull{}", count(self.status.behind))).on_click(
-                    cx.listener(|this, _, _, cx| this.run("Pulling", cx, |repo| repo.run(&["pull"]).map(drop))),
-                ),
+                button("Fetch", IconName::RefreshCw, String::new())
+                    .on_click(cx.listener(|this, _, _, cx| this.git("Fetching", &["fetch", "--all", "--prune"], cx))),
             )
             .child(
-                button("push", IconName::ArrowUpFromLine, format!("Push{}", count(self.status.ahead)))
+                button("Pull", IconName::ArrowDownToLine, count(self.status.behind))
+                    .on_click(cx.listener(|this, _, _, cx| this.git("Pulling", &["pull"], cx))),
+            )
+            .child(
+                button("Push", IconName::ArrowUpFromLine, count(self.status.ahead))
                     .on_click(cx.listener(|this, _, _, cx| this.run("Pushing", cx, |repo| repo.push(false)))),
             )
-            .child(button("stash", IconName::Archive, "Stash".into()).on_click(cx.listener(|_, _, window, cx| {
-                let this = cx.entity();
-                crate::window::ask_for_text(
-                    "What the stash holds".into(),
-                    String::new(),
-                    window,
-                    cx,
-                    move |message, _, cx| {
-                        this.update(cx, |this, cx| this.run("Stashing", cx, move |repo| repo.stash(&message)));
-                    },
-                );
-            })))
-            .child(button("branch", IconName::GitBranchPlus, "Branch".into()).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.new_branch("HEAD".into(), window, cx);
-                },
-            )))
-    }
-
-    fn new_branch(&mut self, at: String, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity();
-        crate::window::ask_for_text("The new branch's name".into(), String::new(), window, cx, move |name, _, cx| {
-            if !name.is_empty() {
-                let at = at.clone();
-                this.update(cx, |this, cx| {
-                    this.run("Branching", cx, move |repo| repo.run(&["switch", "-c", &name, &at]).map(drop));
-                });
-            }
-        });
+            .child(
+                button("Stash", IconName::Archive, String::new())
+                    .on_click(cx.listener(|this, _, _, cx| this.stash(cx))),
+            )
+            .child(
+                button("Branch", IconName::GitBranchPlus, String::new())
+                    .on_click(cx.listener(|_, _, _, cx| Self::new_branch("HEAD".into(), cx))),
+            )
     }
 
     /// What git is in the middle of, with the ways out of it.
     fn render_operation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let operation = self.status.operation?;
-        let conflicts =
-            self.status.changes.iter().filter(|it| it.unstaged == Some(casterm_git::ChangeKind::Conflicted)).count();
-        let words = match conflicts {
+        let conflicted = |change: &&casterm_git::Change| change.unstaged == Some(ChangeKind::Conflicted);
+        let words = match self.status.changes.iter().filter(conflicted).count() {
             0 => format!("{operation:?}: ready to go on"),
-            count => format!("{operation:?}: {count} conflicted, to be settled in the editor and staged"),
+            count => format!("{operation:?}: {count} conflicted, to be settled and staged"),
+        };
+        let finish = |name: &'static str, abort: bool| {
+            Button::new(name).xsmall().label(name).on_click(cx.listener(move |this, _, _, cx| {
+                this.run(name, cx, move |repo| repo.finish(operation, abort));
+            }))
         };
         Some(
             h_flex()
@@ -295,12 +310,8 @@ impl GitPane {
                 .gap_2()
                 .bg(cx.theme().warning.opacity(0.14))
                 .child(div().flex_1().child(words))
-                .child(Button::new("go-on").xsmall().label("Continue").on_click(cx.listener(move |this, _, _, cx| {
-                    this.run("Continuing", cx, move |repo| repo.finish(operation, false));
-                })))
-                .child(Button::new("abort").xsmall().label("Abort").on_click(cx.listener(move |this, _, _, cx| {
-                    this.run("Aborting", cx, move |repo| repo.finish(operation, true));
-                }))),
+                .child(finish("Continue", false))
+                .child(finish("Abort", true)),
         )
     }
 }
@@ -317,10 +328,21 @@ impl Render for GitPane {
             View::Changes => self.render_changes(cx).into_any_element(),
             View::History => self.render_history(cx).into_any_element(),
         };
+        let refs = (!self.narrow).then(|| self.render_refs(cx));
+        let this = cx.weak_entity();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
             .text_sm()
+            .on_prepaint(move |bounds, _, cx| {
+                let narrow = bounds.size.width < NARROW;
+                let _ = this.update(cx, |this, cx| {
+                    if this.narrow != narrow {
+                        this.narrow = narrow;
+                        cx.notify();
+                    }
+                });
+            })
             .child(self.render_toolbar(cx))
             .children(self.render_operation(cx))
             .child(
@@ -328,7 +350,7 @@ impl Render for GitPane {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.render_refs(cx))
+                    .children(refs)
                     .child(div().flex_1().min_w_0().h_full().child(content)),
             )
     }

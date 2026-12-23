@@ -149,7 +149,7 @@ impl Layout {
     }
 
     /// Each pane's rectangle in a unit square, as (x, y, width, height).
-    pub fn rects(&self) -> Vec<(PaneId, [f32; 4])> {
+    fn rects(&self) -> Vec<(PaneId, [f32; 4])> {
         fn place(layout: &Layout, [x, y, w, h]: [f32; 4], out: &mut Vec<(PaneId, [f32; 4])>) {
             match layout {
                 Layout::Pane(id) => out.push((*id, [x, y, w, h])),

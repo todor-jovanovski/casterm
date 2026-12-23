@@ -1,17 +1,18 @@
 //! The changes: what is staged and what is not, and the commit they become.
 
-use casterm_git::{Change, ChangeKind};
+use casterm_git::{Change, ChangeKind, Repo};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, button::*, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::*, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::GitPane;
+use super::{GitPane, View};
+use crate::ui::{Looks, icon_button, nothing, rows};
 use crate::window::theme::ActiveTones;
 
-pub(super) fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
+pub fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
     match kind {
         ChangeKind::Added | ChangeKind::Untracked => cx.theme().success,
         ChangeKind::Deleted | ChangeKind::Conflicted => cx.theme().danger,
@@ -26,10 +27,10 @@ impl GitPane {
     }
 
     /// Keeps the selected change selected after everything was read again, or selects the next best.
-    pub(super) fn keep_selection(&mut self, cx: &mut Context<Self>) {
-        if self.view == super::View::History {
-            if self.commit.is_none() && !self.commits.is_empty() {
-                self.show_commit(0, cx);
+    pub fn keep_selection(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::History {
+            if let Some(commit) = self.commit.as_ref().or(self.history.commits.first()) {
+                self.show_commit(commit.clone(), cx);
             }
             return;
         }
@@ -42,52 +43,65 @@ impl GitPane {
             Some((path, staged)) => self.select(path, staged, cx),
             None => {
                 self.selected = None;
-                self.diff.clear();
+                self.clear_diff(cx);
             }
         }
     }
 
     fn select(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
-        let untracked =
-            self.status.changes.iter().any(|it| it.path == path && it.unstaged == Some(ChangeKind::Untracked));
+        let change = self.status.changes.iter().find(|it| it.path == path);
+        let kind = change.and_then(|change| change.unstaged).filter(|_| !staged);
         self.selected = Some((path.clone(), staged));
-        self.show_diff(
-            cx,
-            move |repo| {
-                if untracked && !staged { repo.diff_untracked(&path) } else { repo.diff(&path, staged) }
-            },
-        );
+        match kind {
+            Some(ChangeKind::Conflicted) => self.show_conflicts(path, cx),
+            Some(ChangeKind::Untracked) => self.show_diff(cx, move |repo| repo.diff_untracked(&path)),
+            _ => self.show_diff(cx, move |repo| repo.diff(&path, staged)),
+        }
         cx.notify();
     }
 
-    fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().trim().to_owned();
         if message.is_empty() {
             return;
         }
         let (amend, all) = (self.amend, self.on_side(true).next().is_none());
-        self.amend = false;
-        self.message.update(cx, |input, cx| input.set_value("", window, cx));
-        self.run("Committing", cx, move |repo| {
+        let window = window.window_handle();
+        let commit = move |repo: &Repo| {
             // With nothing staged, everything is meant.
             if all && !amend {
                 repo.stage(&["."])?;
             }
-            repo.commit(&message, amend)?;
-            if push { repo.push(false) } else { Ok(()) }
+            repo.commit(&message, amend)
+        };
+        // A hook that refuses the commit leaves its message where it is.
+        self.run_then("Committing", cx, commit, move |this, cx| {
+            this.amend = false;
+            let _ = window.update(cx, |_, window, cx| {
+                this.message.update(cx, |input, cx| input.set_value("", window, cx));
+            });
+            if push {
+                this.run("Pushing", cx, |repo| repo.push(false));
+            }
         });
     }
 
     fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = amend;
-        if amend && self.message.read(cx).value().is_empty() {
-            let last = self.repo.last_message().unwrap_or_default();
-            self.message.update(cx, |input, cx| input.set_value(last, window, cx));
-        }
         cx.notify();
+        if !amend || !self.message.read(cx).value().is_empty() {
+            return;
+        }
+        let (repo, message) = (self.repo.clone(), self.message.clone());
+        let last = cx.background_spawn(async move { repo.message("HEAD").unwrap_or_default() });
+        cx.spawn_in(window, async move |_, cx| {
+            let last = last.await;
+            let _ = message.update_in(cx, |input, window, cx| input.set_value(last, window, cx));
+        })
+        .detach();
     }
 
-    pub(super) fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let empty = self.status.changes.is_empty();
         let has_message = !self.message.read(cx).value().trim().is_empty();
         let staged = self.on_side(true).count();
@@ -102,7 +116,8 @@ impl GitPane {
             .child(
                 v_flex()
                     .flex_none()
-                    .w(px(290.0))
+                    .w(relative(0.36))
+                    .max_w(px(290.0))
                     .h_full()
                     .border_r_1()
                     .border_color(cx.theme().border)
@@ -127,11 +142,8 @@ impl GitPane {
                                     ))
                                     .child(div().flex_1())
                                     .child(
-                                        Button::new("commit-push")
+                                        icon_button("commit-push", IconName::ArrowUpFromLine, "Commit and push")
                                             .small()
-                                            .ghost()
-                                            .icon(Icon::new(IconName::ArrowUpFromLine))
-                                            .tooltip("Commit and push")
                                             .disabled(!has_message)
                                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                                     )
@@ -149,21 +161,14 @@ impl GitPane {
                     ),
             )
             .child(div().flex_1().min_w_0().h_full().child(if empty {
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(cx.tones().faint)
-                    .child("Nothing has changed since the last commit")
-                    .into_any_element()
+                nothing("Nothing has changed since the last commit", cx).into_any_element()
             } else {
                 self.render_diff(self.selected.as_ref().map(|(_, staged)| *staged), cx).into_any_element()
             }))
     }
 
     fn render_side(&self, staged: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows: Vec<_> = self.on_side(staged).map(|change| self.render_change(change, staged, cx)).collect();
+        let count = self.on_side(staged).count();
         let (title, all) = if staged { ("Staged", "Unstage all") } else { ("Not staged", "Stage all") };
         v_flex()
             .flex_1()
@@ -173,9 +178,9 @@ impl GitPane {
                     .px_3()
                     .py_1()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{title} {}", rows.len()))
+                    .child(format!("{title} {count}"))
                     .child(div().flex_1())
-                    .children((!rows.is_empty()).then(|| {
+                    .children((count > 0).then(|| {
                         Button::new(all).ghost().xsmall().label(all).on_click(cx.listener(move |this, _, _, cx| {
                             this.run(
                                 all,
@@ -185,7 +190,13 @@ impl GitPane {
                         }))
                     })),
             )
-            .child(v_flex().id(title).flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .child(
+                rows(title, count, cx, move |this, index, cx| {
+                    div().children(this.on_side(staged).nth(index).map(|change| this.render_change(change, staged, cx)))
+                })
+                .flex_1()
+                .min_h_0(),
+            )
     }
 
     fn render_change(&self, change: &Change, staged: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -194,7 +205,7 @@ impl GitPane {
         let active = self.selected.as_ref().is_some_and(|(path, side)| *path == change.path && *side == staged);
         let group = SharedString::from(format!("change-{staged}-{}", change.path));
         let (path, moved, doomed) = (change.path.clone(), change.path.clone(), change.path.clone());
-        let icon = if staged { IconName::Minus } else { IconName::Plus };
+        let (icon, act) = if staged { (IconName::Minus, "Unstage") } else { (IconName::Plus, "Stage") };
         h_flex()
             .id(group.clone())
             .group(group.clone())
@@ -203,9 +214,7 @@ impl GitPane {
             .h(px(26.0))
             .gap_2()
             .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .when(active, |row| row.bg(cx.theme().list_active))
-            .when(!active, |row| row.hover(|row| row.bg(cx.tones().raised.opacity(0.6))))
+            .choice(active.then(|| cx.theme().list_active), cx)
             .child(div().flex_none().w(px(12.0)).text_xs().text_color(kind_color(kind, cx)).child(kind.letter()))
             .child(div().flex_none().max_w(relative(0.7)).truncate().child(name.to_owned()))
             .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(folder.to_owned()))
@@ -215,40 +224,29 @@ impl GitPane {
                     .invisible()
                     .group_hover(group, |buttons| buttons.visible())
                     .when(!staged, |buttons| {
-                        buttons.child(
-                            Button::new("discard")
-                                .ghost()
-                                .xsmall()
-                                .icon(Icon::new(IconName::Undo2))
-                                .tooltip("Discard")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let (path, untracked) = (doomed.clone(), kind == ChangeKind::Untracked);
-                                    let question = format!("Discard the changes to {path}?");
-                                    let detail = "They are not in a commit, so they cannot be brought back.";
-                                    this.run_if_sure(question, detail, "Discard", window, cx, move |repo| {
-                                        if untracked {
-                                            repo.discard(&[], &[&path])
-                                        } else {
-                                            repo.discard(&[&path], &[])
-                                        }
-                                    });
-                                })),
-                        )
+                        buttons.child(icon_button("discard", IconName::Undo2, "Discard").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let (path, untracked) = (doomed.clone(), kind == ChangeKind::Untracked);
+                                let question = format!("Discard the changes to {path}?");
+                                let detail = "They are not in a commit, so they cannot be brought back.";
+                                this.run_if_sure(question, detail, &["Discard"], window, cx, move |repo| {
+                                    if untracked { repo.discard(&[], &[&path]) } else { repo.discard(&[&path], &[]) }
+                                });
+                            },
+                        )))
                     })
-                    .child(Button::new("move").ghost().xsmall().icon(Icon::new(icon)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let path = moved.clone();
-                            this.run(
-                                "Staging",
-                                cx,
-                                move |repo| {
-                                    if staged { repo.unstage(&[&path]) } else { repo.stage(&[&path]) }
-                                },
-                            );
-                        },
-                    ))),
+                    .child(icon_button("move", icon, act).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let path = moved.clone();
+                        this.run(
+                            act,
+                            cx,
+                            move |repo| {
+                                if staged { repo.unstage(&[&path]) } else { repo.stage(&[&path]) }
+                            },
+                        );
+                    }))),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), staged, cx)))
     }

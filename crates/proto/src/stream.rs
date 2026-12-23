@@ -6,19 +6,15 @@
 
 use std::io::{self, Read, Write};
 
+use crate::terminal::Size;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Frame {
     /// The screen and its scrollback so far, in the format the client asked for. Replaces what the client has.
     Snapshot(Vec<u8>),
     Output(Vec<u8>),
-    /// The terminal has this many columns and rows from here on; from a client, a wish for that size. A cell's size is in
-    /// device pixels, and 0 from a client that does not know it.
-    Size {
-        cols: u16,
-        rows: u16,
-        cell: (u16, u16),
-    },
-    Exited(i32),
+    /// The terminal has this size from here on; from a client, a wish for it.
+    Size(Size),
     /// What the user typed, encoded for the program.
     Input(Vec<u8>),
     /// Whether the user looks at the terminal, which marks its agent's news as seen.
@@ -33,8 +29,9 @@ impl Frame {
         let (tag, body): (u8, &[u8]) = match self {
             Self::Snapshot(bytes) => (0, bytes),
             Self::Output(bytes) => (1, bytes),
-            Self::Size { cols, rows, cell } => (2, &[*cols, *rows, cell.0, cell.1].map(u16::to_le_bytes).concat()),
-            Self::Exited(code) => (3, &code.to_le_bytes()),
+            Self::Size(Size { cols, rows, cell }) => {
+                (2, &[*cols, *rows, cell.0, cell.1].map(u16::to_le_bytes).concat())
+            }
             Self::Input(bytes) => (4, bytes),
             Self::Focus(focused) => (5, &[u8::from(*focused)]),
         };
@@ -52,16 +49,14 @@ impl Frame {
     }
 
     pub fn decode(tag: u8, body: Vec<u8>) -> io::Result<Self> {
-        let short = || invalid("a frame too short");
         Ok(match tag {
             0 => Self::Snapshot(body),
             1 => Self::Output(body),
             2 => {
-                let numbers = *body.first_chunk::<8>().ok_or_else(short)?;
+                let numbers = *body.first_chunk::<8>().ok_or_else(|| invalid("a frame too short"))?;
                 let at = |index| u16::from_le_bytes([numbers[index], numbers[index + 1]]);
-                Self::Size { cols: at(0), rows: at(2), cell: (at(4), at(6)) }
+                Self::Size(Size { cols: at(0), rows: at(2), cell: (at(4), at(6)) })
             }
-            3 => Self::Exited(i32::from_le_bytes(*body.first_chunk::<4>().ok_or_else(short)?)),
             4 => Self::Input(body),
             5 => Self::Focus(body.first().is_some_and(|byte| *byte != 0)),
             _ => return Err(invalid("an unknown frame")),
@@ -98,8 +93,7 @@ mod tests {
         let frames = [
             Frame::Snapshot(vec![1, 2, 3]),
             Frame::Output(b"hello".to_vec()),
-            Frame::Size { cols: 120, rows: 40, cell: (17, 34) },
-            Frame::Exited(-1),
+            Frame::Size(Size { cols: 120, rows: 40, cell: (17, 34) }),
             Frame::Input(Vec::new()),
             Frame::Focus(true),
         ];

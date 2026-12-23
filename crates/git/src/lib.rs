@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail};
 
 pub use diff::{DiffLine, FileDiff, Hunk, Origin, parse_diff};
 pub use graph::{GraphRow, Link, graph};
-pub use log::{Branch, Commit, CommitFile, Refs, Stash};
+pub use log::{Branch, Commit, Refs, Stash};
 pub use run::Repo;
 pub use status::{Change, ChangeKind, Operation, Status};
 
@@ -38,13 +38,30 @@ pub fn checkout(path: &Path) -> Option<PathBuf> {
     git_folder(path).map(|(root, _)| root)
 }
 
+/// The folder all of a repository's worktrees share.
+fn shared_folder(git: &Path) -> Option<PathBuf> {
+    match fs::read_to_string(git.join("commondir")) {
+        Ok(shared) => git.join(shared.trim()).canonicalize().ok(),
+        Err(_) => Some(git.to_owned()),
+    }
+}
+
 /// The repository's main checkout, which all of its worktrees share.
 pub fn main_checkout(path: &Path) -> Option<PathBuf> {
-    let (root, git) = git_folder(path)?;
-    let common = fs::read_to_string(git.join("commondir"));
-    let Ok(common) = common else { return Some(root) };
-    let shared = git.join(common.trim()).canonicalize().ok()?;
-    shared.parent().map(Path::to_owned)
+    let (_, git) = git_folder(path)?;
+    shared_folder(&git)?.parent().map(Path::to_owned)
+}
+
+/// Where a change says something about a checkout: its files, and git's folders, which a worktree has elsewhere.
+pub fn watched_folders(path: &Path) -> Vec<PathBuf> {
+    let Some((root, git)) = git_folder(path) else { return vec![path.to_owned()] };
+    let mut folders = vec![root];
+    for folder in shared_folder(&git).into_iter().chain([git]) {
+        if !folders.iter().any(|watched| folder.starts_with(watched)) {
+            folders.push(folder);
+        }
+    }
+    folders
 }
 
 /// The branch a checkout is on, or the start of its commit when it is on none.

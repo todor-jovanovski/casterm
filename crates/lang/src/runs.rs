@@ -1,7 +1,8 @@
 //! How a project runs: what its own files say can be started, and what the user added in `runs.toml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,14 @@ struct OwnRun {
     env: BTreeMap<String, String>,
 }
 
+static FRAMEWORK: LazyLock<Regex> = LazyLock::new(|| pattern(r"<TargetFrameworks?>([^<;]+)"));
+static MAKE_TARGET: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^([A-Za-z0-9][\w/-]*)\s*:(?:[^=]|$)"));
+static JUST_RECIPE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?m)^@?([a-z][\w-]*)[^:=\n]*:(?:[^=]|$)"));
+
+fn pattern(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a valid pattern")
+}
+
 /// Folders below the root that are looked at, and how deep.
 const DEPTH: usize = 4;
 const SKIPPED: [&str; 10] =
@@ -72,7 +81,7 @@ pub fn find(root: &Path, added: &Path) -> Vec<Run> {
         runs.extend(place.targets());
         runs.extend(place.compose());
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     runs.retain(|run| seen.insert(run.name.clone()));
     runs
 }
@@ -124,14 +133,13 @@ struct Place<'a> {
 }
 
 impl Place<'_> {
-    fn run(&self, kind: &str, name: &str, command: String, debug: Option<Launch>) -> Run {
-        Run {
-            name: format!("{kind}:{}{name}", self.prefix),
-            command,
-            cwd: self.folder.to_owned(),
-            env: BTreeMap::new(),
-            debug,
-        }
+    fn run(&self, name: String, command: String, debug: Option<Launch>) -> Run {
+        Run { name, command, cwd: self.folder.to_owned(), env: BTreeMap::new(), debug }
+    }
+
+    /// The folders from this one up to the root.
+    fn upward(&self) -> impl Iterator<Item = &Path> {
+        self.folder.ancestors().take_while(|folder| folder.starts_with(self.root))
     }
 
     fn read(&self, file: &str) -> Option<String> {
@@ -145,9 +153,7 @@ impl Place<'_> {
         // The nearest lockfile says which package manager the project uses.
         let managers = [("bun.lock", "bun"), ("bun.lockb", "bun"), ("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn")];
         let manager = self
-            .folder
-            .ancestors()
-            .take_while(|folder| folder.starts_with(self.root))
+            .upward()
             .find_map(|folder| managers.iter().find(|(file, _)| folder.join(file).exists()))
             .map_or("npm", |(_, manager)| manager);
         let scripts = package["scripts"].as_object().cloned().unwrap_or_default();
@@ -160,7 +166,7 @@ impl Place<'_> {
                     "skipFiles": ["<node_internals>/**"],
                 });
                 let debug = Launch { adapter: "node", build: None, config };
-                self.run("npm", script, format!("{manager} run {script}"), Some(debug))
+                self.run(format!("npm:{}{script}", self.prefix), format!("{manager} run {script}"), Some(debug))
             })
             .collect()
     }
@@ -181,13 +187,7 @@ impl Place<'_> {
         for entry in std::fs::read_dir(self.folder.join("src/bin")).into_iter().flatten().flatten() {
             names.extend(entry.path().file_stem().map(|name| name.to_string_lossy().into_owned()));
         }
-        let workspace = self
-            .folder
-            .ancestors()
-            .take_while(|folder| folder.starts_with(self.root))
-            .filter(|folder| folder.join("Cargo.toml").exists())
-            .last()
-            .unwrap_or(self.folder);
+        let workspace = self.upward().filter(|folder| folder.join("Cargo.toml").exists()).last().unwrap_or(self.folder);
         names
             .into_iter()
             .map(|bin| {
@@ -197,10 +197,7 @@ impl Place<'_> {
                     build: Some(format!("cargo build -p {package} --bin {bin}")),
                     config: json!({ "request": "launch", "program": program, "cwd": self.root }),
                 };
-                Run {
-                    name: format!("cargo:{bin}"),
-                    ..self.run("cargo", "", format!("cargo run -p {package} --bin {bin}"), Some(debug))
-                }
+                self.run(format!("cargo:{bin}"), format!("cargo run -p {package} --bin {bin}"), Some(debug))
             })
             .collect()
     }
@@ -213,14 +210,13 @@ impl Place<'_> {
         if !runs {
             return Vec::new();
         }
-        let framework =
-            Regex::new(r"<TargetFrameworks?>([^<;]+)").ok().and_then(|it| Some(it.captures(&text)?[1].to_owned()));
+        let framework = FRAMEWORK.captures(&text).map(|found| found[1].to_owned()).unwrap_or_default();
         let launch = |env: Value| Launch {
             adapter: "coreclr",
             build: Some("dotnet build".into()),
             config: json!({
                 "type": "coreclr", "request": "launch", "cwd": self.folder, "env": env,
-                "program": self.folder.join(format!("bin/Debug/{}/{name}.dll", framework.clone().unwrap_or_default())),
+                "program": self.folder.join(format!("bin/Debug/{framework}/{name}.dll")),
             }),
         };
         let settings = self.read("Properties/launchSettings.json");
@@ -237,30 +233,24 @@ impl Place<'_> {
                     env.insert("ASPNETCORE_URLS".into(), urls.into());
                 }
                 let label = if profile == &name { name.clone() } else { format!("{name} {profile}") };
-                Run {
-                    name: format!("dotnet:{label}"),
-                    ..self.run("", "", format!("dotnet run --launch-profile \"{profile}\""), Some(launch(env.into())))
-                }
+                let command = format!("dotnet run --launch-profile \"{profile}\"");
+                self.run(format!("dotnet:{label}"), command, Some(launch(env.into())))
             })
             .collect();
         if found.is_empty() {
-            found.push(Run {
-                name: format!("dotnet:{name}"),
-                ..self.run("", "", "dotnet run".into(), Some(launch(json!({}))))
-            });
+            found.push(self.run(format!("dotnet:{name}"), "dotnet run".into(), Some(launch(json!({})))));
         }
         found
     }
 
     fn go(&self) -> Vec<Run> {
-        let module =
-            self.folder.ancestors().take_while(|it| it.starts_with(self.root)).find(|it| it.join("go.mod").exists());
+        let module = self.upward().find(|folder| folder.join("go.mod").exists());
         let main = self.read("main.go").is_some_and(|text| text.contains("package main"));
         let Some(module) = module.filter(|_| main) else { return Vec::new() };
         let name = self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let config = json!({ "request": "launch", "mode": "debug", "program": self.folder, "cwd": module });
         let debug = Launch { adapter: "go", build: None, config };
-        vec![Run { name: format!("go:{name}"), ..self.run("", "", "go run .".into(), Some(debug)) }]
+        vec![self.run(format!("go:{name}"), "go run .".into(), Some(debug))]
     }
 
     fn python(&self) -> Vec<Run> {
@@ -279,26 +269,27 @@ impl Place<'_> {
                     "console": "internalConsole", "justMyCode": true,
                 });
                 let debug = Launch { adapter: "python", build: None, config };
-                self.run("python", file, format!("{python} {file} {arguments}").trim_end().to_owned(), Some(debug))
+                let command = format!("{python} {file} {arguments}").trim_end().to_owned();
+                self.run(format!("python:{}{file}", self.prefix), command, Some(debug))
             })
             .collect()
     }
 
     /// Make's targets and just's recipes.
     fn targets(&self) -> Vec<Run> {
-        let tools = [("Makefile", "make"), ("makefile", "make"), ("justfile", "just"), ("Justfile", "just")];
+        let files: [(&str, &str, &Regex); 4] = [
+            ("Makefile", "make", &MAKE_TARGET),
+            ("makefile", "make", &MAKE_TARGET),
+            ("justfile", "just", &JUST_RECIPE),
+            ("Justfile", "just", &JUST_RECIPE),
+        ];
         let mut found = Vec::new();
-        for (file, tool) in tools {
+        for (file, tool, pattern) in files {
             let Some(text) = self.read(file) else { continue };
-            let pattern = if tool == "make" {
-                r"(?m)^([A-Za-z0-9][\w./-]*)\s*:(?:[^=]|$)"
-            } else {
-                r"(?m)^@?([a-z][\w-]*)[^:=\n]*:(?:[^=]|$)"
-            };
-            let Ok(pattern) = Regex::new(pattern) else { continue };
-            let names =
-                pattern.captures_iter(&text).map(|found| found[1].to_owned()).filter(|name| !name.contains('.'));
-            found.extend(names.map(|name| self.run(tool, &name, format!("{tool} {name}"), None)));
+            found.extend(pattern.captures_iter(&text).map(|target| {
+                let name = &target[1];
+                self.run(format!("{tool}:{}{name}", self.prefix), format!("{tool} {name}"), None)
+            }));
         }
         found
     }
@@ -308,7 +299,7 @@ impl Place<'_> {
         files
             .into_iter()
             .find(|file| self.folder.join(file).exists())
-            .map(|file| self.run("compose", "up", format!("docker compose -f {file} up"), None))
+            .map(|file| self.run(format!("compose:{}up", self.prefix), format!("docker compose -f {file} up"), None))
             .into_iter()
             .collect()
     }

@@ -99,10 +99,6 @@ impl Repo {
         self.run_with(&arguments, Some(message)).map(drop)
     }
 
-    pub fn last_message(&self) -> Result<String> {
-        self.run(&["log", "-1", "--format=%B"]).map(|message| message.trim_end().to_owned())
-    }
-
     pub fn diff(&self, path: &str, staged: bool) -> Result<String> {
         let mut arguments = vec!["diff", "--no-ext-diff"];
         if staged {
@@ -114,29 +110,22 @@ impl Repo {
 
     /// The diff that adds a file git does not track yet.
     pub fn diff_untracked(&self, path: &str) -> Result<String> {
+        let head = format!("diff --git a/{path} b/{path}\nnew file mode 100644\n");
         let text = std::fs::read(self.root.join(path))?;
+        if text.is_empty() {
+            return Ok(head);
+        }
         if text.contains(&0) {
-            return Ok(format!("diff --git a/{path} b/{path}\nBinary files /dev/null and b/{path} differ\n"));
+            return Ok(format!("{head}Binary files /dev/null and b/{path} differ\n"));
         }
         let text = String::from_utf8_lossy(&text);
-        let count = text.lines().count();
         let added: String = text.lines().map(|line| format!("+{line}\n")).collect();
-        Ok(format!(
-            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{count} @@\n{added}"
-        ))
+        Ok(format!("{head}--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n{added}", text.lines().count()))
     }
 
-    /// A commit's diff, of one file or of all.
-    pub fn commit_diff(&self, commit: &str, path: Option<&str>) -> Result<String> {
-        let mut arguments = vec!["show", "--format=", "--no-ext-diff", "-m", "--first-parent", commit];
-        arguments.extend(path.iter().flat_map(|path| ["--", path]));
-        self.run(&arguments)
-    }
-
-    /// A file as a commit has it; `None` where the commit has no such file.
-    pub fn file_at(&self, commit: &str, path: &Path) -> Option<String> {
-        let path = path.strip_prefix(&self.root).unwrap_or(path);
-        self.run(&["show", &format!("{commit}:./{}", path.display())]).ok()
+    /// What a commit changed from its first parent.
+    pub fn commit_diff(&self, commit: &str) -> Result<String> {
+        self.run(&["show", "--format=", "--no-ext-diff", "-m", "--first-parent", commit])
     }
 
     pub fn stash(&self, message: &str) -> Result<()> {
