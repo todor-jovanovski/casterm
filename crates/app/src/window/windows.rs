@@ -908,6 +908,7 @@ mod tests {
             name: "claude".into(),
             state: AgentState::Working,
             message: None,
+            ask: None,
             progress: None,
             since: 0,
             resume: None,

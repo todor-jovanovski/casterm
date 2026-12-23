@@ -47,6 +47,8 @@ pub const PROPOSAL: &str = "Proposal";
 /// What the user opened in the island, which has Tab for itself.
 pub const ISLAND: &str = "Island";
 pub const BROWSER: &str = "Browser";
+/// Everywhere, but where the same chord does something with what the user is in.
+const WINDOW: &str = "Workspace";
 /// Every key without ⌘ is the program's in a terminal, but for Ctrl+Tab.
 const BUT_TERMINAL: &str = "!Terminal";
 /// Where the kit binds no editing keys, since nothing of its own is typed into there.
@@ -96,6 +98,7 @@ commands! {
     NextSession "next-session" "Next session" None, ["cmd-alt-]"];
     PreviousSession "previous-session" "Previous session" None, ["cmd-alt-["];
     NextWaiting "next-waiting" "Go to the agent that waits for you" None, ["cmd-j"];
+    Answer "answer" "Let the agent that asks go on" Some(WINDOW), ["cmd-enter"];
     RenameTab "rename-tab" "Rename tab" None, [];
     RenameSession "rename-session" "Rename session" None, [];
     CloseSession "close-session" "Close session" None, [];

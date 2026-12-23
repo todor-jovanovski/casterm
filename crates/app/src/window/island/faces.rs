@@ -8,8 +8,9 @@ use gpui_kit::*;
 
 use super::{Island, NARROW};
 use crate::ui::{elapsed, keys_of};
-use crate::window::agents;
+use crate::window::agents::{self, Offer};
 use crate::window::commands::{FindAnything, NextWaiting};
+use crate::window::config::Config;
 use crate::window::theme::ActiveTones;
 use crate::window::windows;
 
@@ -123,6 +124,11 @@ impl Island {
                     .text_color(tones.asks.ink)
                     .child(agents::words(agent))
             }))
+            .children(if self.is_tight() {
+                None
+            } else {
+                agents::answers(pane, state, Offer::YesOrNo, self.around.pane, cx)
+            })
             .children(
                 (more > 0 && !is_narrow).then(|| div().text_color(tones.ink.faint).child(format!("and {more} more"))),
             )
@@ -158,7 +164,22 @@ impl Island {
                     .children(keys_of(&NextWaiting, cx))
                     .on_click(move |_, _, cx| windows::go_to(pane, cx)),
             );
-        card(self.card_width(480.0, window)).child(header).children(agent.map(|agent| headline(agents::words(agent))))
+        // The agent's own words say more than the question on its screen, which may only be whether to go on.
+        let ask = agent.and_then(|agent| agent.ask.as_ref());
+        let says = agent.filter(|agent| agent.message.is_some() || ask.is_none()).map(agents::words);
+        let words = says.or_else(|| ask.map(|ask| ask.question.clone().into())).unwrap_or_default();
+        let detail = ask.and_then(|ask| ask.detail.clone()).filter(|detail| !words.contains(detail.as_str()));
+        let config = &cx.global::<Config>().window;
+        let detail = detail.map(|detail| {
+            let detail = div().mb(px(11.0)).px(px(10.0)).py(px(7.0)).rounded_lg().bg(tones.well).child(detail);
+            detail.font_family(config.font.clone()).text_size(px(config.font_size)).text_color(tones.ink.soft)
+        });
+        let answers = agents::answers(pane, state, Offer::All, self.around.pane, cx);
+        card(self.card_width(480.0, window))
+            .child(header)
+            .child(headline(words).line_clamp(3))
+            .children(detail)
+            .children(answers.map(|answers| answers.mt(px(5.0)).flex_wrap()))
     }
 
     pub fn render_news(&self, pane: PaneId, state: &State, cx: &mut Context<Self>) -> impl IntoElement + use<> {

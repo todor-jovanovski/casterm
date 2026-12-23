@@ -134,6 +134,7 @@ impl Find {
         input.update(cx, |input, cx| input.focus(window, cx));
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.typed(cx),
+            InputEvent::PressEnter { secondary: true, .. } => this.let_go_on(window, cx),
             InputEvent::PressEnter { .. } => this.choose(window, cx),
             _ => {}
         });
@@ -342,6 +343,23 @@ impl Find {
         if let Some(act) = self.chosen().map(|item| item.act.clone()) {
             self.act(act, window, cx);
         }
+    }
+
+    /// Gives the chosen agent its first answer if that lets it go on, and goes to anything else.
+    fn let_go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.asks_yes_or_no(cx) {
+            Some(pane) => {
+                self.close(window, cx);
+                request(Request::Reply { pane, answer: 1 }, cx);
+            }
+            None => self.choose(window, cx),
+        }
+    }
+
+    /// The chosen agent, if it asks whether to go on.
+    fn asks_yes_or_no(&self, cx: &App) -> Option<PaneId> {
+        let Some(Act::Pane(pane)) = self.chosen().map(|item| &item.act) else { return None };
+        agents::ask_of(state(cx).panes.get(pane)?).filter(|ask| ask.is_yes_or_no()).map(|_| *pane)
     }
 
     /// Goes on from the chosen folder in a path that is being typed, as Tab does in a shell.

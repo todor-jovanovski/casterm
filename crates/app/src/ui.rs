@@ -105,7 +105,6 @@ impl RenderOnce for IconButton {
 /// What a button with words is for: to let an agent go on, to do the main thing, or for anything else.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pill {
-    #[expect(dead_code, reason = "agents cannot be answered from here yet")]
     Lit,
     Main,
     Soft,
@@ -129,6 +128,11 @@ pub fn pill(id: impl Into<ElementId>, words: impl Into<SharedString>, kind: Pill
 impl PillButton {
     pub fn large(self) -> Self {
         Self { is_large: true, ..self }
+    }
+
+    /// Tells the keys that do the same.
+    pub fn keys(self, chord: Option<Keystroke>) -> Self {
+        Self { chord, ..self }
     }
 
     pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
@@ -168,7 +172,7 @@ impl RenderOnce for PillButton {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .child(self.words)
+            .child(div().min_w_0().max_w(px(430.0)).truncate().child(self.words))
             .children(self.chord.map(|chord| div().opacity(0.7).child(caps(&chord).concat())))
             .when_some(self.act, |button, act| {
                 button.on_click(move |event, window, cx| {

@@ -11,8 +11,9 @@ use gpui_kit::*;
 use super::Find;
 use super::items::{Act, Item};
 use crate::panes::terminal::{SmallTerminal, TerminalView};
-use crate::ui::elapsed;
+use crate::ui::{elapsed, keys_of};
 use crate::window::agents;
+use crate::window::commands::Answer;
 use crate::window::config::Config;
 use crate::window::hub::state;
 use crate::window::theme::ActiveTones;
@@ -85,6 +86,10 @@ impl Find {
                         view: view.clone(),
                         scale: SCALE,
                         shows_end: true,
+                    }))
+                    .children(self.asks_yes_or_no(cx).map(|_| {
+                        let keys = keys_of(&Answer, cx);
+                        h_flex().gap(px(6.0)).text_color(tones.ink.faint).children(keys).child("answers yes from here")
                     }))
             }
             Some(Glimpse::File(lines, meant)) => {

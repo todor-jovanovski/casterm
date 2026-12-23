@@ -57,6 +57,30 @@ pub struct Report {
     pub resume: Option<Vec<String>>,
 }
 
+/// What an agent asks, with the answers it offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Ask {
+    pub question: String,
+    /// What it is about, such as the command the agent wants to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub answers: Vec<String>,
+}
+
+impl Ask {
+    /// Whether the first answer lets the agent go on, and the last one does not.
+    pub fn is_yes_or_no(&self) -> bool {
+        const YES: [&str; 8] = ["yes", "allow", "approve", "accept", "proceed", "continue", "run", "ok"];
+        const NO: [&str; 9] = ["no", "deny", "reject", "cancel", "don't", "do not", "skip", "stop", "exit"];
+        let starts = |answer: Option<&String>, words: &[&str]| {
+            let answer = answer.map(|answer| answer.to_lowercase()).unwrap_or_default();
+            let rest = words.iter().find_map(|word| answer.strip_prefix(word));
+            rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+        };
+        starts(self.answers.first(), &YES) && starts(self.answers.last(), &NO)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Agent {
     /// The agent's program, such as `castro`, `claude` or `codex`.
@@ -65,6 +89,9 @@ pub struct Agent {
     /// What it works on or asks, in a line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Its question, once its screen shows one that can be answered from elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<u8>,
     /// When the state began, in seconds since the epoch.

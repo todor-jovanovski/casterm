@@ -9,13 +9,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
+use super::agents::{self, Offer};
 use super::hub::{Hub, request, state};
 use super::light::{self, placed};
 use super::motion::{self, fade, glide};
 use super::places::{Gap, Places, half};
 use super::theme::{ActiveTones, Fall};
+use super::windows;
 use super::workspace::Workspace;
-use super::{agents, windows};
 use crate::panes;
 use crate::panes::browser::BrowserPane;
 use crate::ui::{DragLabel, icon_button};
@@ -267,6 +268,7 @@ impl Workspace {
             )
             .children(says)
             .child(div().flex_1())
+            .children(if tile.is_active { agents::answers(id, &state, Offer::YesOrNo, Some(id), cx) } else { None })
             .child(
                 h_flex()
                     .flex_none()

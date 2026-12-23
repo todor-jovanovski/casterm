@@ -109,6 +109,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | When a server has loaded, what it is told of files, and how it says what is wrong | `progress.rs`, `server.rs` and `problems.rs` in `lang/src/languages` |
 | What a project can run | `lang/src/runs.rs` |
 | Which agents are known, and how | `server/src/agents/rules.toml` |
+| How an agent's question and its answers are read, and how one is given | `server/src/agents/questions.rs` |
 | What agents show the user, and what they are told of it | `server/src/reviews.rs` and `server/src/locations.rs` |
 | How reviews read and revert changes | `git/src/review.rs` and `FileDiff::reverted` in `git/src/diff.rs`; the pane, `app/src/panes/review.rs` |
 | Edits agents propose, with the lines they take away | `app/src/panes/proposal.rs` on `inline.rs` |
@@ -120,3 +121,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 
 An agent that reports itself, with OSC 7501 or `casterm report`, is believed.
 For any other, the daemon looks after each burst of output at the terminal's foreground process, its title and its last lines, with the rules in `crates/server/src/agents/rules.toml`, which `config.toml` can extend.
+
+What an agent asks is always read off the screen, as none tells its answers.
+The chosen answer has a mark before it, and the others stand in line with it or have the numbers before and after its own.
+An answer is given by its number or by going to it, one key at a time, and only while the screen still asks what the user saw.

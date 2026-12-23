@@ -188,10 +188,9 @@ Springs have a response and a damping, as GPUI Kit's `Spring` takes them.
 
 ## Questions
 
-To answer from elsewhere, Casterm has to know the answers there are.
-An agent that reports itself can tell them, and for the others they are read off the screen, as numbered lines below the question.
+To answer from elsewhere, Casterm reads the answers off the screen, where the chosen one has a mark before it, and gives one by the keys the user would press.
 Two buttons are shown only where the first answer agrees and the last refuses.
-Any other question shows its answers in their own words, or is answered in its pane.
+Any other question shows its answers in their own words, or is answered in its pane, and ⌘↩ goes there rather than taking the first.
 
 ## Where things went
 
@@ -221,5 +220,6 @@ Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 
 - Panes in light and shade: `light.rs` has the lights, `places.rs` where panes are, and `motion.rs` how they get there.
 - The top, in `top.rs`, where a test holds tabs to end before the island's room.
 - The island, in `island/`, which has taken over from the status bar, notices and dialogs, with Find and the tools.
+- Questions with answers: `questions.rs` in the daemon reads them, and `Request::Reply` gives one.
 
 The values above move into the code as it is built, and leave this page.

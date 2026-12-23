@@ -1,13 +1,16 @@
 //! What the agents in terminals do: what they report themselves, and what their process, title and screen say of those
 //! that do not. The rules for reading them are in [`rules`].
 
+mod questions;
 mod rules;
 
 use std::time::{Duration, Instant};
 
+use anyhow::{Context, Result, ensure};
 use casterm_proto::agent::Report;
 use casterm_proto::{Agent, AgentState, Event, PaneId};
 
+use self::questions::Question;
 pub use self::rules::{Agents, Rule, plain_title};
 use crate::core::{Core, now};
 use crate::pty::Running;
@@ -16,6 +19,8 @@ use crate::pty::Running;
 const STATUS_LINES: usize = 24;
 /// An agent that worked is idle once it has looked so for this long, and not between two steps of its work.
 const SETTLED_AFTER: Duration = Duration::from_millis(900);
+/// How long a program has for a key before the next one comes.
+const BETWEEN_KEYS: Duration = Duration::from_millis(40);
 
 impl Core {
     /// An agent's word about itself, which outranks what its screen looks like.
@@ -51,7 +56,13 @@ impl Core {
         if agent.state == state {
             return;
         }
-        (agent.state, agent.since) = (state, now());
+        (agent.state, agent.since, agent.ask) = (state, now(), None);
+        if state == AgentState::Blocked
+            && let Some(terminal) = self.terminals.get_mut(&id)
+        {
+            // An agent may say that it asks before its question is there.
+            terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
+        }
         if !focused && state.wants_user() {
             let what = match state {
                 AgentState::Blocked => "asks",
@@ -80,6 +91,7 @@ impl Core {
         let Some(running) = self.terminals.get(&id).map(|terminal| terminal.pty.running()) else { return };
         self.follow_program(id, &running);
         self.follow_agent(id, &running);
+        self.read_question(id);
         self.check_branch(id);
         self.settle_waits();
         self.changed();
@@ -128,8 +140,54 @@ impl Core {
             self.agent_is(id, state);
         }
     }
+
+    fn question(&self, id: PaneId) -> Option<Question> {
+        Question::read(&self.terminals.get(&id)?.engine.text(Some(STATUS_LINES), false).ok()?)
+    }
+
+    /// Finds the answers an agent offers that asks, to be given from wherever the user is.
+    fn read_question(&mut self, id: PaneId) {
+        if self.state.panes.get(&id).and_then(|pane| pane.agent_state()) != Some(AgentState::Blocked) {
+            return;
+        }
+        let ask = self.question(id).map(|question| question.ask);
+        if let Some(agent) = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()) {
+            agent.ask = ask;
+        }
+    }
+
+    /// Gives an agent one of the answers it offers, by the keys the user would press. The question must still be the one
+    /// the user saw.
+    pub(crate) fn reply(&mut self, id: PaneId, answer: usize) -> Result<()> {
+        let asked = self.question(id);
+        let agent = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()).context("no agent is there")?;
+        // It is answered once, whatever the agent makes of that.
+        let ask = agent.ask.take().context("the agent asks nothing that can be answered from here")?;
+        let question = asked.filter(|question| question.ask == ask).context("the agent asks something else now")?;
+        ensure!((1..=ask.answers.len()).contains(&answer), "there are the answers 1 to {}", ask.answers.len());
+        let (keys, terminal) = (question.keys_to(answer - 1), self.terminal(id)?);
+        let keys = keys.iter().map(|key| terminal.engine.encode_key(key));
+        let (keys, input) = (keys.collect::<Result<Vec<_>, _>>()?, terminal.pty.input());
+        terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
+        self.changed();
+        self.runtime.spawn(async move {
+            for key in keys {
+                let _ = input.send_async(key).await;
+                tokio::time::sleep(BETWEEN_KEYS).await;
+            }
+        });
+        Ok(())
+    }
 }
 
 fn idle(name: &str) -> Agent {
-    Agent { name: name.into(), state: AgentState::Idle, message: None, progress: None, since: now(), resume: None }
+    Agent {
+        name: name.into(),
+        state: AgentState::Idle,
+        message: None,
+        ask: None,
+        progress: None,
+        since: now(),
+        resume: None,
+    }
 }

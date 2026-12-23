@@ -404,6 +404,8 @@ pub enum Request {
         #[serde(flatten)]
         report: Report,
     },
+    /// Gives the agent in a pane one of the answers it offers, by its place from 1.
+    Reply { pane: PaneId, answer: usize },
     /// Shows a notification, and goes to the pane when it is clicked.
     Notify {
         title: String,

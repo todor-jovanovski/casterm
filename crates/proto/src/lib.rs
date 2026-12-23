@@ -18,7 +18,7 @@ pub mod state;
 pub mod stream;
 pub mod terminal;
 
-pub use agent::{Agent, AgentState};
+pub use agent::{Agent, AgentState, Ask};
 pub use event::{Event, Reply};
 pub use layout::{Axis, Layout, Side};
 pub use location::Location;

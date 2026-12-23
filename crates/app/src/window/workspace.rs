@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use casterm_proto::request::{Kind, NewAgent as StartAgent, NewReview, Open, Step};
-use casterm_proto::{AgentState, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
+use casterm_proto::{
+    AgentState, Ask, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths,
+};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::*;
@@ -406,6 +408,17 @@ impl Workspace {
         }
     }
 
+    /// Gives the agent that asks its first answer, if that lets it go on. Any other question is the user's to look at.
+    fn let_go_on(&self, cx: &mut Context<Self>) {
+        let state = state(cx);
+        let Some(pane) = agents::next_to_answer(&state, self.pane(cx)) else { return };
+        if agents::ask_of(&state.panes[&pane]).is_some_and(Ask::is_yes_or_no) {
+            request(Request::Reply { pane, answer: 1 }, cx);
+        } else {
+            windows::go_to(pane, cx);
+        }
+    }
+
     /// The session's pane of a kind in this window, the one in the tab that shows before others.
     fn pane_of(&self, kind: Kind, cx: &App) -> Option<PaneId> {
         let state = state(cx);
@@ -527,6 +540,7 @@ impl Workspace {
             NextSession => |this, _window, cx| this.step_session(1, cx);
             PreviousSession => |this, _window, cx| this.step_session(-1, cx);
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
+            Answer => |this, _window, cx| this.let_go_on(cx);
             ToggleSidebar => |this, _window, cx| {
                 this.sidebar = !this.sidebar;
                 windows::keep_soon(cx);

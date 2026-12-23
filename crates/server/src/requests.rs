@@ -104,6 +104,7 @@ impl Core {
             }
             Request::Wait { pane, until, text, timeout } => return self.wait(pane, until, text, timeout, answer),
             Request::Report { pane, report } => now(pane.context("which pane?").map(|pane| self.report(pane, report))),
+            Request::Reply { pane, answer } => now(self.reply(pane, answer)),
             Request::Notify { title, body, pane } => {
                 self.notify(pane, title, body);
                 DONE

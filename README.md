@@ -39,7 +39,7 @@ You need Rust and Xcode's command line tools.
 | ⌘J | Go to the agent that waits for you |
 | ⌘P, ⌘⇧F | Go to file, find in files |
 | ⌘B, ⌥F7, ⇧F6 | Go to definition, usages, rename |
-| ⌘↩ | Send the selection to the agent |
+| ⌘↩ | Let the agent that asks go on, and in an editor or a diff send the selection to the agent |
 | F7, ⌘⌥Z, ⌘Z | In a review: next change, revert the selected lines, put back what you reverted last |
 | ⌘R, ⌘⇧R, F7 to F9 | Run, debug, and step |
 | ⌘Q, ⌘⌥Q | Quit and leave every program running, or end them too |
