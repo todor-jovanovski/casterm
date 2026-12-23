@@ -80,6 +80,18 @@ impl Core {
             })),
             Request::Open { target, line, pane, cwd } => opened(self.open_target(&target, line, pane, cwd)),
 
+            Request::Location { pane } => now(Ok(match self.location(pane) {
+                Some(location) => {
+                    let mut answer = json!(location);
+                    answer["text"] = json!(location.to_string());
+                    answer
+                }
+                None => json!({ "text": "No editor is open beside you." }),
+            })),
+            Request::Review(review) => later(self.review(review)),
+            Request::Reverted { conversation, pane } => now(Ok(self.take_reverted(conversation, pane))),
+            Request::Propose { path, text, pane } => return self.propose(path, text, pane, answer),
+
             Request::Send { pane, text, enter } => now(self.terminal(pane).and_then(|terminal| {
                 terminal.pty.write(terminal.engine.encode_paste(&text)?);
                 if enter {
@@ -188,6 +200,12 @@ impl Core {
                 (pane.content, pane.title) = (content, title);
                 Ok(())
             })),
+            Request::Editing { pane, location } => {
+                self.editing(pane, location);
+                DONE
+            }
+            Request::Reverts { pane, path, changes, undone } => now(self.note_revert(pane, path, changes, undone)),
+            Request::Decide { pane, accepted, reason } => now(self.decide(pane, accepted, reason.trim())),
             Request::Colors(colors) => {
                 let told = self.terminals.values_mut().try_for_each(|terminal| terminal.engine.set_colors(&colors));
                 self.colors = colors;

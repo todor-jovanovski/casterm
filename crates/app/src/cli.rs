@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use casterm_proto::client::Connection;
-use casterm_proto::request::{NewAgent, Open};
+use casterm_proto::request::{NewAgent, NewReview, Open};
 use casterm_proto::{Request, paths};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -84,6 +84,7 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
         | Request::Split { open: Open { cwd, .. }, .. }
         | Request::Open { cwd, .. }
         | Request::NewAgent(NewAgent { cwd, .. })
+        | Request::Review(NewReview { cwd, .. })
         | Request::Runs { cwd }
         | Request::Run { cwd, .. }
         | Request::StopRun { cwd, .. }
@@ -102,6 +103,7 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
             whole(&mut symbol.path);
         }
         Request::Diagnostics { paths, .. } => paths.iter_mut().for_each(whole),
+        Request::Propose { path, text, .. } => [path, text].into_iter().for_each(whole),
         _ => {}
     }
     Ok(request)
@@ -153,4 +155,15 @@ fn qr_code(rows: &[&str]) -> String {
     };
     let lines: Vec<String> = rows.chunks(2).map(line).collect();
     format!("{edge}\n{}\n{edge}", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    #[test]
+    fn every_command_can_be_parsed() {
+        Cli::command().debug_assert();
+    }
 }

@@ -31,6 +31,13 @@ macro_rules! commands {
 
 pub const TERMINAL: &str = "Terminal";
 pub const EDITOR: &str = "CodeEditor";
+pub const REVIEW: &str = "Review";
+pub const PROPOSAL: &str = "Proposal";
+/// Where there is code that is not the user's alone.
+const CODE: &str = "CodeEditor || Diff";
+/// The panes that show changes. A chord that counts everywhere wins over all but the innermost context, so what takes the
+/// focus in them is named too.
+const CHANGES: &str = "Review || (Review > Diff) || Proposal || (Proposal > Input)";
 
 commands! {
     ShowPalette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
@@ -108,7 +115,14 @@ commands! {
     GoForward "go-forward" "Forward" Some(EDITOR), ["cmd-]"];
     NextProblem "next-problem" "Next problem" Some(EDITOR), ["f2"];
     TogglePreview "toggle-preview" "Show Markdown as a document, or its text" Some(EDITOR), ["cmd-shift-v"];
-    SendToAgent "send-to-agent" "Send the selection to the agent" Some(EDITOR), ["cmd-enter"];
+    SendToAgent "send-to-agent" "Send the selection to the agent" Some(CODE), ["cmd-enter"];
+
+    NextChange "next-change" "Next change" Some(CHANGES), ["f7"];
+    PreviousChange "previous-change" "Previous change" Some(CHANGES), ["shift-f7"];
+    RevertLines "revert-lines" "Revert the selected lines" Some(REVIEW), ["cmd-alt-z"];
+    UndoRevert "undo-revert" "Put back what you reverted last" Some(REVIEW), ["cmd-z"];
+    AcceptEdit "accept-edit" "Accept the agent's edit" Some(PROPOSAL), ["cmd-enter"];
+    RejectEdit "reject-edit" "Reject the agent's edit" Some(PROPOSAL), ["cmd-shift-backspace"];
 }
 
 /// Goes to a tab of the session, or to a session, by its place.

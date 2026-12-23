@@ -7,11 +7,16 @@ mod debugger;
 pub mod editor;
 mod files;
 mod git;
+mod inline;
 mod notes;
+mod patch;
+mod proposal;
+mod review;
 mod terminal;
 
 use std::rc::Rc;
 
+use casterm_git::{Repo, Review};
 use casterm_proto::request::Kind;
 use casterm_proto::{Pane, PaneContent};
 use gpui_kit::assets::IconName;
@@ -40,7 +45,11 @@ pub fn icon(content: &PaneContent) -> IconName {
     if content.run().is_some() {
         return IconName::Play;
     }
-    TOOLS.iter().find(|tool| tool.kind == content.kind()).map_or(IconName::FileCode, |tool| tool.icon)
+    match content.kind() {
+        Kind::Review => IconName::FileDiff,
+        Kind::Proposal => IconName::FilePen,
+        kind => TOOLS.iter().find(|tool| tool.kind == kind).map_or(IconName::FileCode, |tool| tool.icon),
+    }
 }
 
 type Shows = Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
@@ -64,13 +73,21 @@ impl PaneView {
                 Self::of(cx.new(|cx| terminal::TerminalView::new(id, window, cx)), content, cx)
             }
             PaneContent::Files => Self::of(cx.new(|cx| files::FilesPane::new(id, project(), cx)), content, cx),
-            PaneContent::Git => Self::of(cx.new(|cx| git::GitPane::new(project(), window, cx)), content, cx),
+            PaneContent::Git => Self::of(cx.new(|cx| git::GitPane::new(id, project(), window, cx)), content, cx),
             PaneContent::Notes { path } => {
                 Self::of(cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx)), content, cx)
             }
             PaneContent::Board { path } => Self::of(cx.new(|cx| board::BoardPane::new(path.clone(), cx)), content, cx),
             PaneContent::Canvas { path } => {
                 Self::of(cx.new(|cx| canvas::CanvasPane::new(id, path.clone(), cx)), content, cx)
+            }
+            PaneContent::Review { base, to, .. } => {
+                let review = Review { repo: Repo { root: project() }, base: base.clone(), to: to.clone() };
+                Self::of(cx.new(|cx| review::ReviewPane::new(id, review, window, cx)), content, cx)
+            }
+            PaneContent::Proposal { path, text } => {
+                let (path, text, root) = (path.clone(), text.clone(), project());
+                Self::of(cx.new(|cx| proposal::ProposalPane::new(id, path, text, root, window, cx)), content, cx)
             }
             PaneContent::Debug => Self::of(cx.new(|cx| debugger::DebuggerPane::new(id, window, cx)), content, cx),
             PaneContent::Editor { path } => {

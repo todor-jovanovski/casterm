@@ -174,7 +174,7 @@ impl TextFile {
         self.intelligence.at(&self.rope(cx), self.editor.read(cx).cursor())
     }
 
-    fn word_at_cursor(&self, cx: &App) -> String {
+    pub fn word_at_cursor(&self, cx: &App) -> String {
         let (text, cursor) = (self.rope(cx), self.editor.read(cx).cursor());
         let row = text.offset_to_position(cursor).line as usize;
         let line = text.slice_line(row).to_string();

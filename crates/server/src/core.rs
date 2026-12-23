@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow};
 use casterm_lang::{Debugger, Languages};
 use casterm_proto::terminal::{Colors, Size};
-use casterm_proto::{Event, PaneId, Request, State, paths};
+use casterm_proto::{Event, Location, PaneId, Request, State, paths};
 use flume::{Receiver, RecvTimeoutError, Sender};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -20,8 +20,10 @@ use tokio::sync::oneshot;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::disk::Disk;
+use crate::locations::Locations;
 use crate::pty::FromProgram;
 use crate::remote::Remote;
+use crate::reviews::Proposal;
 use crate::terminals::{Terminal, Viewer};
 use crate::waits::Wait;
 
@@ -47,6 +49,14 @@ pub(crate) struct Subscriber {
     pub events: UnboundedSender<Event>,
     /// Whether it is a window, which can answer what only a window can.
     pub window: bool,
+    /// Set for a client that hears only where the user is in the editor beside an agent.
+    pub agent: Option<Listener>,
+}
+
+pub(crate) struct Listener {
+    pub pane: PaneId,
+    /// What it was told last, once it was.
+    pub told: Option<Option<Location>>,
 }
 
 pub(crate) struct Core {
@@ -66,7 +76,9 @@ pub(crate) struct Core {
     pub languages: Languages,
     pub debugger: Debugger,
     pub remote: Option<Remote>,
-    subscribers: Vec<Subscriber>,
+    pub locations: Locations,
+    pub proposals: HashMap<PaneId, Proposal>,
+    pub subscribers: Vec<Subscriber>,
     asked: HashMap<u64, Answer>,
     last_ask: u64,
     pub last_run: u64,
@@ -103,6 +115,8 @@ impl Core {
             languages,
             debugger,
             remote: None,
+            locations: Locations::default(),
+            proposals: HashMap::new(),
             subscribers: Vec::new(),
             asked: HashMap::new(),
             last_ask: 0,
@@ -132,8 +146,11 @@ impl Core {
         match message {
             Message::Request(request, answer) => self.request(request, answer),
             Message::Subscribe(subscriber) => {
-                let _ = subscriber.events.send(Event::State(self.state.clone()));
+                if subscriber.agent.is_none() {
+                    let _ = subscriber.events.send(Event::State(self.state.clone()));
+                }
                 self.subscribers.push(subscriber);
+                self.tell_locations();
             }
             Message::Unsubscribe(id) => self.subscribers.retain(|subscriber| subscriber.id != id),
             Message::View(pane, viewer, answer) => {
@@ -193,10 +210,12 @@ impl Core {
             self.save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
             self.tell(&Event::State(self.state.clone()));
         }
+        self.tell_locations();
     }
 
     pub fn tell(&mut self, event: &Event) {
-        self.subscribers.retain(|subscriber| subscriber.events.send(event.clone()).is_ok());
+        self.subscribers
+            .retain(|subscriber| subscriber.agent.is_some() || subscriber.events.send(event.clone()).is_ok());
     }
 
     pub fn notify(&mut self, pane: Option<PaneId>, title: String, body: String) {

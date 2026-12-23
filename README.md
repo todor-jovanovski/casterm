@@ -12,6 +12,7 @@ It runs any agent CLI, shows which of them work and which wait for you, and work
 - **Agents at a glance.** Claude Code, Codex, Castro, omp, pi, OpenCode, Gemini and more: what each does, and one key (⌘J) to the one that waits for you.
 - **An editor** with 25 language servers, which it finds or offers to install, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
 - **Git** like a desktop client: stage by file, hunk or line, and the history as a graph.
+- **Reviews** of what an agent changed, in one scroll: revert any change, line or file, and put it back. Agents can also ask before an edit, which you change where it stands before you accept it.
 - **A browser** agents can read and click in, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.
 - **Run and debug** what the project says it can run: npm, Cargo, .NET, Go, Python, Make, just and Compose.
 - **Your phone** as a remote: read, answer and start agents.
@@ -38,6 +39,7 @@ You need Rust and Xcode's command line tools.
 | ⌘P, ⌘⇧F | Go to file, find in files |
 | ⌘B, ⌥F7, ⇧F6 | Go to definition, usages, rename |
 | ⌘↩ | Send the selection to the agent |
+| F7, ⌘⌥Z, ⌘Z | In a review: next change, revert the selected lines, put back what you reverted last |
 | ⌘R, ⌘⇧R, F7 to F9 | Run, debug, and step |
 
 Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.

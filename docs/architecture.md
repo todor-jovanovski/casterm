@@ -44,6 +44,18 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   They live in the user's `~/.casterm/projects`, or in a project's own `.casterm` folder where it has one, so a repository never gets files nobody asked for.
 - **Git is the user's git.**
   Casterm runs it rather than a library, so hooks, signing, credentials and configuration hold.
+- **A change is reverted by its own lines.**
+  A review reverts a change where its lines still stand together, whatever else changed since, and never touches the user's index.
+  Git's own merge calls it a conflict when another change only touches it, as when one turn of an agent adds a function and the next adds one below it.
+  What was reverted can be put back until the file changes again, and is kept in the state until the agent asks.
+- **An agent that shows an edit waits on its request.**
+  So the edit's pane and the agent's question end together, whichever ends first, and nobody has to clean up.
+  The text is a file of the agent's, which the window writes with every change, so the agent can take it as it is at any time.
+- **Agents hear where the user is, and nothing else.**
+  A connection for an agent's pane gets only the place in the editor the user was in last in that session, once they stay there for a moment.
+  The whole state goes to windows alone, since every agent would read it for nothing.
+- **A file goes back as it came.**
+  In Casterm a text's lines end with `\n`; its encoding, its mark and its line endings are its form, which it is written back in.
 
 ## Crates
 
@@ -70,9 +82,13 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
+| How files keep their text: encodings and line endings | `lang/src/text.rs` |
 | When a server has loaded, what it is told of files, and how it says what is wrong | `progress.rs`, `server.rs` and `problems.rs` in `lang/src/languages` |
 | What a project can run | `lang/src/runs.rs` |
 | Which agents are known, and how | `server/src/agents/rules.toml` |
+| What agents show the user, and what they are told of it | `server/src/reviews.rs` and `server/src/locations.rs` |
+| How reviews read and revert changes | `git/src/review.rs` and `FileDiff::reverted` in `git/src/diff.rs`; the pane, `app/src/panes/review.rs` |
+| Edits agents propose, with the lines they take away | `app/src/panes/proposal.rs` on `inline.rs` |
 | What a terminal understands | `term`; what it looks like and how it takes keys and the mouse, `app/src/panes/terminal` |
 | What outlives a restart | `server/src/persist.rs` |
 | The page on phones | `server/web`, served by `server/src/remote.rs` |

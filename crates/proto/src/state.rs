@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::request::Kind;
-use crate::{Agent, AgentState, Layout};
+use crate::{Agent, AgentState, Layout, Revert};
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -23,6 +23,9 @@ pub struct State {
     pub active_session: SessionId,
     /// The last id given out; sessions, tabs and panes share one count, so an id names one thing.
     pub last_id: u64,
+    /// What the user reverted in reviews that their agents have not been told of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverted: Vec<Revert>,
 }
 
 mod pane_list {
@@ -113,6 +116,21 @@ pub enum PaneContent {
         path: PathBuf,
     },
     Debug,
+    /// What changed since a commit, for the user to look through and revert.
+    Review {
+        base: String,
+        /// The commit it ends at; the files as they are now without one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        /// The conversation whose agent is told what the user reverts.
+        conversation: String,
+    },
+    /// An edit an agent proposes, which waits for the user.
+    Proposal {
+        path: PathBuf,
+        /// The file that holds the text it would have.
+        text: PathBuf,
+    },
 }
 
 impl PaneContent {
@@ -127,6 +145,8 @@ impl PaneContent {
             Self::Notes { .. } => Kind::Notes,
             Self::Canvas { .. } => Kind::Canvas,
             Self::Debug => Kind::Debug,
+            Self::Review { .. } => Kind::Review,
+            Self::Proposal { .. } => Kind::Proposal,
         }
     }
 

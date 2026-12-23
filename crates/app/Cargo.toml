@@ -36,6 +36,7 @@ ropey.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
+similar.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
 url.workspace = true

@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::agent::Report;
 use crate::terminal::Colors;
-use crate::{PaneContent, PaneId, SessionId, Side, TabId};
+use crate::{Location, PaneContent, PaneId, SessionId, Side, TabId};
 
 /// What a new pane shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
@@ -63,6 +63,13 @@ pub enum Kind {
     Notes,
     Canvas,
     Debug,
+    // Requests of their own open these two.
+    #[value(hide = true)]
+    #[schemars(skip)]
+    Review,
+    #[value(hide = true)]
+    #[schemars(skip)]
+    Proposal,
 }
 
 impl Kind {
@@ -162,6 +169,33 @@ pub struct NewAgent {
     #[arg(long)]
     #[serde(default)]
     pub background: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+pub struct NewReview {
+    /// The commit it starts from; for a branch, where yours left it.
+    pub base: String,
+    /// The commit it ends at; the files as they are now without one.
+    #[arg(long)]
+    #[serde(default)]
+    pub to: Option<String>,
+    /// What it is of, such as `the login form`.
+    #[arg(long)]
+    #[serde(default)]
+    pub title: Option<String>,
+    /// A name for your conversation, to ask what was reverted from another pane too.
+    #[arg(long)]
+    #[serde(default)]
+    #[schemars(skip)]
+    pub conversation: Option<String>,
+    /// A folder of the project; the one you are in without it.
+    #[arg(long)]
+    #[serde(default)]
+    pub cwd: Option<PathBuf>,
+    /// Opens beside this pane.
+    #[arg(long, env = "CASTERM_PANE")]
+    #[serde(default)]
+    pub pane: Option<PaneId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Subcommand)]
@@ -288,6 +322,38 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
+    },
+
+    /// Where the user is in the editor beside you: the file, the line, what is selected and the file's errors.
+    Location {
+        /// A pane of the session; yours without one.
+        #[arg(long, env = "CASTERM_PANE")]
+        #[serde(default)]
+        pane: Option<PaneId>,
+    },
+    /// Shows the user what changed since a commit, beside you, where they can revert any of it.
+    Review(NewReview),
+    /// What the user reverted in your reviews since you last asked. Do not redo it unless they ask for it.
+    Reverted {
+        /// The name the reviews gave your conversation.
+        #[arg(long)]
+        #[serde(default)]
+        #[schemars(skip)]
+        conversation: Option<String>,
+        #[arg(long, env = "CASTERM_PANE")]
+        #[serde(default)]
+        pane: Option<PaneId>,
+    },
+    /// Shows the user an edit before it is made, and answers once they accept or reject it.
+    Propose {
+        /// The file the edit is to, which may not be there yet.
+        path: PathBuf,
+        /// A file with the text it would have. The user may change that text before they accept it.
+        text: PathBuf,
+        /// Opens beside this pane.
+        #[arg(long, env = "CASTERM_PANE")]
+        #[serde(default)]
+        pane: Option<PaneId>,
     },
 
     /// Types into a pane's program.
@@ -578,6 +644,15 @@ pub enum Request {
     /// What a pane shows now, from the window that draws it, such as another file or page.
     #[command(skip)]
     Shows { pane: PaneId, content: PaneContent, title: String },
+    /// Where the user is in an editor pane, from the window that draws it.
+    #[command(skip)]
+    Editing { pane: PaneId, location: Location },
+    /// The user reverted some of a file's changes in a review pane, or all of them without a number, or undid that.
+    #[command(skip)]
+    Reverts { pane: PaneId, path: String, changes: Option<usize>, undone: bool },
+    /// The user's word on the edit in a pane: whether they accept it, and otherwise what they say instead.
+    #[command(skip)]
+    Decide { pane: PaneId, accepted: bool, reason: String },
     /// The window's colors, which programs ask their terminal for.
     #[command(skip)]
     Colors(Colors),
@@ -586,6 +661,9 @@ pub enum Request {
     Subscribe {
         /// Whether the client is a window, which draws and drives browser panes.
         window: bool,
+        /// An agent's pane, for a client that is to hear nothing but where the user is in the editor beside it.
+        #[serde(default)]
+        pane: Option<PaneId>,
     },
     /// Turns the connection into a terminal's stream (see [`crate::stream`]).
     #[command(skip)]
@@ -638,6 +716,9 @@ impl Request {
         "close",
         "focus",
         "open",
+        "location",
+        "review",
+        "reverted",
         "send",
         "read",
         "wait",

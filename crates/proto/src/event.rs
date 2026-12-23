@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::debugger::DebuggerState;
-use crate::{PaneId, Request, State};
+use crate::{Location, PaneId, Request, State};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Envelope {
@@ -61,6 +61,8 @@ pub enum Event {
         path: PathBuf,
         line: u32,
     },
+    /// Where the user is in the editor beside an agent, for a client that asked for that; `None` without an editor.
+    Location(Option<Location>),
     /// A language server's diagnostics for a file, as LSP describes them.
     Diagnostics {
         path: PathBuf,

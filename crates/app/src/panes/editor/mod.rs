@@ -7,8 +7,9 @@ mod intelligence;
 mod marks;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use casterm_proto::{Event, PaneContent, PaneId, Request};
+use casterm_proto::{Event, Location, PaneContent, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Editor, GutterColumn, InputHitArea};
 use gpui_kit::component::text::TextView;
@@ -18,6 +19,7 @@ use gpui_kit::*;
 use lsp_types::TextEdit;
 
 use self::file::{Content, OpenFile, TextFile};
+pub use self::file::{editor_for, highlight_of, read, wraps};
 use crate::ui::{ask_which, icon_button, nothing};
 use crate::window::commands::*;
 use crate::window::config::Config;
@@ -32,10 +34,15 @@ pub struct EditorPane {
     /// Places to go back to, and where among them the user is.
     history: Vec<(PathBuf, u32)>,
     here: usize,
+    /// Where the user is, as the daemon was told.
+    location: Option<Location>,
+    _location: Task<()>,
     _subscriptions: [Subscription; 3],
 }
 
 const MOST_HISTORY: usize = 100;
+/// A cursor that moves on within this time was nowhere.
+const STAYS: Duration = Duration::from_millis(100);
 
 /// Asks what becomes of unsaved text: whether to save it, or `None` to leave everything as it is.
 pub fn ask_to_save(files: &str, window: &mut Window, cx: &mut App) -> impl Future<Output = Option<bool>> + use<> {
@@ -60,6 +67,8 @@ impl EditorPane {
             focus,
             history: Vec::new(),
             here: 0,
+            location: None,
+            _location: Task::ready(()),
             _subscriptions: subscriptions,
         };
         editor.show(path, window, cx);
@@ -86,11 +95,31 @@ impl EditorPane {
     }
 
     /// Tells the daemon which file the pane is on, for its title and for whoever opens the same file again.
-    fn tell_shown(&self, cx: &mut Context<Self>) {
+    fn tell_shown(&mut self, cx: &mut Context<Self>) {
         if let Some(OpenFile { path, .. }) = self.files.get(self.active) {
             let content = PaneContent::Editor { path: path.clone() };
             request(Request::Shows { pane: self.pane, content, title: name(path) }, cx);
         }
+        self.tell_location(cx);
+    }
+
+    /// Tells the daemon where in the file the user is, for the agents beside the editor.
+    fn tell_location(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get(self.active) else { return };
+        // A document or a picture has no lines.
+        let location = match file.text().filter(|text| !text.preview) {
+            Some(text) => text.location(cx),
+            None => Location { path: file.path.clone(), ..Location::default() },
+        };
+        if self.location.as_ref() == Some(&location) {
+            return;
+        }
+        self.location = Some(location.clone());
+        let pane = self.pane;
+        self._location = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(STAYS).await;
+            cx.update(|cx| request(Request::Editing { pane, location }, cx));
+        });
     }
 
     fn told(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -101,6 +130,14 @@ impl EditorPane {
             }
             HubEvent::Daemon(Event::Diagnostics { path, diagnostics }) => {
                 self.with_text(path, cx, |text, cx| text.show_problems(diagnostics, cx));
+                self.tell_location(cx);
+            }
+            HubEvent::Connected => {
+                for text in self.files.iter().filter_map(OpenFile::text) {
+                    text.intelligence.tell(&text.rope(cx), false, cx);
+                }
+                self.location = None;
+                self.tell_location(cx);
             }
             HubEvent::Daemon(Event::Debugger(state)) => {
                 for text in self.files.iter().filter_map(OpenFile::text) {
@@ -264,6 +301,7 @@ impl EditorPane {
         } else {
             self.focus_text(window, cx);
         }
+        self.tell_location(cx);
         cx.notify();
     }
 

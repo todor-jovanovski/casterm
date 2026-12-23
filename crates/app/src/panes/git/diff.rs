@@ -1,24 +1,16 @@
 //! The diff that shows, whose hunks and lines can be staged on their own, and whose conflicts can be settled.
 
-use casterm_git::{FileDiff, Origin, Repo, parse_diff};
+use casterm_git::{Repo, parse_diff};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::diff::{
-    Diff, DiffEvent, DiffFile, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffSide, DiffState,
-};
+use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, button::*, h_flex};
 use gpui_kit::*;
 
 use super::GitPane;
+use crate::panes::patch::{count, covered, these_lines};
 use crate::ui::icon_button;
 use crate::window::hub::fail;
-
-/// A diff as text, as the pieces it can be staged in, and as the view that shows it.
-pub struct Patch {
-    text: String,
-    files: Vec<FileDiff>,
-    pub view: Entity<DiffState>,
-}
 
 /// What becomes of changed lines.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,12 +27,6 @@ impl Act {
             Self::Unstage => "Unstage",
             Self::Discard => "Discard",
         }
-    }
-}
-
-impl Patch {
-    pub fn new(cx: &mut App) -> Self {
-        Self { text: String::new(), files: Vec::new(), view: cx.new(|cx| DiffState::new([], cx)) }
     }
 }
 
@@ -76,12 +62,7 @@ impl GitPane {
         self._diff = cx.spawn(async move |this, cx| {
             let read = reading.await;
             let _ = this.update(cx, |this, cx| match read {
-                // The same diff keeps its place, and what is selected in it.
-                Ok((.., text)) if text == this.patch.text => {}
-                Ok((shown, files, text)) => {
-                    (this.patch.files, this.patch.text) = (files, text);
-                    this.patch.view.update(cx, |view, cx| view.set_files(shown, cx));
-                }
+                Ok((shown, files, text)) => this.patch.show(text, files, shown, cx),
                 Err(error) => fail(format!("{error:#}"), cx),
             });
         });
@@ -89,8 +70,7 @@ impl GitPane {
 
     pub fn clear_diff(&mut self, cx: &mut Context<Self>) {
         self._diff = Task::ready(());
-        (self.patch.files, self.patch.text) = (Vec::new(), String::new());
-        self.patch.view.update(cx, |view, cx| view.set_files([], cx));
+        self.patch.clear(cx);
     }
 
     /// Writes a file whose last conflict was settled, and stages it.
@@ -111,21 +91,11 @@ impl GitPane {
         let diff = Diff::new(&self.patch.view).size_full();
         let (Some(staged), Some(file)) = (staged, self.patch.files.first()) else { return diff };
         let act = if staged { Act::Unstage } else { Act::Stage };
-        let selected = self.patch.view.read(cx).selected_lines();
-        let lines = selected.as_ref().map_or(0, |range| {
-            let covered = covered(file, range);
-            let all =
-                file.hunks.iter().enumerate().flat_map(|(at, hunk)| (0..hunk.lines.len()).map(move |it| (at, it)));
-            all.filter(|(hunk, line)| covered(*hunk, *line)).count()
-        });
+        let lines = self.patch.selected(cx).map_or(0, |(_, range)| count(file, &range));
         let (markers, buttons) = (cx.entity(), cx.entity());
-        diff.gutter_markers(file.hunks.iter().enumerate().filter_map(|(at, hunk)| {
-            let line = hunk.lines.iter().find(|line| line.origin != Origin::Context)?;
-            let place = match line.origin {
-                Origin::Removed => DiffLinePosition::new(file.path.clone(), DiffSide::Original, line.old?),
-                _ => DiffLinePosition::new(file.path.clone(), DiffSide::Modified, line.new?),
-            };
-            Some(DiffGutterMarker::new(at, place).with_label(format!("{} this hunk", act.name())))
+        diff.gutter_markers((0..file.hunks.len()).filter_map(|hunk| {
+            let marker = self.patch.marker(hunk, 0, hunk, 0, cx)?;
+            Some(marker.with_label(format!("{} this hunk", act.name())))
         }))
         .render_gutter_marker(move |marker, _, cx| {
             let ElementId::Integer(hunk) = *marker.id() else { return div().into_any_element() };
@@ -153,12 +123,11 @@ impl GitPane {
         })
         .render_header_suffix(move |_, _, _| {
             let button = |act: Act| {
-                let what = if lines == 1 { "this line".to_owned() } else { format!("these {lines} lines") };
-                let (this, words) = (buttons.clone(), format!("{} {what}", act.name()));
+                let (this, words) = (buttons.clone(), format!("{} {}", act.name(), these_lines(lines)));
                 Button::new(act.name()).ghost().xsmall().label(words).on_click(move |_, window, cx| {
                     this.update(cx, |this, cx| {
-                        let range = this.patch.view.read(cx).selected_lines();
-                        if let Some((range, file)) = range.zip(this.patch.files.first().cloned()) {
+                        if let Some((file, range)) = this.patch.selected(cx) {
+                            let file = this.patch.files[file].clone();
                             this.act(act, move |hunk, line| covered(&file, &range)(hunk, line), window, cx);
                         }
                     });
@@ -180,18 +149,5 @@ impl GitPane {
         } else {
             self.run(act.name(), cx, work);
         }
-    }
-}
-
-/// Which changed lines a selection covers: those of its side, or all between its ends when it reaches from the old side
-/// to the new one.
-fn covered<'a>(file: &'a FileDiff, range: &DiffLineRange) -> impl Fn(usize, usize) -> bool + use<'a> {
-    let origin = |side| if side == DiffSide::Original { Origin::Removed } else { Origin::Added };
-    let (from, to) = (origin(range.side()), origin(range.end_side()));
-    let ends = file.find(from, range.start()).zip(file.find(to, range.end()));
-    move |hunk, line| {
-        let of = file.hunks[hunk].lines[line].origin;
-        let of_side = if from == to { of == from } else { of != Origin::Context };
-        of_side && ends.is_some_and(|(first, last)| (first..=last).contains(&(hunk, line)))
     }
 }

@@ -10,6 +10,9 @@ use casterm_proto::{Event, Pane, PaneContent, PaneId, Session, SessionId, Side, 
 use crate::core::Core;
 use crate::targets;
 
+/// The share of a tab that two panes fit in side by side, with room for lines of code in each.
+const WIDTH_FOR_TWO: f32 = 0.7;
+
 impl Core {
     /// Opens a folder as a session, or goes to it, and runs a command in a tab of it when one is given.
     pub(crate) fn open_session(&mut self, path: &Path, name: Option<String>, open: Open) -> Result<SessionId> {
@@ -99,6 +102,8 @@ impl Core {
     /// Forgets a pane and ends its program.
     fn forget_pane(&mut self, pane: PaneId) {
         self.state.panes.remove(&pane);
+        self.locations.forget(pane);
+        self.proposals.remove(&pane);
         if let Some(terminal) = self.terminals.remove(&pane) {
             terminal.pty.hang_up();
             self.disk.run(move || drop(std::fs::remove_file(crate::persist::screen_file(pane))));
@@ -112,7 +117,11 @@ impl Core {
         let near = beside.and_then(|pane| self.state.panes.get(&pane)).map(|pane| pane.cwd.clone());
         let cwd = open.cwd.clone().or(near).or(root).unwrap_or_else(paths::user_home);
         let content = targets::content(&open, &cwd)?;
-        let (id, title, kind) = (self.state.next_id(), targets::title(&content), content.kind());
+        self.add_pane(targets::title(&content), content, cwd)
+    }
+
+    fn add_pane(&mut self, title: String, content: PaneContent, cwd: PathBuf) -> Result<PaneId> {
+        let (id, kind) = (self.state.next_id(), content.kind());
         self.state.panes.insert(id, Pane { id, content, title, cwd, agent: None, exited: None });
         self.changed();
         if kind == Kind::Terminal
@@ -148,7 +157,10 @@ impl Core {
                     pane.content = content;
                     reused
                 }
-                None => self.split(Some(pane), Side::Right, open)?,
+                None => {
+                    let (target, side) = self.room_beside(pane);
+                    self.split(Some(target), side, open)?
+                }
             }
         } else {
             self.new_tab(None, None, None, open)?
@@ -162,6 +174,46 @@ impl Core {
         Ok(opened)
     }
 
+    /// Shows something that is no target of its own beside a pane, or in the pane of the tab that has a review already.
+    pub(crate) fn show_beside(
+        &mut self,
+        beside: Option<PaneId>,
+        content: PaneContent,
+        title: String,
+        cwd: PathBuf,
+    ) -> Result<PaneId> {
+        let beside = self.pane_or_focused(beside)?;
+        let shown = match self.reusable_beside(beside, &content) {
+            Some(reused) => {
+                let pane = self.state.panes.get_mut(&reused).context("no such pane")?;
+                (pane.content, pane.title, pane.cwd) = (content, title, cwd);
+                reused
+            }
+            None => {
+                let (target, side) = self.room_beside(beside);
+                let added = self.add_pane(title, content, cwd)?;
+                self.state.put_beside(target, side, added)?;
+                added
+            }
+        };
+        self.changed();
+        self.state.focus(shown)?;
+        Ok(shown)
+    }
+
+    /// Where something opens beside a pane: next to what has opened there already, so that the pane keeps its size, and
+    /// at its right only while there is width for two.
+    fn room_beside(&self, pane: PaneId) -> (PaneId, Side) {
+        let Some(tab) = self.state.place(pane).and_then(|(_, tab)| self.state.tab(tab)) else {
+            return (pane, Side::Right);
+        };
+        let opened = |other: &PaneId| self.state.panes[other].content.kind() != Kind::Terminal;
+        let sides = [Side::Right, Side::Left].into_iter();
+        let beside = sides.filter_map(|side| tab.layout.neighbour(pane, side)).find(opened).unwrap_or(pane);
+        let wide = tab.layout.width(beside).is_some_and(|width| width > WIDTH_FOR_TWO);
+        (beside, if wide { Side::Right } else { Side::Down })
+    }
+
     /// The pane of a session that shows a file or an address already.
     fn pane_with(&self, content: &PaneContent, beside: Option<PaneId>) -> Option<PaneId> {
         let session = self.state.session(self.session_for(None, beside)?)?;
@@ -171,9 +223,10 @@ impl Core {
         })
     }
 
-    /// Another pane of the tab that can show this too: a browser, or an editor, which opens files as its own tabs.
+    /// Another pane of the tab that can show this too: a browser, a review, or an editor, which opens files as its own
+    /// tabs.
     fn reusable_beside(&self, pane: PaneId, content: &PaneContent) -> Option<PaneId> {
-        let kind = Some(content.kind()).filter(|kind| matches!(kind, Kind::Browser | Kind::Editor))?;
+        let kind = Some(content.kind()).filter(|kind| matches!(kind, Kind::Browser | Kind::Editor | Kind::Review))?;
         let (_, tab) = self.state.place(pane)?;
         let panes = self.state.tab(tab)?.layout.panes();
         panes.into_iter().find(|id| *id != pane && self.state.panes[id].content.kind() == kind)

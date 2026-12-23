@@ -171,6 +171,11 @@ impl Layout {
         out
     }
 
+    /// The share of the tab's width a pane has.
+    pub fn width(&self, pane: PaneId) -> Option<f32> {
+        self.rects().into_iter().find(|(id, _)| *id == pane).map(|(_, [_, _, width, _])| width)
+    }
+
     /// The pane next to another in a direction: the one whose facing edge it shares the most of.
     pub fn neighbour(&self, pane: PaneId, side: Side) -> Option<PaneId> {
         const EDGE: f32 = 1e-3;

@@ -9,17 +9,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{GitPane, View};
+use crate::panes::patch::kind_letter;
 use crate::ui::{Looks, icon_button, nothing, rows};
 use crate::window::theme::ActiveTones;
-
-pub fn kind_color(kind: ChangeKind, cx: &App) -> Hsla {
-    match kind {
-        ChangeKind::Added | ChangeKind::Untracked => cx.theme().success,
-        ChangeKind::Deleted | ChangeKind::Conflicted => cx.theme().danger,
-        ChangeKind::Modified => cx.theme().warning,
-        ChangeKind::Renamed => cx.theme().info,
-    }
-}
 
 impl GitPane {
     fn on_side(&self, staged: bool) -> impl Iterator<Item = &Change> {
@@ -215,7 +207,7 @@ impl GitPane {
             .gap_2()
             .rounded(cx.theme().radius)
             .choice(active.then(|| cx.theme().list_active), cx)
-            .child(div().flex_none().w(px(12.0)).text_xs().text_color(kind_color(kind, cx)).child(kind.letter()))
+            .child(kind_letter(kind, cx))
             .child(div().flex_none().max_w(relative(0.7)).truncate().child(name.to_owned()))
             .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(folder.to_owned()))
             .child(

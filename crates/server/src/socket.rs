@@ -19,7 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
-use crate::core::{Message, Subscriber};
+use crate::core::{Listener, Message, Subscriber};
 use crate::terminals::Viewer;
 
 static CLIENTS: AtomicU64 = AtomicU64::new(1);
@@ -76,9 +76,10 @@ impl Client {
 
     pub async fn take(&self, Envelope { id, request }: Envelope) -> Result<()> {
         let replies = self.replies.clone();
-        if let Request::Subscribe { window } = request {
+        if let Request::Subscribe { window, pane } = request {
             let (events, mut told) = unbounded_channel();
-            to_core(&self.core, Message::Subscribe(Subscriber { id: self.id, events, window })).await?;
+            let agent = pane.map(|pane| Listener { pane, told: None });
+            to_core(&self.core, Message::Subscribe(Subscriber { id: self.id, events, window, agent })).await?;
             let _ = replies.send(Reply::Result { id, result: Value::Null });
             tokio::spawn(async move {
                 while let Some(event) = told.recv().await {
@@ -91,7 +92,13 @@ impl Client {
         }
         let (answer, answered) = oneshot::channel();
         to_core(&self.core, Message::Request(request, answer)).await?;
-        tokio::spawn(async move { replies.send(reply(id, answered.await)) });
+        tokio::spawn(async move {
+            tokio::select! {
+                answer = answered => drop(replies.send(reply(id, answer))),
+                // Whoever works on the answer learns that nobody waits for it.
+                () = replies.closed() => {}
+            }
+        });
         Ok(())
     }
 }

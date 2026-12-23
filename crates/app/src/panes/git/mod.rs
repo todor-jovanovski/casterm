@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use casterm_git::{ChangeKind, Commit, GraphRow, Refs, Repo, Status, graph};
+use casterm_proto::PaneId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -19,11 +20,13 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex}
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use self::diff::Patch;
+use crate::panes::patch::Patch;
 use crate::ui::ask_which;
+use crate::window::commands::SendToAgent;
 use crate::window::hub::{ask_for_text, fail};
 
 pub struct GitPane {
+    pane: PaneId,
     repo: Repo,
     status: Status,
     history: History,
@@ -38,6 +41,8 @@ pub struct GitPane {
     search: Entity<InputState>,
     /// What git is doing now, for the toolbar.
     busy: Option<SharedString>,
+    /// Whether something changed since everything was read, which waits until somebody looks.
+    stale: bool,
     /// Whether there is no room for the branches beside everything else.
     narrow: bool,
     focus: FocusHandle,
@@ -78,10 +83,13 @@ const SETTLES: Duration = Duration::from_millis(500);
 const NARROW: Pixels = px(860.0);
 
 impl GitPane {
-    pub fn new(root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(pane: PaneId, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let watch = crate::watch::project(&root, SETTLES, cx, move |cx| {
-            let _ = this.update(cx, |this, cx| this.load(cx));
+            let _ = this.update(cx, |this, cx| {
+                this.stale = true;
+                cx.notify();
+            });
         });
         let message = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(3, 10).placeholder("What this commit does (⌘↩ commits)")
@@ -104,6 +112,7 @@ impl GitPane {
             cx.subscribe(&patch.view, Self::diff_event),
         ];
         let mut pane = Self {
+            pane,
             repo: Repo { root },
             status: Status::default(),
             history: History::default(),
@@ -115,6 +124,7 @@ impl GitPane {
             amend: false,
             search,
             busy: None,
+            stale: false,
             narrow: false,
             focus: cx.focus_handle(),
             commit_scroll: UniformListScrollHandle::new(),
@@ -324,6 +334,9 @@ impl Focusable for GitPane {
 
 impl Render for GitPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.stale) {
+            self.load(cx);
+        }
         let content = match self.view {
             View::Changes => self.render_changes(cx).into_any_element(),
             View::History => self.render_history(cx).into_any_element(),
@@ -334,6 +347,7 @@ impl Render for GitPane {
             .size_full()
             .track_focus(&self.focus)
             .text_sm()
+            .on_action(cx.listener(|this, _: &SendToAgent, _, cx| this.patch.tell_agent(this.pane, cx)))
             .on_prepaint(move |bounds, _, cx| {
                 let narrow = bounds.size.width < NARROW;
                 let _ = this.update(cx, |this, cx| {

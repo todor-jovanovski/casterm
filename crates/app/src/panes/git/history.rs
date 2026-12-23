@@ -1,15 +1,16 @@
 //! The history: its commits beside the graph of their branches, and the one that is looked at.
 
-use casterm_git::{ChangeKind, Commit, GraphRow};
-use gpui_kit::component::diff::DiffFileStatus;
+use casterm_git::{Commit, GraphRow};
+use casterm_proto::Request;
+use casterm_proto::request::NewReview;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::GitPane;
-use super::changes::kind_color;
 use crate::ui::{Looks, elapsed, rows};
+use crate::window::hub::request;
 use crate::window::theme::ActiveTones;
 
 const ROW: Pixels = px(28.0);
@@ -145,26 +146,6 @@ impl GitPane {
 
     /// The chosen commit: what it says, the files it changed, and how.
     fn render_shown(&self, commit: &Commit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let files = self.patch.view.read(cx).files().to_vec();
-        let files = files.into_iter().enumerate().map(|(index, file)| {
-            let kind = match file.status() {
-                DiffFileStatus::Added => ChangeKind::Added,
-                DiffFileStatus::Deleted => ChangeKind::Deleted,
-                DiffFileStatus::Renamed | DiffFileStatus::Copied => ChangeKind::Renamed,
-                _ => ChangeKind::Modified,
-            };
-            let (view, path) = (self.patch.view.clone(), file.path().clone());
-            h_flex()
-                .id(("commit-file", index))
-                .px_2()
-                .py(px(2.0))
-                .gap_2()
-                .choice(None, cx)
-                .child(div().flex_none().text_xs().text_color(kind_color(kind, cx)).child(kind.letter()))
-                .child(div().truncate().child(path.clone()))
-                .on_click(move |_, _, cx| view.update(cx, |view, cx| view.scroll_to_file(&path, cx)))
-        });
-        let files: Vec<_> = files.collect();
         let hash = &commit.hash[..commit.hash.len().min(10)];
         let who = format!("{} <{}> · {hash}", commit.author, commit.email);
         h_flex()
@@ -190,7 +171,7 @@ impl GitPane {
                             .child(div().child(commit.message.clone()))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(who)),
                     )
-                    .children(files),
+                    .children(self.patch.file_rows(cx)),
             )
             .child(div().flex_1().min_w_0().h_full().child(self.render_diff(None, cx)))
     }
@@ -206,10 +187,18 @@ fn with_commit_menu(row: Stateful<Div>, commit: &Commit, cx: &mut Context<GitPan
             })
         };
         let (branch, at) = (this.clone(), hash.clone());
+        let (review, since) = (this.clone(), hash.clone());
         let (reset, to) = (this.clone(), hash.clone());
         let copied = hash.clone();
         menu.item(PopupMenuItem::new("Branch from here").on_click(move |_, _, cx| {
             branch.update(cx, |_, cx| GitPane::new_branch(at.clone(), cx));
+        }))
+        .item(PopupMenuItem::new("Review what changed since").on_click(move |_, _, cx| {
+            let (pane, cwd) = (review.read(cx).pane, review.read(cx).repo.root.clone());
+            let title = Some(format!("since {}", &since[..since.len().min(10)]));
+            let wanted =
+                NewReview { base: since.clone(), title, pane: Some(pane), cwd: Some(cwd), ..NewReview::default() };
+            request(Request::Review(wanted), cx);
         }))
         .item(run("Cherry-pick", &["cherry-pick"]))
         .item(run("Revert", &["revert", "--no-edit"]))

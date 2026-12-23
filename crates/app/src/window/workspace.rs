@@ -112,7 +112,7 @@ impl Workspace {
             }
             HubEvent::Daemon(Event::Ask { id, request }) => self.answer(*id, request, window, cx),
             HubEvent::Daemon(Event::Debugger(_)) => self.debugger_changed(cx),
-            HubEvent::Daemon(_) => {}
+            HubEvent::Daemon(_) | HubEvent::Connected => {}
             HubEvent::Choose { title, places } => {
                 self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
             }

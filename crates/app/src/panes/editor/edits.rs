@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Result, anyhow};
 use casterm_lang::path_of;
 use gpui_kit::component::input::{EditorState, RopeExt};
 use gpui_kit::*;
 use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, Position, TextEdit, WorkspaceEdit};
 use ropey::Rope;
 
-use super::EditorPane;
+use super::{EditorPane, read};
 
 /// Every editor pane, for edits to the files they hold.
 #[derive(Clone, Default)]
@@ -35,14 +35,14 @@ pub fn apply(edit: &WorkspaceEdit, window: &mut Window, cx: &mut App) -> Result<
             editor.update(cx, |editor, cx| editor.take_edits(&path, edits, window, cx));
             continue;
         }
-        let text = std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let (text, form) = read(&path).map_err(|why| anyhow!("{}: {why}", path.display()))?;
         let mut changes = ranges(&Rope::from(text.as_str()), edits);
         changes.sort_by_key(|(range, _)| Reverse(range.start));
         let changed = changes.into_iter().fold(text, |mut text, (range, new)| {
             text.replace_range(range, &new);
             text
         });
-        std::fs::write(&path, changed)?;
+        std::fs::write(&path, form.write(&changed).map_err(|why| anyhow!("{}: {why}", path.display()))?)?;
     }
     Ok(())
 }

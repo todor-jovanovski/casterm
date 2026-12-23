@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
+use casterm_proto::request::Kind;
 use casterm_proto::{PaneContent, PaneId, State, paths};
 use casterm_term::{Engine, shell_words};
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,9 @@ impl Core {
                 return;
             }
         }
+        // Whoever proposed an edit waited for the answer of the daemon that is gone.
+        let proposals = self.state.panes.values().filter(|pane| pane.content.kind() == Kind::Proposal);
+        proposals.map(|pane| pane.id).collect::<Vec<_>>().into_iter().for_each(|pane| self.close_pane(pane));
         let programs = handover.map(|handover| handover.programs).unwrap_or_default();
         let is_terminal = |content: &PaneContent| matches!(content, PaneContent::Terminal { .. });
         let panes = self.state.panes.values();

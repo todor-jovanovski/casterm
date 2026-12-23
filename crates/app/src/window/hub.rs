@@ -42,6 +42,8 @@ pub struct ServerState {
 pub type TakesText = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub enum HubEvent {
+    /// The daemon is there, or there again, and knows nothing yet of what the window holds.
+    Connected,
     /// The state changed.
     State,
     /// What else the daemon tells.
@@ -172,7 +174,10 @@ impl Hub {
 
     fn receive(&mut self, message: FromDaemon, cx: &mut Context<Self>) {
         match message {
-            FromDaemon::Connected => self.connected = true,
+            FromDaemon::Connected => {
+                self.connected = true;
+                cx.emit(HubEvent::Connected);
+            }
             FromDaemon::Newer => cx.emit(HubEvent::Outdated),
             FromDaemon::Lost => {
                 self.connected = false;
@@ -239,7 +244,7 @@ fn connect(to_send: &flume::Receiver<Envelope>, replies: &flume::Sender<FromDaem
                 }
                 let _ = replies.send(FromDaemon::Newer);
             }
-            connection.send(Request::Subscribe { window: true })?;
+            connection.send(Request::Subscribe { window: true, pane: None })?;
             Ok(connection)
         });
         if let Ok(connection) = connection {

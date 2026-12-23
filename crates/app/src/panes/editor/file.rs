@@ -5,8 +5,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use casterm_lang::Language;
-use casterm_proto::Request;
+use casterm_lang::text::{self, Form};
 use casterm_proto::debugger::DebuggerState;
+use casterm_proto::location::Selection;
+use casterm_proto::{Location, Request};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{
     EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent, LineDecorationCollection,
@@ -23,7 +25,7 @@ pub struct OpenFile {
     pub path: PathBuf,
     pub content: Content,
     _watch: Task<()>,
-    _typed: Option<Subscription>,
+    _followed: Option<[Subscription; 2]>,
 }
 
 pub enum Content {
@@ -36,8 +38,9 @@ pub enum Content {
 pub struct TextFile {
     pub editor: Entity<EditorState>,
     pub intelligence: Intelligence,
-    /// The text on disk when it was last read or written.
+    /// The text on disk when it was last read or written, and its form there.
     saved: String,
+    form: Form,
     pub dirty: bool,
     /// Whether the file changed on disk under unsaved text.
     pub conflict: bool,
@@ -53,22 +56,25 @@ pub struct TextFile {
 const LARGEST: u64 = 24 << 20;
 
 const DISK_SETTLES: Duration = Duration::from_millis(60);
+/// How much of a selection agents are told.
+const QUOTED: usize = 80;
 
 impl OpenFile {
     pub fn open(path: &Path, window: &mut Window, cx: &mut Context<EditorPane>) -> Self {
         let content = match read(path) {
             _ if is_picture(path) => Content::Picture,
-            Ok(text) => Content::Text(Box::new(TextFile::new(path, text, window, cx))),
+            Ok(read) => Content::Text(Box::new(TextFile::new(path, read, window, cx))),
             Err(why) => Content::Unreadable(why.into()),
         };
-        let mut file = Self { path: path.to_owned(), content, _watch: Self::watch(path, window, cx), _typed: None };
+        let mut file = Self { path: path.to_owned(), content, _watch: Self::watch(path, window, cx), _followed: None };
         let own = path.to_owned();
-        file._typed = file.text().map(|text| {
-            cx.subscribe(&text.editor, move |pane, _, event: &InputEvent, cx| {
+        file._followed = file.text().map(|text| {
+            let typed = cx.subscribe(&text.editor, move |pane, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     pane.with_text(&own, cx, |text, cx| text.changed(cx));
                 }
-            })
+            });
+            [typed, cx.observe(&text.editor, |pane, _, cx| pane.tell_location(cx))]
         });
         file
     }
@@ -110,20 +116,18 @@ fn is_picture(path: &Path) -> bool {
     ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"].contains(&ending.as_str())
 }
 
-fn read(path: &Path) -> Result<String, String> {
+/// A file's text, with its form on disk.
+pub fn read(path: &Path) -> Result<(String, Form), String> {
     match std::fs::metadata(path) {
         Ok(data) if data.len() > LARGEST => return Err("This file is too large to edit.".into()),
         Ok(data) if data.is_dir() => return Err("This is a folder.".into()),
         // A new file starts empty and is made as it is saved.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error.to_string()),
         Ok(_) => {}
     }
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    if bytes.contains(&0) {
-        return Err("This is no text file.".into());
-    }
-    Ok(String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+    text::read(&bytes).ok_or_else(|| "This is no text file.".into())
 }
 
 /// The indentation a text uses: that of its first indented line.
@@ -139,27 +143,41 @@ fn indentation(text: &str) -> TabSize {
     }
 }
 
+/// The name of a file's language as the highlighter knows it.
+pub fn highlight_of(path: &Path) -> &'static str {
+    Language::of(path).map_or("text", |(name, language)| language.highlight(name))
+}
+
+/// Whether a file's long lines wrap, as those of prose do.
+pub fn wraps(path: &Path) -> bool {
+    highlight_of(path) == "markdown"
+}
+
+/// An editor for a file's text.
+pub fn editor_for(path: &Path, text: &str, window: &mut Window, cx: &mut Context<EditorState>) -> EditorState {
+    let mut editor = EditorState::new(window, cx)
+        .language(highlight_of(path))
+        .line_number(true)
+        .folding(true)
+        .indent_guides(true)
+        .auto_close(true)
+        .smart_indent(true)
+        .tab_size(indentation(text))
+        .scroll_beyond_last_line(Some(8))
+        .gutter_order([GutterColumn::Decorations, GutterColumn::FoldIcons])
+        .default_value(text.to_owned());
+    editor.set_soft_wrap(wraps(path), window, cx);
+    editor
+}
+
 impl TextFile {
-    fn new(path: &Path, text: String, window: &mut Window, cx: &mut App) -> Self {
+    fn new(path: &Path, (text, form): (String, Form), window: &mut Window, cx: &mut App) -> Self {
         let intelligence = Intelligence { path: path.to_owned() };
-        let language = Language::of(path).map_or("text", |(name, language)| language.highlight(name));
-        let (shown, tabs) = (text.clone(), indentation(&text));
         let editor = cx.new(|cx| {
-            let mut editor = EditorState::new(window, cx)
-                .language(language)
-                .line_number(true)
-                .folding(true)
-                .indent_guides(true)
-                .auto_close(true)
-                .smart_indent(true)
-                .tab_size(tabs)
-                .scroll_beyond_last_line(Some(8))
-                .gutter_order([GutterColumn::Decorations, GutterColumn::FoldIcons])
-                .default_value(shown);
+            let mut editor = editor_for(path, &text, window, cx);
             intelligence.install(&mut editor);
             editor
         });
-        editor.update(cx, |editor, cx| editor.set_soft_wrap(language == "markdown", window, cx));
         let (debug, changes) = editor.update(cx, |editor, cx| {
             (
                 editor.create_line_decorations_collection(Rc::new(DebugMarks::default()), cx),
@@ -170,6 +188,7 @@ impl TextFile {
             editor,
             intelligence,
             saved: text,
+            form,
             dirty: false,
             conflict: false,
             preview: false,
@@ -207,20 +226,25 @@ impl TextFile {
         self.intelligence.tell(&text, false, cx);
     }
 
-    pub fn save(&mut self, cx: &mut App) -> std::io::Result<()> {
+    pub fn save(&mut self, cx: &mut App) -> Result<(), String> {
         let text = self.value(cx);
-        if let Some(folder) = self.intelligence.path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        std::fs::write(&self.intelligence.path, &text)?;
+        let bytes = self.form.write(&text)?;
+        let write = || {
+            if let Some(folder) = self.intelligence.path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&self.intelligence.path, bytes)
+        };
+        write().map_err(|error| error.to_string())?;
         self.settled(text, cx);
         Ok(())
     }
 
     /// Follows a change on disk, unless it would take unsaved text away.
     fn changed_on_disk(&mut self, window: &mut Window, cx: &mut App) {
-        let Ok(text) = read(&self.intelligence.path) else { return };
+        let Ok((text, form)) = read(&self.intelligence.path) else { return };
         if text == self.saved {
+            self.form = form;
             return;
         }
         if self.dirty && text != self.value(cx) {
@@ -231,14 +255,15 @@ impl TextFile {
     }
 
     pub fn take_disk(&mut self, window: &mut Window, cx: &mut App) {
-        let Ok(text) = read(&self.intelligence.path) else { return };
+        let Ok((text, form)) = read(&self.intelligence.path) else { return };
+        self.form = form;
         self.replace(&text, window, cx);
         self.settled(text, cx);
     }
 
     /// Puts another text in, changing only the lines that differ, so the view and the cursor stay where they are.
     pub fn replace(&self, new: &str, window: &mut Window, cx: &mut App) {
-        let old = self.value(cx);
+        let (old, new) = (self.value(cx), self.form.lines(new.to_owned()));
         let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
         while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
             start -= 1;
@@ -316,6 +341,33 @@ impl TextFile {
                 marks.set(marked, cx);
             });
         });
+    }
+
+    /// Where the user is in it, for agents.
+    pub fn location(&self, cx: &App) -> Location {
+        let editor = self.editor.read(cx);
+        let (text, selected, cursor) = (editor.text(), editor.selected_range(), editor.cursor_position());
+        let row = |offset| text.offset_to_position(offset).line + 1;
+        let selection = (!selected.is_empty()).then(|| {
+            let (from, to) = (row(selected.start), row(selected.end));
+            // A selection that ends where a line starts has nothing of that line.
+            let to = if to > from && text.line_start_offset(to as usize - 1) == selected.end { to - 1 } else { to };
+            let within = (row(selected.end) == from).then(|| text.slice(selected.clone()));
+            let text = within.map(|text| match text.chars().count() {
+                ..=QUOTED => text.to_string(),
+                _ => text.chars().take(QUOTED).chain(['…']).collect(),
+            });
+            Selection { from, to, text }
+        });
+        let word = selection.is_none().then(|| self.word_at_cursor(cx)).filter(|word| !word.is_empty());
+        Location {
+            path: self.intelligence.path.clone(),
+            line: Some(cursor.line + 1),
+            column: Some(cursor.character + 1),
+            word,
+            selection,
+            errors: self.problems.0,
+        }
     }
 
     /// The row the cursor is on, from 1, and what is selected.

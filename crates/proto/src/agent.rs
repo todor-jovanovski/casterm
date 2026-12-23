@@ -38,6 +38,7 @@ impl AgentState {
 
 /// An agent's own word about what it does.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+#[group(skip)]
 pub struct Report {
     #[arg(long, value_enum)]
     pub state: AgentState,
