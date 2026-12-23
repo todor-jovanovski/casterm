@@ -31,6 +31,12 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   `Request` in `crates/proto` is the socket's messages, the command line's commands and the MCP tools; its doc comments are their help.
   A new capability is a variant and its handler.
   Agents carry the tools through every session, so their schemas are cut down to what an agent needs, and a test keeps them small.
+- **Answers about code are whole, or say what they wait for.**
+  Language servers answer while they load, and then from half a project: that nothing uses a symbol, or that an import is its definition.
+  So what agents ask waits until a server has loaded, and an answer that would take too long says what the server is doing instead.
+  One server runs for a project, not for each package in it, and ends when nobody has needed it for a while; `rust-analyzer` takes 1.8 GB for this repository alone.
+  It goes by the text that editors hold, and otherwise by the disk, which agents change without telling anyone.
+- **An answer's `text` is how people and agents read it**, and its other fields are for programs, so the command line and the MCP server print one and Castro takes the others.
 - **The core is one thread.**
   It takes messages in order and sleeps until a message or a deadline, so nothing in it is locked and nothing polls.
 - **Boards, notes and canvases are plain files** in formats others know: Obsidian's Kanban, Markdown and Excalidraw.
@@ -64,6 +70,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
+| When a server has loaded, what it is told of files, and how it says what is wrong | `progress.rs`, `server.rs` and `problems.rs` in `lang/src/languages` |
 | What a project can run | `lang/src/runs.rs` |
 | Which agents are known, and how | `server/src/agents/rules.toml` |
 | What a terminal understands | `term`; what it looks like and how it takes keys and the mouse, `app/src/panes/terminal` |

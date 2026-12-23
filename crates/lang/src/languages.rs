@@ -2,6 +2,11 @@
 //! them.
 
 mod answers;
+mod disk;
+mod edits;
+mod problems;
+mod progress;
+mod roslyn;
 mod server;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,12 +18,17 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use casterm_proto::Event;
 use casterm_proto::request::Symbol;
-use serde::Deserialize;
+use futures::future::join_all;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Instant;
 
-use self::server::Server;
+use self::answers::CheckedFile;
+use self::progress::Progress;
+use self::server::{Ended, Loading, Project, Server};
+pub use self::server::{path_of, uri};
 use crate::tools::{self, Tool};
 use crate::wire::lock;
 
@@ -90,19 +100,19 @@ pub struct Languages(Arc<Inner>);
 
 struct Inner {
     rules: Vec<ServerRule>,
-    /// One per server and project.
+    /// By name and what each was started for: a project's folder, or what Roslyn loads.
     running: Mutex<HashMap<(String, PathBuf), Arc<Server>>>,
     /// Texts that editors hold, saved or not.
-    held: Mutex<HashMap<PathBuf, String>>,
+    held: Mutex<HashMap<PathBuf, Arc<str>>>,
     /// Servers that were said to be missing.
     missing: Mutex<HashSet<String>>,
     /// Takes what servers say without being asked.
     news: UnboundedSender<Event>,
 }
 
-/// How long a server may think. Large solutions take their time when they are first asked.
-const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 const FORMAT_WITHIN: Duration = Duration::from_secs(20);
+/// How long a server that nobody needs keeps running, since the larger ones take gigabytes.
+const IDLE: Duration = Duration::from_secs(30 * 60);
 
 impl Languages {
     /// The user's servers come first, and replace a built-in one of the same name.
@@ -125,7 +135,7 @@ impl Languages {
     /// The text of a file as an editor holds it, or as it is on disk.
     fn text(&self, path: &Path) -> Result<String> {
         if let Some(held) = lock(&self.0.held).get(path) {
-            return Ok(held.clone());
+            return Ok(held.to_string());
         }
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
     }
@@ -133,70 +143,127 @@ impl Languages {
     /// Takes an editor's text for a file, or that it closed the file. What is asked from here on is about this text.
     pub fn hold(&self, path: &Path, text: Option<String>) {
         match text {
-            Some(text) => lock(&self.0.held).insert(path.to_owned(), text),
+            Some(text) => lock(&self.0.held).insert(path.to_owned(), text.into()),
             None => lock(&self.0.held).remove(path),
         };
     }
 
     /// Tells the servers of a file about the text an editor holds, or that none does any more.
     pub async fn tell(&self, path: &Path, saved: bool) {
-        let closed = !lock(&self.0.held).contains_key(path);
-        for server in self.servers_for(path).await {
-            if closed {
-                server.close(path);
-            } else {
-                self.tell_text(&server, path);
-                if saved {
-                    server.saved(path);
-                }
+        for server in self.servers(path).await.unwrap_or_default() {
+            server.started().await;
+            // Read now and told at once, so that no older text comes after a newer one.
+            let held = lock(&self.0.held);
+            match held.get(path) {
+                Some(text) if server.text(path, text) => {}
+                Some(_) => server.show_again(path),
+                None => server.close(path),
+            }
+            drop(held);
+            if saved {
+                server.saved(path);
             }
         }
     }
 
-    fn tell_text(&self, server: &Arc<Server>, path: &Path) {
-        if let (Ok(text), Some((language, _))) = (self.text(path), Language::of(path)) {
-            server.text(path, language, &text);
+    /// Brings a server up to date with what editors hold, with the files it has open, and with one it is asked about.
+    fn tell_texts(&self, server: &Arc<Server>, path: &Path) {
+        for (path, text) in lock(&self.0.held).iter().filter(|(held, _)| *held == path || server.knows(held)) {
+            server.text(path, text);
         }
+        server.open().iter().for_each(|path| server.read(path));
+        server.read(path);
     }
 
-    /// The servers for a file, once they are ready, starting those that do not run.
-    async fn servers_for(&self, path: &Path) -> Vec<Arc<Server>> {
-        let Some((language, _)) = Language::of(path) else { return Vec::new() };
-        let rules = self.0.rules.iter().filter(|rule| rule.languages.iter().any(|it| it == language));
-        let servers: Vec<_> = rules.filter_map(|rule| self.server(rule, path)).collect();
-        for server in &servers {
-            server.ready().await;
+    /// The servers for a file, starting those that do not run, or why there are none.
+    async fn servers(&self, path: &Path) -> Result<Vec<Arc<Server>>> {
+        let (language, _) =
+            Language::of(path).with_context(|| format!("it is not known which language {} is in", path.display()))?;
+        let (mut servers, mut problems) = (Vec::new(), Vec::new());
+        for rule in self.0.rules.iter().filter(|rule| rule.languages.iter().any(|it| it == language)) {
+            match self.server(rule, path).await {
+                Ok(server) => servers.extend(server),
+                Err(error) => problems.push(format!("{error:#}")),
+            }
         }
-        servers
+        if servers.is_empty() {
+            match problems.is_empty() {
+                true => bail!("no language server for {language} is set up"),
+                false => bail!("{}", problems.join("\n")),
+            }
+        }
+        Ok(servers)
     }
 
-    fn server(&self, rule: &ServerRule, path: &Path) -> Option<Arc<Server>> {
+    /// What a rule's server would be started for to know a file, unless it has nothing to do with it.
+    async fn project(&self, rule: &ServerRule, path: &Path) -> Option<Project> {
+        if rule.tool.name == "roslyn"
+            && let Some(target) = roslyn::target(path, &self.targets()).await
+        {
+            return Some(Project { folder: target.parent()?.to_owned(), whole: true, target: Some(target) });
+        }
+        if let Some(folder) = tools::root_with(path, &rule.roots) {
+            return Some(Project { folder, whole: true, target: None });
+        }
+        // Without its project, a server such as Tailwind's has nothing to say about a file.
+        let folder = rule.tool.install().and(path.parent())?.to_owned();
+        Some(Project { folder, whole: false, target: None })
+    }
+
+    /// The server a rule gives a file, unless it has nothing to do with it.
+    async fn server(&self, rule: &ServerRule, path: &Path) -> Result<Option<Arc<Server>>> {
         let name = &rule.tool.name;
-        // A server without its project, such as Tailwind's, has nothing to say about the file.
-        let alone = rule.tool.install().and(path.parent()).map(Path::to_owned);
-        let root = tools::root_with(path, &rule.roots).or(alone)?;
+        let Some(project) = self.project(rule, path).await else { return Ok(None) };
         // Held until it runs, so that two who ask at once get one server.
         let mut running = lock(&self.0.running);
-        let key = (name.clone(), root.clone());
-        if let Some(server) = running.get(&key).filter(|server| !server.has_ended()) {
-            return Some(server.clone());
-        }
-        let Some(program) = rule.tool.find(&root) else {
-            if let Some(install) = rule.tool.install().filter(|_| lock(&self.0.missing).insert(name.clone())) {
-                self.say(name, "not installed".into(), Some(install));
-            }
-            return None;
+        let key = (name.clone(), project.target.as_ref().unwrap_or(&project.folder).clone());
+        let failures = match running.get(&key) {
+            Some(server) if server.is_broken() => bail!(server.end_error()),
+            Some(server) if !server.has_ended() => return Ok(Some(server.clone())),
+            ended => ended.map_or(0, |server| server.failures()),
         };
-        match Server::start(rule, &program, &root, path, self.0.news.clone()) {
-            Ok(server) => {
-                running.insert(key, server.clone());
-                Some(server)
+        let Some(program) = rule.tool.find(path) else {
+            let install = rule.tool.install();
+            if install.is_some() && lock(&self.0.missing).insert(name.clone()) {
+                self.say(name, "not installed".into(), install.clone());
             }
-            Err(error) => {
-                self.say(name, format!("{error:#}"), None);
-                None
+            let how = install.map(|install| format!("; install it with: {install}")).unwrap_or_default();
+            bail!("{name} is not installed{how}");
+        };
+        let started = Server::start(rule, &program, project, failures, self.0.news.clone());
+        let server = started.inspect_err(|error| self.say(name, format!("{error:#}"), None))?;
+        running.insert(key, server.clone());
+        self.end_when_idle(server.clone());
+        Ok(Some(server))
+    }
+
+    /// The solutions and projects that are loaded.
+    fn targets(&self) -> Vec<PathBuf> {
+        let running = lock(&self.0.running);
+        running
+            .values()
+            .filter(|server| !server.has_ended())
+            .filter_map(|server| server.project.target.clone())
+            .collect()
+    }
+
+    fn end_when_idle(&self, server: Arc<Server>) {
+        let languages = self.clone();
+        tokio::spawn(async move {
+            while !server.has_ended() {
+                tokio::time::sleep(IDLE).await;
+                let edited = server.open().iter().any(|path| lock(&languages.0.held).contains_key(path));
+                if !edited && server.idle() >= IDLE {
+                    server.end().await;
+                }
             }
-        }
+        });
+    }
+
+    /// Ends every server, before the daemon becomes another one, which would not know them.
+    pub async fn end(&self) {
+        let running: Vec<_> = lock(&self.0.running).drain().map(|(_, server)| server).collect();
+        join_all(running.iter().map(|server| server.end())).await;
     }
 
     fn say(&self, server: &str, status: String, install: Option<String>) {
@@ -205,16 +272,16 @@ impl Languages {
 
     /// Asks the servers of a file in turn, until one has an answer.
     pub async fn ask(&self, path: &Path, method: &str, params: Value) -> Result<Value> {
-        let servers = self.servers_for(path).await;
-        if servers.is_empty() {
-            bail!("no language server knows {}", path.display());
-        }
+        let servers = self.servers(path).await?;
+        join_all(servers.iter().map(|server| server.started())).await;
+        self.ask_each(&servers, path, method, &params).await
+    }
+
+    async fn ask_each(&self, servers: &[Arc<Server>], path: &Path, method: &str, params: &Value) -> Result<Value> {
         let mut last = Value::Null;
         for server in servers.iter().filter(|server| server.can(method)) {
-            self.tell_text(server, path);
-            let answer = tokio::time::timeout(ANSWER_WITHIN, server.ask(method, params.clone()))
-                .await
-                .with_context(|| format!("{} does not answer", server.name))??;
+            self.tell_texts(server, path);
+            let answer = server.ask(method, params.clone()).await?;
             let empty = answer.is_null() || answer.as_array().is_some_and(Vec::is_empty);
             if !empty {
                 return Ok(answer);
@@ -224,44 +291,99 @@ impl Languages {
         Ok(last)
     }
 
-    async fn ask_at(&self, symbol: &Symbol, method: &str, more: Value) -> Result<Value> {
-        let text = self.text(&symbol.path)?;
-        let position = answers::position(&text, symbol)?;
-        let mut params = json!({ "textDocument": { "uri": server::uri(&symbol.path) }, "position": position });
+    /// The servers for a file, once they have loaded its project.
+    async fn loaded(&self, path: &Path, wait: Duration) -> Result<Vec<Arc<Server>>> {
+        let until = Instant::now() + wait;
+        let servers = self.servers(path).await?;
+        for server in &servers {
+            server.wait(until, Progress::starting).await?;
+            // Many load a project only once they are shown a file of it.
+            self.tell_texts(server, path);
+            server.wait(until, Progress::loading).await?;
+        }
+        Ok(servers)
+    }
+
+    async fn ask_about(&self, symbol: &Symbol, wait: Duration, method: &str, more: &Value) -> Result<Value> {
+        // At once, and again once the servers have loaded, as the text may have changed meanwhile.
+        answers::position(&self.text(&symbol.path)?, symbol)?;
+        let servers = self.loaded(&symbol.path, wait).await?;
+        if !servers.iter().any(|server| server.can(method)) {
+            // One that ended might have been able to.
+            if let Some(ended) = servers.iter().find(|server| server.has_ended()) {
+                bail!(ended.end_error());
+            }
+            let names: Vec<&str> = servers.iter().map(|server| server.name.as_str()).collect();
+            bail!("{} cannot tell that", names.join(" and "));
+        }
+        let position = answers::position(&self.text(&symbol.path)?, symbol)?;
+        let mut params = json!({ "textDocument": { "uri": uri(&symbol.path) }, "position": position });
         if let (Some(params), Some(more)) = (params.as_object_mut(), more.as_object()) {
             params.extend(more.clone());
         }
-        self.ask(&symbol.path, method, params).await
+        self.ask_each(&servers, &symbol.path, method, &params).await
     }
 
-    /// Where a symbol is defined, as lines an agent reads.
-    pub async fn definition(&self, symbol: &Symbol) -> Result<String> {
-        let answer = self.ask_at(symbol, "textDocument/definition", json!({})).await?;
-        Ok(answers::places(&answer, |path| self.text(path)))
+    /// Where a symbol is defined.
+    pub async fn definition(&self, symbol: &Symbol, wait: Duration) -> Result<Value> {
+        let more = json!({});
+        let found = twice(|| self.ask_about(symbol, wait, "textDocument/definition", &more)).await;
+        answered(found.map(|found| answers::places(&found, |path| self.text(path))))
     }
 
-    pub async fn usages(&self, symbol: &Symbol) -> Result<String> {
-        let context = json!({ "context": { "includeDeclaration": true } });
-        let answer = self.ask_at(symbol, "textDocument/references", context).await?;
-        Ok(answers::places(&answer, |path| self.text(path)))
+    pub async fn usages(&self, symbol: &Symbol, wait: Duration) -> Result<Value> {
+        let more = json!({ "context": { "includeDeclaration": false } });
+        let found = twice(|| self.ask_about(symbol, wait, "textDocument/references", &more)).await;
+        answered(found.map(|found| answers::places(&found, |path| self.text(path))))
     }
 
-    pub async fn hover(&self, symbol: &Symbol) -> Result<String> {
-        Ok(answers::hover(&self.ask_at(symbol, "textDocument/hover", json!({})).await?))
+    pub async fn hover(&self, symbol: &Symbol, wait: Duration) -> Result<Value> {
+        let more = json!({});
+        let found = twice(|| self.ask_about(symbol, wait, "textDocument/hover", &more)).await;
+        answered(found.map(|found| json!({ "text": answers::hover(&found) })))
     }
 
-    /// The problems in some files, each as a line.
-    pub async fn diagnostics(&self, paths: &[PathBuf]) -> Result<String> {
-        let mut lines = Vec::new();
-        for path in paths {
-            for server in self.servers_for(path).await {
-                self.tell_text(&server, path);
-                lines.extend(answers::problems(path, &server.diagnostics(path).await));
+    /// The problems in some files.
+    pub async fn diagnostics(&self, paths: &[PathBuf], wait: Duration) -> Result<Value> {
+        let files = join_all(paths.iter().map(|path| self.check(path, wait))).await;
+        answered(files.into_iter().collect::<Result<_>>().map(answers::checked))
+    }
+
+    /// Checks a file. One that cannot be checked says why, beside the others.
+    async fn check(&self, path: &Path, wait: Duration) -> Result<CheckedFile> {
+        match twice(|| self.problems(path, wait)).await {
+            Err(error) if !error.is::<Loading>() => {
+                let note = Some(format!("not checked: {error:#}"));
+                Ok(CheckedFile { path: path.to_owned(), problems: Vec::new(), note })
+            }
+            checked => checked,
+        }
+    }
+
+    async fn problems(&self, path: &Path, wait: Duration) -> Result<CheckedFile> {
+        // First, so that no server starts for a file that is not there.
+        self.text(path)?;
+        let servers = self.loaded(path, wait).await?;
+        let text = self.text(path)?;
+        let (mut problems, mut notes, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for server in &servers {
+            match server.problems(path).await {
+                Ok((found, looked)) => {
+                    problems.extend(answers::problems(&text, &found));
+                    notes.extend((!looked).then(|| format!("{} said nothing about it", server.name)));
+                }
+                Err(error) => failed.push(error),
             }
         }
-        lines.sort();
-        lines.dedup();
-        Ok(if lines.is_empty() { "No problems".into() } else { lines.join("\n") })
+        if failed.len() == servers.len() {
+            return Err(failed.swap_remove(0));
+        }
+        problems.sort();
+        // rust-analyzer and the compiler, for one, both find what is wrong in a place.
+        problems.dedup_by(|a, b| a.is_same(b));
+        notes.extend(failed.iter().map(|error| format!("{error:#}")));
+        let note = Some(notes.join(", ")).filter(|note| !note.is_empty());
+        Ok(CheckedFile { path: path.to_owned(), problems, note })
     }
 
     /// A file's text as its project formats it.
@@ -269,18 +391,35 @@ impl Languages {
         let text = self.text(path)?;
         let (language, _) = Language::of(path).context("the file's language is not known")?;
         for formatter in KNOWN.formatters.iter().filter(|it| it.languages.iter().any(|it| it == language)) {
-            let root = tools::root_with(path, &["package.json".into(), ".git".into()]).unwrap_or_default();
             let marked = formatter.marks.is_empty() || tools::root_with(path, &formatter.marks).is_some();
-            if let Some(program) = tools::find(&formatter.command[0], &root).filter(|_| marked) {
+            if let Some(program) = tools::find(&formatter.command[0], path).filter(|_| marked) {
                 return run_formatter(&program, &formatter.command[1..], path, &text).await.map(Some);
             }
         }
         let params = json!({
-            "textDocument": { "uri": server::uri(path) },
+            "textDocument": { "uri": uri(path) },
             "options": { "tabSize": 4, "insertSpaces": true },
         });
         let edits = self.ask(path, "textDocument/formatting", params).await?;
-        Ok(answers::apply_edits(&text, &edits))
+        Ok(edits::apply(&text, &edits))
+    }
+}
+
+/// Does what a server may end over, as Roslyn does now and then, once more when it did. It is started again for that.
+async fn twice<T, Work: Future<Output = Result<T>>>(work: impl Fn() -> Work) -> Result<T> {
+    match work().await {
+        Err(error) if error.is::<Ended>() => work().await,
+        done => done,
+    }
+}
+
+/// An answer for whoever asked, which may be what a server is still doing before it can give one.
+fn answered(found: Result<impl Serialize>) -> Result<Value> {
+    match found {
+        Err(error) if error.is::<Loading>() => {
+            Ok(json!({ "text": format!("{error}; ask again in a moment"), "loading": error.to_string() }))
+        }
+        found => Ok(serde_json::to_value(found?)?),
     }
 }
 

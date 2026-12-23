@@ -23,8 +23,9 @@ Every command below also works from any shell, answers on standard output, and `
 
 ## Ask about code
 
-- `casterm definition FILE LINE NAME`, `casterm usages FILE LINE NAME`, `casterm hover FILE LINE NAME` ask the language server, which finds what text search misses.
+- `casterm definition FILE LINE NAME`, `casterm usages FILE LINE NAME`, `casterm hover FILE LINE NAME` ask the language server, which finds what text search misses. NAME is written as on that line; `--occurrence 2` means its second one there.
 - `casterm diagnostics FILE...` gives errors and warnings after an edit, sooner than a build.
+- They wait while the server loads the project. When one says it is still loading, ask again.
 
 ## Debug
 

@@ -1,52 +1,130 @@
-//! Servers' answers as an agent reads them, and edits as text.
+//! Servers' answers as programs and agents read them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use casterm_proto::request::Symbol;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::server::path_of;
+
+/// Where a symbol is defined or used.
+#[derive(Serialize)]
+pub struct Places {
+    /// As an agent reads it.
+    text: String,
+    places: Vec<Place>,
+    /// What is in no file, such as an assembly's metadata, by its address.
+    elsewhere: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+struct Place {
+    path: PathBuf,
+    line: u32,
+    column: u32,
+    /// The line's.
+    text: String,
+}
+
+/// What is wrong with some files.
+#[derive(Serialize)]
+pub struct Checked {
+    /// As an agent reads it.
+    text: String,
+    files: Vec<CheckedFile>,
+}
+
+#[derive(Serialize)]
+pub struct CheckedFile {
+    pub path: PathBuf,
+    pub problems: Vec<Problem>,
+    /// Why there may be more to know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Problem {
+    line: u32,
+    column: u32,
+    severity: &'static str,
+    message: String,
+    code: Option<String>,
+    source: Option<String>,
+    /// The line's.
+    text: String,
+}
+
+impl Problem {
+    /// Whether two describe one problem, perhaps in other words.
+    pub fn is_same(&self, other: &Self) -> bool {
+        let what = |it: &Self| it.code.clone().unwrap_or_else(|| it.message.clone());
+        (self.line, self.column, what(self)) == (other.line, other.column, what(other))
+    }
+}
+
+/// More places than this are counted rather than listed for an agent, who asks about something narrower then.
+const LISTED: usize = 200;
 
 /// Where a symbol named on a line is, as LSP counts: from 0, in UTF-16.
 pub fn position(text: &str, symbol: &Symbol) -> Result<Value> {
     let line = text.lines().nth(symbol.line.saturating_sub(1) as usize);
     let line = line.with_context(|| format!("{} has no line {}", symbol.path.display(), symbol.line))?;
     let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    let whole = line.match_indices(&symbol.name).find(|(at, name)| {
+    let whole = |(at, name): &(usize, &str)| {
         !is_word(line[..*at].chars().next_back()) && !is_word(line[at + name.len()..].chars().next())
-    });
-    let (at, _) = whole
-        .or_else(|| line.match_indices(&symbol.name).next())
-        .with_context(|| format!("line {} does not hold \"{}\": {}", symbol.line, symbol.name, line.trim()))?;
+    };
+    let skipped = symbol.occurrence.unwrap_or(1).saturating_sub(1) as usize;
+    let found = line.match_indices(&symbol.name).filter(whole).nth(skipped);
+    let (at, _) = found.or_else(|| line.match_indices(&symbol.name).nth(skipped)).with_context(|| {
+        let which = if skipped > 0 { format!("occurrence {} of ", skipped + 1) } else { String::new() };
+        format!("line {} does not hold {which}\"{}\": {}", symbol.line, symbol.name, line.trim())
+    })?;
     Ok(json!({ "line": symbol.line - 1, "character": line[..at].encode_utf16().count() }))
 }
 
-/// Places as `path:line: the line's text`.
-pub fn places(answer: &Value, text: impl Fn(&Path) -> Result<String>) -> String {
+/// A line of a text and a column in it, both from 1 and the column in characters, of a position as LSP counts.
+fn place_in(text: &str, position: &Value) -> Option<(u32, u32, String)> {
+    let (line, character) = (position["line"].as_u64()?, position["character"].as_u64()?);
+    let text = text.lines().nth(line as usize).unwrap_or_default();
+    let mut units = 0;
+    let before = text.chars().take_while(|c| {
+        units += c.len_utf16() as u64;
+        units <= character
+    });
+    Some((line as u32 + 1, before.count() as u32 + 1, text.trim_end().to_owned()))
+}
+
+pub fn places(answer: &Value, read: impl Fn(&Path) -> Result<String>) -> Places {
     let one = std::slice::from_ref(answer);
-    let places = answer.as_array().map_or(one, Vec::as_slice);
-    let mut lines: Vec<(PathBuf, u64, String)> = places
-        .iter()
-        .filter_map(|place| {
-            let uri = place["targetUri"].as_str().or(place["uri"].as_str())?;
-            let range = if place["targetSelectionRange"].is_object() {
-                &place["targetSelectionRange"]
-            } else {
-                &place["range"]
-            };
-            let (path, line) = (path_of(uri)?, range["start"]["line"].as_u64()?);
-            let shown =
-                text(&path).ok().and_then(|text| text.lines().nth(line as usize).map(|line| line.trim().to_owned()));
-            Some((path, line + 1, shown.unwrap_or_default()))
-        })
-        .collect();
-    lines.sort();
-    lines.dedup();
-    if lines.is_empty() {
-        return "Nothing found".into();
+    let (mut places, mut elsewhere, mut texts) = (Vec::new(), Vec::new(), HashMap::new());
+    for place in answer.as_array().map_or(one, Vec::as_slice) {
+        let Some(uri) = place["targetUri"].as_str().or(place["uri"].as_str()) else { continue };
+        let Some(path) = path_of(uri) else {
+            elsewhere.push(uri.to_owned());
+            continue;
+        };
+        let range = if place["targetSelectionRange"].is_object() { "targetSelectionRange" } else { "range" };
+        let text: &String = texts.entry(path.clone()).or_insert_with(|| read(&path).unwrap_or_default());
+        if let Some((line, column, text)) = place_in(text, &place[range]["start"]) {
+            places.push(Place { path, line, column, text });
+        }
     }
-    lines.iter().map(|(path, line, text)| format!("{}:{line}: {text}", path.display())).collect::<Vec<_>>().join("\n")
+    places.sort();
+    places.dedup();
+    elsewhere.sort();
+    elsewhere.dedup();
+    let lines = places.iter().map(|it| format!("{}:{}: {}", it.path.display(), it.line, it.text.trim()));
+    let mut lines: Vec<String> = lines.chain(elsewhere.iter().cloned()).collect();
+    if lines.len() > LISTED {
+        let more = lines.split_off(LISTED).len();
+        lines.push(format!("and {more} more"));
+    }
+    let text = if lines.is_empty() { "Nothing found".into() } else { lines.join("\n") };
+    Places { text, places, elsewhere }
 }
 
 pub fn hover(answer: &Value) -> String {
@@ -61,61 +139,40 @@ pub fn hover(answer: &Value) -> String {
     if text.trim().is_empty() { "Nothing is known about it".into() } else { text }
 }
 
-/// Problems as `path:line:column: severity: message (code)`, without hints.
-pub fn problems(path: &Path, diagnostics: &Value) -> Vec<String> {
-    let problems = diagnostics.as_array().into_iter().flatten();
-    problems
-        .filter_map(|problem| {
-            let severity = match problem["severity"].as_u64() {
-                Some(1) | None => "error",
-                Some(2) => "warning",
-                _ => return None,
-            };
-            let start = &problem["range"]["start"];
-            let (line, column) = (start["line"].as_u64()? + 1, start["character"].as_u64()? + 1);
-            let code = match &problem["code"] {
-                Value::String(code) => format!(" ({code})"),
-                Value::Number(code) => format!(" ({code})"),
-                _ => String::new(),
-            };
-            let message = problem["message"].as_str().unwrap_or_default();
-            Some(format!("{}:{line}:{column}: {severity}: {message}{code}", path.display()))
-        })
-        .collect()
+/// The errors and warnings among a server's diagnostics of a file with this text.
+pub fn problems(text: &str, diagnostics: &[Value]) -> Vec<Problem> {
+    let problem = |diagnostic: &Value| {
+        let severity = match diagnostic["severity"].as_u64() {
+            Some(1) | None => "error",
+            Some(2) => "warning",
+            _ => return None,
+        };
+        let (line, column, text) = place_in(text, &diagnostic["range"]["start"])?;
+        let code = match &diagnostic["code"] {
+            Value::String(code) => Some(code.clone()),
+            Value::Number(code) => Some(code.to_string()),
+            _ => None,
+        };
+        let message = diagnostic["message"].as_str().unwrap_or_default().to_owned();
+        let source = diagnostic["source"].as_str().map(str::to_owned);
+        Some(Problem { line, column, severity, message, code, source, text })
+    };
+    diagnostics.iter().filter_map(problem).collect()
 }
 
-/// A text with LSP edits applied, or `None` when there are none.
-pub fn apply_edits(text: &str, edits: &Value) -> Option<String> {
-    let mut changes: Vec<(usize, usize, &str)> = edits
-        .as_array()?
-        .iter()
-        .filter_map(|edit| {
-            let range = &edit["range"];
-            Some((offset(text, &range["start"])?, offset(text, &range["end"])?, edit["newText"].as_str()?))
-        })
-        .collect();
-    if changes.is_empty() {
-        return None;
+/// Files that were checked, with their problems as `path:line:column: severity: message (code)` for an agent.
+pub fn checked(files: Vec<CheckedFile>) -> Checked {
+    let mut lines = Vec::new();
+    for file in &files {
+        let path = file.path.display();
+        lines.extend(file.problems.iter().map(|problem| {
+            let Problem { line, column, severity, message, code, .. } = problem;
+            let code = code.as_ref().map(|code| format!(" ({code})")).unwrap_or_default();
+            format!("{path}:{line}:{column}: {severity}: {message}{code}")
+        }));
+        lines.extend(file.note.as_ref().map(|note| format!("{path}: {note}")));
     }
-    changes.sort_by_key(|(start, end, _)| (*start, *end));
-    let mut result = text.to_owned();
-    for (start, end, new) in changes.into_iter().rev() {
-        result.replace_range(start..end, new);
-    }
-    Some(result)
-}
-
-fn offset(text: &str, position: &Value) -> Option<usize> {
-    let (line, character) = (position["line"].as_u64()? as usize, position["character"].as_u64()? as usize);
-    let start = if line == 0 { 0 } else { text.match_indices('\n').nth(line - 1).map_or(text.len(), |(at, _)| at + 1) };
-    let mut units = 0;
-    let rest = &text[start..];
-    let within = rest.char_indices().take_while(|(_, c)| *c != '\n').find(|(_, c)| {
-        let reached = units >= character;
-        units += c.len_utf16();
-        reached
-    });
-    Some(start + within.map_or_else(|| rest.find('\n').unwrap_or(rest.len()), |(at, _)| at))
+    Checked { text: if lines.is_empty() { "No problems".into() } else { lines.join("\n") }, files }
 }
 
 #[cfg(test)]
@@ -124,17 +181,27 @@ mod tests {
 
     #[test]
     fn a_name_is_found_as_a_word_and_counted_in_utf16() {
-        let symbol = Symbol { path: "a.rs".into(), line: 2, name: "go".into() };
-        let found = position("one\nlet 😀good = go();\n", &symbol).unwrap();
-        assert_eq!(found, json!({ "line": 1, "character": 13 }));
-        assert!(position("one\n", &symbol).is_err());
+        let go = |occurrence| Symbol { path: "a.rs".into(), line: 2, name: "go".into(), occurrence };
+        let text = "one\nlet 😀good = go() + go();\n";
+        assert_eq!(position(text, &go(None)).unwrap(), json!({ "line": 1, "character": 13 }));
+        assert_eq!(position(text, &go(Some(2))).unwrap(), json!({ "line": 1, "character": 20 }));
+        assert!(position(text, &go(Some(4))).is_err());
+        assert!(position("one\n", &go(None)).is_err());
     }
 
     #[test]
-    fn edits_apply_from_the_end_so_none_moves_another() {
-        let edit = |line: u64, from: u64, to: u64, new: &str| json!({ "range": { "start": { "line": line, "character": from }, "end": { "line": line, "character": to } }, "newText": new });
-        let edits = json!([edit(0, 0, 1, "xyz"), edit(1, 1, 2, ""), edit(9, 0, 0, "end\n")]);
-        assert_eq!(apply_edits("a b\ncde\n", &edits).unwrap(), "xyz b\nce\nend\n");
-        assert_eq!(apply_edits("a", &json!([])), None);
+    fn places_come_with_their_lines_and_columns_in_characters() {
+        let range = |line: u64, at: u64| json!({ "start": { "line": line, "character": at } });
+        let answer = json!([
+            { "uri": "file:///b.rs", "range": range(0, 4) },
+            { "targetUri": "file:///a.rs", "targetRange": range(0, 0), "targetSelectionRange": range(1, 6) },
+            { "uri": "file:///b.rs", "range": range(0, 4) },
+            { "uri": "csharp:/metadata/Console.cs", "range": range(0, 0) },
+        ]);
+        let read = |path: &Path| Ok(if path.ends_with("a.rs") { "\n  😀  go\n" } else { "use go;" }.to_owned());
+        let found = places(&answer, read);
+        assert_eq!(found.text, "/a.rs:2: 😀  go\n/b.rs:1: use go;\ncsharp:/metadata/Console.cs");
+        assert_eq!(found.places.iter().map(|it| it.column).collect::<Vec<_>>(), [6, 5]);
+        assert_eq!(places(&Value::Null, read).text, "Nothing found");
     }
 }

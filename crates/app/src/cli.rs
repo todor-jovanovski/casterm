@@ -98,29 +98,33 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
             paper.path.iter_mut().for_each(whole);
         }
         Request::OpenSession { path, .. } | Request::Breakpoint { path, .. } => whole(path),
-        Request::Definition { symbol } | Request::Usages { symbol } | Request::Hover { symbol } => {
+        Request::Definition { symbol, .. } | Request::Usages { symbol, .. } | Request::Hover { symbol, .. } => {
             whole(&mut symbol.path);
         }
-        Request::Diagnostics { paths } => paths.iter_mut().for_each(whole),
+        Request::Diagnostics { paths, .. } => paths.iter_mut().for_each(whole),
         _ => {}
     }
     Ok(request)
 }
 
+/// An answer as people and agents read it, where it has such a text beside what is in it for programs.
+pub fn as_text(answer: &Value) -> Option<&str> {
+    answer.as_str().or(answer["text"].as_str())
+}
+
 /// Prints an answer: a text as it is, and anything else as JSON for the next program.
 fn print(answer: &Value) -> Result<()> {
     let mut out = std::io::stdout().lock();
+    if let Some(text) = as_text(answer) {
+        return Ok(writeln!(out, "{text}")?);
+    }
     match answer {
         Value::Null => {}
-        Value::String(text) => writeln!(out, "{text}")?,
         Value::Object(fields)
             if fields.len() == 1 && fields.values().all(|value| !value.is_object() && !value.is_array()) =>
         {
             let value = fields.values().next().unwrap_or(&Value::Null);
-            match value.as_str() {
-                Some(text) => writeln!(out, "{text}")?,
-                None => writeln!(out, "{value}")?,
-            }
+            writeln!(out, "{}", value.as_str().map_or_else(|| value.to_string(), str::to_owned))?;
         }
         value if value["code"].is_array() => {
             let rows: Vec<&str> = value["code"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();

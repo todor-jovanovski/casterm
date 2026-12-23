@@ -1113,10 +1113,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "casterm-proto",
+ "futures",
+ "notify",
  "regex",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.23",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "url",

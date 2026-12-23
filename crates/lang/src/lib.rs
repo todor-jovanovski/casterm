@@ -10,4 +10,4 @@ mod tools;
 mod wire;
 
 pub use debugger::Debugger;
-pub use languages::{Language, Languages, ServerRule};
+pub use languages::{Language, Languages, ServerRule, path_of, uri};

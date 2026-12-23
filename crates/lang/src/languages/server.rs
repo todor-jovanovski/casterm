@@ -1,72 +1,126 @@
 //! One language server: its process, its messages and the documents it knows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use casterm_proto::Event;
+use notify::RecommendedWatcher;
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 use url::Url;
 
-use super::ServerRule;
-use crate::tools;
+use super::problems::Found;
+use super::progress::{Progress, QUIET};
+use super::{Language, ServerRule, disk, edits};
 use crate::wire::{self, Peer, lock};
+
+/// What a server is started for.
+pub struct Project {
+    pub folder: PathBuf,
+    /// Whether that is a project's folder, rather than one whose files the server knows each alone.
+    pub whole: bool,
+    /// What Roslyn loads, a solution or a project's file.
+    pub target: Option<PathBuf>,
+}
 
 pub struct Server {
     pub name: String,
+    languages: Vec<String>,
+    pub project: Project,
     peer: Peer,
     abilities: Mutex<Value>,
     documents: Mutex<HashMap<PathBuf, Document>>,
-    diagnostics: Mutex<HashMap<PathBuf, Value>>,
-    /// Counts the times diagnostics came, for whoever waits for new ones.
-    diagnosed: watch::Sender<u64>,
-    ready: watch::Sender<bool>,
-    ended: AtomicBool,
+    pub(super) found: watch::Sender<HashMap<PathBuf, Found>>,
+    progress: watch::Sender<Progress>,
+    /// When it was last told of a change, and when it was last needed.
+    pub(super) told: Mutex<Instant>,
+    used: Mutex<Instant>,
+    /// The end of what it wrote to standard error, which says why it ended.
+    last_words: Mutex<VecDeque<String>>,
+    end: Notify,
+    /// How many before it ended as soon as they started.
+    failures: usize,
+    started_at: Instant,
+    ended_at: OnceLock<Instant>,
     settings: Value,
     news: UnboundedSender<Event>,
+    /// Sees the project's files change.
+    watcher: Mutex<Option<RecommendedWatcher>>,
 }
 
-struct Document {
-    version: i32,
+pub(super) struct Document {
+    pub version: i32,
     text: String,
+    pub told: Instant,
+    /// The time and size of its file as this text was read from it; nothing for a text that an editor holds.
+    file: Option<(SystemTime, u64)>,
 }
 
-const READY_WITHIN: Duration = Duration::from_secs(60);
-/// How long new diagnostics may take after a text changed.
-const DIAGNOSED_WITHIN: Duration = Duration::from_secs(8);
+/// Why a question has no answer: what the server is still doing, that it ended, or that it is to be asked again.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Loading(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Ended(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("the server's files changed meanwhile")]
+struct TooEarly;
+
+/// How long an editor's question waits for a server to start.
+const START_WITHIN: Duration = Duration::from_secs(60);
+/// How long a server may think. Large solutions take their time when they are first asked.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 /// How long after a change the editor's diagnostics are asked for, from servers that do not send them.
 const PULL_AFTER: Duration = Duration::from_millis(400);
+/// A server that says a question came too early, or that its files changed meanwhile, is asked again.
+const AGAIN_AFTER: Duration = Duration::from_millis(250);
+const AGAIN_TIMES: usize = 20;
+const CONTENT_MODIFIED: i64 = -32801;
+const SERVER_CANCELLED: i64 = -32802;
+/// How a server says that it takes only what changed of a text.
+const CHANGED_PARTS: u64 = 2;
+const LAST_WORDS: usize = 40;
+/// A server that ends this soon after it started, this many times in a row, is broken and rests before it starts again.
+const SHORT_LIFE: Duration = Duration::from_secs(10);
+const FAILURES: usize = 3;
+const REST: Duration = Duration::from_secs(30);
 
+/// A file as LSP names it.
 pub fn uri(path: &Path) -> String {
     Url::from_file_path(path).map(String::from).unwrap_or_default()
 }
 
+/// The file LSP names, unless it names something else, such as an assembly's metadata.
 pub fn path_of(uri: &str) -> Option<PathBuf> {
-    Url::parse(uri).ok()?.to_file_path().ok()
+    Url::parse(uri).ok().filter(|uri| uri.scheme() == "file")?.to_file_path().ok()
 }
 
 impl Server {
     pub fn start(
         rule: &ServerRule,
         program: &Path,
-        root: &Path,
-        file: &Path,
+        project: Project,
+        failures: usize,
         news: UnboundedSender<Event>,
     ) -> Result<Arc<Self>> {
         let name = &rule.tool.name;
         let mut child = Command::new(program)
             .args(&rule.tool.command[1..])
-            .current_dir(root)
+            .current_dir(&project.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .with_context(|| format!("{name} does not start"))?;
@@ -74,49 +128,80 @@ impl Server {
         let (peer, mut received) = wire::connect(stdout, stdin);
         let server = Arc::new(Self {
             name: name.clone(),
+            languages: rule.languages.clone(),
+            // Roslyn says when it has loaded what it is told to.
+            progress: watch::Sender::new(Progress::new(project.target.is_some().then_some(false))),
+            project,
             peer,
             abilities: Mutex::default(),
             documents: Mutex::default(),
-            diagnostics: Mutex::default(),
-            diagnosed: watch::Sender::new(0),
-            ready: watch::Sender::new(false),
-            ended: AtomicBool::new(false),
+            found: watch::Sender::default(),
+            told: Mutex::new(Instant::now()),
+            used: Mutex::new(Instant::now()),
+            last_words: Mutex::default(),
+            end: Notify::new(),
+            failures,
+            started_at: Instant::now(),
+            ended_at: OnceLock::new(),
             settings: rule.settings.clone().unwrap_or(json!({})),
             news,
+            watcher: Mutex::default(),
         });
         server.say(Some("starting".into()));
+        if let Some(stderr) = child.stderr.take() {
+            let hearing = server.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let mut words = lock(&hearing.last_words);
+                    words.push_back(line);
+                    if words.len() > LAST_WORDS {
+                        words.pop_front();
+                    }
+                }
+            });
+        }
         let listening = server.clone();
         tokio::spawn(async move {
-            while let Some(message) = received.recv().await {
-                listening.receive(message);
+            loop {
+                tokio::select! {
+                    message = received.recv() => match message {
+                        Some(message) => listening.receive(message),
+                        None => break,
+                    },
+                    () = listening.end.notified() => break,
+                }
             }
-            listening.ended.store(true, Ordering::Relaxed);
+            let _ = child.kill().await;
+            let _ = listening.ended_at.set(Instant::now());
             listening.peer.ended();
-            listening.ready.send_replace(true);
+            lock(&listening.watcher).take();
+            listening.progress.send_modify(Progress::ended);
             listening.say(None);
-            // Reaps it; it has closed its output, so it is ending.
-            let _ = child.wait().await;
         });
-        let (starting, root, file) = (server.clone(), root.to_owned(), file.to_owned());
+        let starting = server.clone();
         tokio::spawn(async move {
-            if let Err(error) = starting.initialize(&root, &file).await {
+            if let Err(error) = starting.initialize().await {
                 eprintln!("{} does not start: {error:#}", starting.name);
             }
-            starting.ready.send_replace(true);
+            starting.follow(Progress::started);
         });
+        server.see_changes(rule);
         Ok(server)
     }
 
-    async fn initialize(&self, root: &Path, file: &Path) -> Result<()> {
-        let folder = json!({ "uri": uri(root), "name": root.file_name().unwrap_or_default().to_string_lossy() });
+    async fn initialize(&self) -> Result<()> {
+        let Project { folder, whole, target } = &self.project;
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let folders = whole.then(|| json!([{ "uri": uri(folder), "name": name }]));
         let answer = self
             .ask(
                 "initialize",
                 json!({
                     "processId": std::process::id(),
                     "clientInfo": { "name": "casterm" },
-                    "rootUri": uri(root),
-                    "workspaceFolders": [folder],
+                    "rootUri": whole.then(|| uri(folder)),
+                    "workspaceFolders": folders,
                     "capabilities": abilities_of_client(),
                     "initializationOptions": self.settings,
                 }),
@@ -125,35 +210,132 @@ impl Server {
         *lock(&self.abilities) = answer["capabilities"].clone();
         self.tell("initialized", json!({}));
         self.tell("workspace/didChangeConfiguration", json!({ "settings": self.settings }));
-        // Roslyn loads what it is told to: the solution nearest to the file, or else its project.
-        if self.name == "roslyn" {
-            let nearest = |marker: &str| file.ancestors().skip(1).find_map(|folder| tools::holds(folder, marker));
-            if let Some(solution) = nearest("*.slnx").or_else(|| nearest("*.sln")) {
-                self.tell("solution/open", json!({ "solution": uri(&solution) }));
-            } else if let Some(project) = nearest("*.csproj") {
-                self.tell("project/open", json!({ "projects": [uri(&project)] }));
+        match target {
+            Some(project) if project.extension().is_some_and(|ending| ending == "csproj") => {
+                self.tell("project/open", json!({ "projects": [uri(project)] }));
             }
+            Some(solution) => self.tell("solution/open", json!({ "solution": uri(solution) })),
+            None => {}
         }
-        self.say(None);
         Ok(())
     }
 
-    pub async fn ready(&self) {
-        let mut ready = self.ready.subscribe();
-        let _ = tokio::time::timeout(READY_WITHIN, ready.wait_for(|ready| *ready)).await;
+    /// Tells the server of the files of its languages, and of those that mark its project, as they change on disk.
+    fn see_changes(self: &Arc<Self>, rule: &ServerRule) {
+        if !self.project.whole {
+            return;
+        }
+        let (languages, server) = (rule.languages.clone(), Arc::downgrade(self));
+        let markers: Vec<String> = rule.roots.iter().flat_map(|it| it.split('|')).map(str::to_owned).collect();
+        let concerns = move |path: &Path| {
+            is_in(path, &languages)
+                || path.file_name().is_some_and(|name| markers.iter().any(|marker| name == marker.as_str()))
+        };
+        let tell = move |changes: Vec<(PathBuf, disk::Change)>| {
+            let Some(server) = Weak::upgrade(&server) else { return };
+            let changes: Vec<Value> =
+                changes.iter().map(|(path, how)| json!({ "uri": uri(path), "type": *how as u8 })).collect();
+            *lock(&server.told) = Instant::now();
+            server.tell("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        };
+        match disk::watch(&self.project.folder, concerns, tell) {
+            Ok(watcher) => *lock(&self.watcher) = Some(watcher),
+            Err(error) => eprintln!("{} is not told of changes to files: {error}", self.name),
+        }
+    }
+
+    /// Waits until the server can be asked something, as long as an editor's question may take.
+    pub async fn started(&self) {
+        let _ = self.wait(Instant::now() + START_WITHIN, Progress::starting).await;
+    }
+
+    /// Waits until the server has nothing left to do of one kind, or says what it is doing once its time is up.
+    pub async fn wait(&self, until: Instant, kind: fn(&Progress) -> Option<String>) -> Result<(), Loading> {
+        let mut progress = self.progress.subscribe();
+        loop {
+            let Some(doing) = kind(&progress.borrow_and_update()) else { return Ok(()) };
+            if Instant::now() >= until {
+                return Err(Loading(format!("{}: {doing}", self.name)));
+            }
+            // That it has gone quiet is no change.
+            let _ = tokio::time::timeout_at(until.min(Instant::now() + QUIET), progress.changed()).await;
+        }
     }
 
     pub fn has_ended(&self) -> bool {
-        self.ended.load(Ordering::Relaxed)
+        self.ended_at.get().is_some()
+    }
+
+    /// How many servers in a row ended as soon as they started, this one included.
+    pub fn failures(&self) -> usize {
+        let failed = self.ended_at.get().is_some_and(|at| *at - self.started_at < SHORT_LIFE);
+        if failed { self.failures + 1 } else { 0 }
+    }
+
+    /// Whether starting it again would only have it end again, for every letter somebody types.
+    pub fn is_broken(&self) -> bool {
+        self.failures() >= FAILURES && self.ended_at.get().is_some_and(|at| at.elapsed() < REST)
+    }
+
+    /// That it ended, with what it last said was wrong.
+    pub fn end_error(&self) -> Ended {
+        let words = lock(&self.last_words);
+        let wrong = |line: &String| ["rror", "xception", "panicked"].iter().any(|word| line.contains(word));
+        let from = words.iter().position(wrong).unwrap_or_default();
+        let mut lines = vec![format!("{} ended", self.name)];
+        lines.extend(words.iter().skip(from).filter(|line| !line.trim().is_empty()).take(3).cloned());
+        Ended(lines.join("\n"))
+    }
+
+    /// Whether a file is one of the project's in a language the server knows.
+    pub fn knows(&self, path: &Path) -> bool {
+        self.project.whole && path.starts_with(&self.project.folder) && is_in(path, &self.languages)
+    }
+
+    /// Ends the server. The next question starts another.
+    pub async fn end(&self) {
+        self.end.notify_one();
+        let _ = self.progress.subscribe().wait_for(|_| self.has_ended()).await;
+    }
+
+    /// How long nothing was asked of it.
+    pub fn idle(&self) -> Duration {
+        lock(&self.used).elapsed()
     }
 
     fn say(&self, status: Option<String>) {
         let _ = self.news.send(Event::LanguageServer { name: self.name.clone(), status, install: None });
     }
 
+    /// Changes what is known of its progress, and says what it is doing where that is something else.
+    fn follow(&self, change: impl FnOnce(&mut Progress)) {
+        let before = self.progress.borrow().doing();
+        self.progress.send_modify(change);
+        let now = self.progress.borrow().doing();
+        if now != before {
+            self.say(now);
+        }
+    }
+
     pub async fn ask(&self, method: &str, params: Value) -> Result<Value> {
-        let question = |id| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        self.peer.ask(question).await.with_context(|| self.name.clone())
+        *lock(&self.used) = Instant::now();
+        for _ in 0..AGAIN_TIMES {
+            let mut asked = 0;
+            let question = |id| {
+                asked = id;
+                json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+            };
+            match tokio::time::timeout(ANSWER_WITHIN, self.peer.ask(question)).await {
+                Err(_) => {
+                    self.tell("$/cancelRequest", json!({ "id": asked }));
+                    bail!("{} does not answer", self.name);
+                }
+                Ok(Err(error)) if error.is::<TooEarly>() => tokio::time::sleep(AGAIN_AFTER).await,
+                Ok(Err(_)) if self.has_ended() => bail!(self.end_error()),
+                Ok(answer) => return answer.with_context(|| self.name.clone()),
+            }
+        }
+        bail!("{} is too busy to answer", self.name)
     }
 
     fn tell(&self, method: &str, params: Value) {
@@ -184,10 +366,13 @@ impl Server {
                 let result = self.answer(method, &message["params"]);
                 self.peer.tell(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
             }
-            (Some(method), None) => self.told(method, &message["params"]),
+            (Some(method), None) => self.hear(method, &message["params"]),
             (None, id) => {
                 let id = id.and_then(Value::as_i64);
                 let answer = match message.get("error") {
+                    Some(error) if matches!(error["code"].as_i64(), Some(CONTENT_MODIFIED | SERVER_CANCELLED)) => {
+                        Err(anyhow!(TooEarly))
+                    }
                     Some(error) => Err(anyhow!("{}", error["message"].as_str().unwrap_or("an error"))),
                     None => Ok(message["result"].take()),
                 };
@@ -197,79 +382,114 @@ impl Server {
     }
 
     /// What the server asks its client.
-    fn answer(&self, method: &str, params: &Value) -> Value {
+    fn answer(self: &Arc<Self>, method: &str, params: &Value) -> Value {
         match method {
-            "workspace/configuration" => params["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| {
-                    let section = item["section"].as_str().unwrap_or_default();
-                    section.split('.').fold(&self.settings, |settings, part| &settings[part]).clone()
-                })
-                .collect(),
-            _ => Value::Null,
+            "workspace/configuration" => {
+                let items = params["items"].as_array().into_iter().flatten();
+                let section = |item: &Value| {
+                    let parts = item["section"].as_str().unwrap_or_default().split('.');
+                    let parts = parts.filter(|part| !part.is_empty());
+                    parts.fold(&self.settings, |settings, part| &settings[part]).clone()
+                };
+                return items.map(section).collect();
+            }
+            "workspace/diagnostic/refresh" => self.pull_all(),
+            _ => {}
         }
+        Value::Null
     }
 
-    fn told(self: &Arc<Self>, method: &str, params: &Value) {
+    fn hear(self: &Arc<Self>, method: &str, params: &Value) {
         match method {
-            "textDocument/publishDiagnostics" => {
-                if let Some(path) = params["uri"].as_str().and_then(path_of) {
-                    self.has_diagnostics(path, params["diagnostics"].clone());
-                }
-            }
-            "$/progress" => {
-                let value = &params["value"];
-                let words = [&value["title"], &value["message"]].map(|it| it.as_str().unwrap_or_default());
-                match value["kind"].as_str() {
-                    Some("end") => self.say(None),
-                    _ => self.say(Some(words.join(" ").trim().to_owned()).filter(|words| !words.is_empty())),
-                }
+            "textDocument/publishDiagnostics" => self.hear_problems(params),
+            "$/progress" => self.follow(|progress| progress.told(params)),
+            "experimental/serverStatus" => {
+                self.follow(|progress| progress.loaded(params["quiescent"].as_bool().unwrap_or(true)));
             }
             // Roslyn has loaded its solution, so what it said about files before may be wrong.
             "workspace/projectInitializationComplete" => {
-                self.say(None);
-                let paths: Vec<PathBuf> = lock(&self.documents).keys().cloned().collect();
-                paths.into_iter().for_each(|path| self.pull_soon(path));
+                self.follow(|progress| progress.loaded(true));
+                self.pull_all();
             }
             _ => {}
         }
     }
 
-    fn has_diagnostics(&self, path: PathBuf, diagnostics: Value) {
-        lock(&self.diagnostics).insert(path.clone(), diagnostics.clone());
-        self.diagnosed.send_modify(|count| *count += 1);
-        let _ = self.news.send(Event::Diagnostics { path, diagnostics });
+    /// The files whose text the server goes by, rather than by what is on disk.
+    pub fn open(&self) -> Vec<PathBuf> {
+        lock(&self.documents).keys().cloned().collect()
     }
 
-    /// Tells the server a file's text, when it does not know it yet.
-    pub fn text(self: &Arc<Self>, path: &Path, language: &str, text: &str) {
+    pub(super) fn document<T>(&self, path: &Path, get: impl FnOnce(&Document) -> T) -> Option<T> {
+        lock(&self.documents).get(path).map(get)
+    }
+
+    /// Tells the server the text an editor holds for a file, and says whether that was news.
+    pub fn text(self: &Arc<Self>, path: &Path, text: &str) -> bool {
+        self.has_text(path, text, None)
+    }
+
+    /// Shows an editor that has just opened what is known of its file, and what the server finds now.
+    pub fn show_again(self: &Arc<Self>, path: &Path) {
+        self.show_problems(path);
+        if let Some(version) = self.document(path, |document| document.version) {
+            self.pull_soon(path.to_owned(), version);
+        }
+    }
+
+    /// Tells the server the text a file has on disk, if it may have changed since it was told and no editor holds it.
+    pub fn read(self: &Arc<Self>, path: &Path) {
+        let known = self.document(path, |document| document.file);
+        if known == Some(None) {
+            return;
+        }
+        match std::fs::metadata(path).and_then(|it| Ok((it.modified()?, it.len()))) {
+            Err(_) => self.close(path),
+            Ok(now) if known == Some(Some(now)) => {}
+            Ok(now) => {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    self.has_text(path, &text, Some(now));
+                }
+            }
+        }
+    }
+
+    fn has_text(self: &Arc<Self>, path: &Path, text: &str, file: Option<(SystemTime, u64)>) -> bool {
+        let takes_parts = {
+            let abilities = lock(&self.abilities);
+            let sync = &abilities["textDocumentSync"];
+            sync.as_u64().or(sync["change"].as_u64()) == Some(CHANGED_PARTS)
+        };
         let mut documents = lock(&self.documents);
-        let version = match documents.get_mut(path) {
-            Some(known) if known.text == text => return,
+        let told = Instant::now();
+        let document = match documents.get_mut(path) {
+            Some(known) if known.text == text => {
+                known.file = file;
+                return false;
+            }
             Some(known) => {
-                known.version += 1;
-                text.clone_into(&mut known.text);
-                known.version
+                let change = if takes_parts { edits::change(&known.text, text) } else { json!({ "text": text }) };
+                *known = Document { version: known.version + 1, text: text.to_owned(), told, file };
+                let document = json!({ "uri": uri(path), "version": known.version });
+                self.tell("textDocument/didChange", json!({ "textDocument": document, "contentChanges": [change] }));
+                known
             }
             None => {
-                documents.insert(path.to_owned(), Document { version: 0, text: text.to_owned() });
-                0
+                let Some((language, _)) = Language::of(path) else { return false };
+                let document = json!({ "uri": uri(path), "languageId": language, "version": 0, "text": text });
+                self.tell("textDocument/didOpen", json!({ "textDocument": document }));
+                let new = Document { version: 0, text: text.to_owned(), told, file };
+                documents.entry(path.to_owned()).or_insert(new)
             }
         };
-        if version == 0 {
-            let document = json!({ "uri": uri(path), "languageId": language, "version": 0, "text": text });
-            self.tell("textDocument/didOpen", json!({ "textDocument": document }));
-        } else {
-            let document = json!({ "uri": uri(path), "version": version });
-            self.tell(
-                "textDocument/didChange",
-                json!({ "textDocument": document, "contentChanges": [{ "text": text }] }),
-            );
-        }
+        let version = document.version;
         drop(documents);
-        self.pull_soon(path.to_owned());
+        *lock(&self.told) = told;
+        *lock(&self.used) = told;
+        if file.is_none() {
+            self.pull_soon(path.to_owned(), version);
+        }
+        true
     }
 
     pub fn saved(&self, path: &Path) {
@@ -282,49 +502,41 @@ impl Server {
         }
     }
 
-    fn pulls_diagnostics(&self) -> bool {
-        !lock(&self.abilities)["diagnosticProvider"].is_null() || self.name == "roslyn"
+    /// Whether the server says what is wrong with a file when it is asked, rather than on its own.
+    pub(super) fn is_asked_for_problems(&self) -> bool {
+        !lock(&self.abilities)["diagnosticProvider"].is_null()
     }
 
-    fn pull_soon(self: &Arc<Self>, path: PathBuf) {
-        if !self.pulls_diagnostics() {
+    fn pull_all(self: &Arc<Self>) {
+        let documents = lock(&self.documents);
+        let held = documents.iter().filter(|(_, document)| document.file.is_none());
+        held.for_each(|(path, document)| self.pull_soon(path.clone(), document.version));
+    }
+
+    /// Asks for a file's problems for the editors that show it, once its text stays as it is for a moment.
+    fn pull_soon(self: &Arc<Self>, path: PathBuf, version: i32) {
+        if !self.is_asked_for_problems() {
             return;
         }
         let server = self.clone();
-        let version = lock(&self.documents).get(&path).map(|document| document.version);
         tokio::spawn(async move {
             tokio::time::sleep(PULL_AFTER).await;
             // A newer text asks for itself.
-            if version == lock(&server.documents).get(&path).map(|document| document.version) {
-                server.pull(&path).await;
+            if server.document(&path, |document| document.version) == Some(version) {
+                let _ = server.ask_for_problems(&path).await;
             }
         });
     }
 
-    async fn pull(&self, path: &Path) {
-        let params = json!({ "textDocument": { "uri": uri(path) } });
-        if let Ok(report) = self.ask("textDocument/diagnostic", params).await
-            && report["items"].is_array()
-        {
-            self.has_diagnostics(path.to_owned(), report["items"].clone());
-        }
+    /// Shows the editors of a file all that was found in it.
+    pub(super) fn show_problems(&self, path: &Path) {
+        let all = self.found.borrow().get(path).map(Found::all).unwrap_or_default();
+        let _ = self.news.send(Event::Diagnostics { path: path.to_owned(), diagnostics: all.into() });
     }
+}
 
-    /// The problems in a file, waiting for the server to have seen its present text.
-    pub async fn diagnostics(&self, path: &Path) -> Value {
-        if self.pulls_diagnostics() {
-            self.pull(path).await;
-        } else if !lock(&self.diagnostics).contains_key(path) {
-            let mut diagnosed = self.diagnosed.subscribe();
-            let has =
-                async { while diagnosed.changed().await.is_ok() && !lock(&self.diagnostics).contains_key(path) {} };
-            let _ = tokio::time::timeout(DIAGNOSED_WITHIN, has).await;
-        } else {
-            // What it knows may be of the text before; it soon says so.
-            tokio::time::sleep(PULL_AFTER * 2).await;
-        }
-        lock(&self.diagnostics).get(path).cloned().unwrap_or_default()
-    }
+fn is_in(path: &Path, languages: &[String]) -> bool {
+    Language::of(path).is_some_and(|(language, _)| languages.iter().any(|it| it == language))
 }
 
 fn abilities_of_client() -> Value {
@@ -338,10 +550,11 @@ fn abilities_of_client() -> Value {
             "didChangeConfiguration": {},
             "workspaceEdit": { "documentChanges": true },
             "symbol": {},
+            "diagnostics": { "refreshSupport": true },
         },
         "textDocument": {
             "synchronization": { "didSave": true },
-            "publishDiagnostics": { "relatedInformation": true },
+            "publishDiagnostics": { "relatedInformation": true, "versionSupport": true },
             "diagnostic": {},
             "hover": { "contentFormat": formats },
             "definition": { "linkSupport": true },
@@ -365,5 +578,7 @@ fn abilities_of_client() -> Value {
             },
             "inlayHint": {},
         },
+        // rust-analyzer's, which says whether it has loaded.
+        "experimental": { "serverStatusNotification": true },
     })
 }

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use clap::{Args, Subcommand, ValueEnum};
 use schemars::JsonSchema;
@@ -103,6 +104,27 @@ pub struct Symbol {
     pub line: u32,
     /// The name as the line writes it.
     pub name: String,
+    /// Which one it is where the line has the name more than once, from 1.
+    #[arg(long)]
+    #[serde(default)]
+    pub occurrence: Option<u32>,
+}
+
+/// How long a question about code may take.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
+pub struct Patience {
+    /// Seconds to wait for a language server that is still loading the project. The answer then says what it is doing.
+    #[arg(long, default_value_t = default_patience())]
+    #[serde(default = "default_patience")]
+    // An agent can only ask again, so its tools do without.
+    #[schemars(skip)]
+    pub wait: u64,
+}
+
+impl Patience {
+    pub fn time(self) -> Duration {
+        Duration::from_secs(self.wait)
+    }
 }
 
 /// Which board or canvas: a file, or the one of the project a folder is in.
@@ -330,21 +352,36 @@ pub enum Request {
         #[command(flatten)]
         #[serde(flatten)]
         symbol: Symbol,
+        #[command(flatten)]
+        #[serde(flatten)]
+        patience: Patience,
     },
     /// Everywhere a symbol is used.
     Usages {
         #[command(flatten)]
         #[serde(flatten)]
         symbol: Symbol,
+        #[command(flatten)]
+        #[serde(flatten)]
+        patience: Patience,
     },
     /// A symbol's type and documentation.
     Hover {
         #[command(flatten)]
         #[serde(flatten)]
         symbol: Symbol,
+        #[command(flatten)]
+        #[serde(flatten)]
+        patience: Patience,
     },
     /// The errors and warnings language servers report for files.
-    Diagnostics { paths: Vec<PathBuf> },
+    Diagnostics {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        #[serde(flatten)]
+        patience: Patience,
+    },
     /// Raw LSP, for the editor.
     #[command(skip)]
     Lsp { path: PathBuf, lsp: String, params: Value },
@@ -560,6 +597,10 @@ pub enum Request {
 
 fn default_wait() -> u64 {
     600
+}
+
+fn default_patience() -> u64 {
+    60
 }
 
 fn json_argument(argument: &str) -> Result<Value, String> {

@@ -18,7 +18,8 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Peer {
     send: UnboundedSender<Value>,
     last_id: AtomicI64,
-    asked: Mutex<HashMap<i64, oneshot::Sender<Result<Value>>>>,
+    /// Nothing once the program has ended, so that no question waits for it.
+    asked: Mutex<Option<HashMap<i64, oneshot::Sender<Result<Value>>>>>,
 }
 
 impl Peer {
@@ -30,20 +31,20 @@ impl Peer {
     pub async fn ask(&self, question: impl FnOnce(i64) -> Value) -> Result<Value> {
         let id = self.next_id();
         let (answer, answered) = oneshot::channel();
-        lock(&self.asked).insert(id, answer);
+        lock(&self.asked).as_mut().context("the program ended")?.insert(id, answer);
         self.send.send(question(id))?;
         answered.await.map_err(|_| anyhow!("the program ended"))?
     }
 
     pub fn answered(&self, id: Option<i64>, answer: Result<Value>) {
-        if let Some(asked) = id.and_then(|id| lock(&self.asked).remove(&id)) {
+        if let Some(asked) = id.and_then(|id| lock(&self.asked).as_mut()?.remove(&id)) {
             let _ = asked.send(answer);
         }
     }
 
     /// Lets go of every question, once the program has ended.
     pub fn ended(&self) {
-        lock(&self.asked).clear();
+        lock(&self.asked).take();
     }
 
     pub fn next_id(&self) -> i64 {
@@ -75,7 +76,7 @@ pub fn connect(
             }
         }
     });
-    (Peer { send, last_id: AtomicI64::new(0), asked: Mutex::default() }, received)
+    (Peer { send, last_id: AtomicI64::new(0), asked: Mutex::new(Some(HashMap::new())) }, received)
 }
 
 async fn read_message(read: &mut (impl AsyncBufReadExt + Unpin)) -> Result<Value> {

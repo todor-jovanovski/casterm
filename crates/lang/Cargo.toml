@@ -14,12 +14,16 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 casterm-proto.workspace = true
+futures.workspace = true
+notify.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
 url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

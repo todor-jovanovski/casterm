@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use casterm_proto::event::protocol;
-use casterm_proto::request::Open;
+use casterm_proto::request::{Open, Step};
 use casterm_proto::{PaneId, Request, State};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -98,13 +98,17 @@ impl Core {
             }
             Request::NewAgent(agent) => opened(self.new_agent(agent)),
 
-            Request::Definition { symbol } => {
-                later(async move { Ok(json!({ "text": languages.definition(&symbol).await? })) })
+            Request::Definition { symbol, patience } => {
+                later(async move { languages.definition(&symbol, patience.time()).await })
             }
-            Request::Usages { symbol } => later(async move { Ok(json!({ "text": languages.usages(&symbol).await? })) }),
-            Request::Hover { symbol } => later(async move { Ok(json!({ "text": languages.hover(&symbol).await? })) }),
-            Request::Diagnostics { paths } => {
-                later(async move { Ok(json!({ "text": languages.diagnostics(&paths).await? })) })
+            Request::Usages { symbol, patience } => {
+                later(async move { languages.usages(&symbol, patience.time()).await })
+            }
+            Request::Hover { symbol, patience } => {
+                later(async move { languages.hover(&symbol, patience.time()).await })
+            }
+            Request::Diagnostics { paths, patience } => {
+                later(async move { languages.diagnostics(&paths, patience.time()).await })
             }
             Request::Lsp { path, lsp, params } => later(async move { languages.ask(&path, &lsp, params).await }),
             Request::LspText { path, text, saved } => {
@@ -162,6 +166,9 @@ impl Core {
                 let core = self.messages.clone();
                 self.runtime.spawn(async move {
                     tokio::time::sleep(Duration::from_millis(50)).await;
+                    // Unlike the terminals' programs, these are not handed over.
+                    let _ = debugger.step(Step::Stop).await;
+                    languages.end().await;
                     Self::then(&core, move |core| {
                         if let Err(error) = core.upgrade(program) {
                             core.notify(None, "Casterm is not upgraded".into(), format!("{error:#}"));

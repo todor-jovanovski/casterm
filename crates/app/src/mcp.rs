@@ -9,6 +9,8 @@ use casterm_proto::{Request, paths};
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
 
+use crate::cli::as_text;
+
 const PROTOCOL: &str = "2025-06-18";
 
 pub fn serve() -> Result<()> {
@@ -107,8 +109,7 @@ fn shorten(schema: &mut Value) {
 fn call(params: &Value, tools: &[Value]) -> Value {
     let (text, failed) = match ask(params, tools) {
         Ok(Value::Null) => ("Done".into(), false),
-        Ok(Value::String(text)) => (text, false),
-        Ok(value) => (value.to_string(), false),
+        Ok(answer) => (as_text(&answer).map_or_else(|| answer.to_string(), str::to_owned), false),
         Err(error) => (format!("{error:#}"), true),
     };
     json!({ "content": [{ "type": "text", "text": text }], "isError": failed })

@@ -40,40 +40,47 @@ make = { files = ["Makefile", "mk"], comment = "#" }
 xml = { files = ["xml", "csproj", "props", "targets", "plist"], comment = "<!-- -->", highlight = "html" }
 diff = { files = ["diff", "patch"] }
 
-# Language servers. `roots` are what marks a project's folder, `install` the command that installs a server into $TOOLS.
-# Several servers for one language all start, and the first that can answers. config.toml adds more under [[servers]].
+# Language servers. One runs for each project, whose folder is the nearest with the first of its `roots`, or else with the
+# second and so on; `|` is between files that mark it as well as each other. `install` is the command that installs a
+# server into $TOOLS, and `settings` what it gets when it asks for its own. Several servers for one language all start,
+# and the first that can answers. config.toml adds more under [[servers]].
 [[servers]]
 name = "rust-analyzer"
 languages = ["rust"]
 command = ["rust-analyzer"]
-roots = ["Cargo.toml"]
+roots = ["Cargo.lock", "Cargo.toml"]
 install = "rustup component add rust-analyzer"
 
 [[servers]]
 name = "vtsls"
 languages = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue"]
 command = ["vtsls", "--stdio"]
-roots = ["tsconfig.json", "jsconfig.json", "package.json"]
+roots = ["package-lock.json|yarn.lock|pnpm-lock.yaml|bun.lock|bun.lockb", "package.json|tsconfig.json|jsconfig.json"]
 install = "npm install --prefix $TOOLS @vtsls/language-server typescript"
+# A project's own TypeScript where it has one, and one process: the second that answers while the first one loads a
+# project knows only the open file. It watches the disk itself, which it leaves to VS Code otherwise.
+[servers.settings]
+vtsls.autoUseWorkspaceTsdk = true
+typescript.tsserver = { useSyntaxServer = "never", experimental = { useVsCodeWatcher = false } }
 
 [[servers]]
 name = "basedpyright"
 languages = ["python"]
 command = ["basedpyright-langserver", "--stdio"]
-roots = ["pyproject.toml", "setup.py", "requirements.txt", "pyrightconfig.json"]
+roots = ["pyrightconfig.json", "pyproject.toml|setup.py|setup.cfg|requirements.txt|Pipfile"]
 install = "npm install --prefix $TOOLS basedpyright"
 
 [[servers]]
 name = "ruff"
 languages = ["python"]
 command = ["ruff", "server"]
-roots = ["pyproject.toml", "ruff.toml"]
+roots = ["pyproject.toml|ruff.toml|.ruff.toml"]
 
 [[servers]]
 name = "roslyn"
 languages = ["csharp", "razor"]
 command = ["roslyn-language-server", "--stdio"]
-roots = ["*.sln", "*.slnx", "*.csproj"]
+roots = ["*.sln|*.slnx", "*.csproj"]
 install = "dotnet tool install --global roslyn-language-server --prerelease"
 
 [[servers]]
@@ -87,31 +94,31 @@ install = "go install golang.org/x/tools/gopls@latest"
 name = "clangd"
 languages = ["c", "cpp"]
 command = ["clangd"]
-roots = ["compile_commands.json", "CMakeLists.txt", "Makefile"]
+roots = ["compile_commands.json|compile_flags.txt|.clangd", ".git", "CMakeLists.txt|Makefile"]
 
 [[servers]]
 name = "sourcekit-lsp"
 languages = ["swift"]
 command = ["sourcekit-lsp"]
-roots = ["Package.swift"]
+roots = ["buildServer.json", "Package.swift"]
 
 [[servers]]
 name = "jdtls"
 languages = ["java"]
 command = ["jdtls"]
-roots = ["pom.xml", "build.gradle", "build.gradle.kts"]
+roots = ["settings.gradle|settings.gradle.kts|gradlew|mvnw", "pom.xml|build.gradle|build.gradle.kts"]
 
 [[servers]]
 name = "kotlin-lsp"
 languages = ["kotlin"]
 command = ["kotlin-lsp", "--stdio"]
-roots = ["build.gradle.kts", "build.gradle", "pom.xml"]
+roots = ["settings.gradle|settings.gradle.kts|gradlew|mvnw", "pom.xml|build.gradle|build.gradle.kts"]
 
 [[servers]]
 name = "lua-language-server"
 languages = ["lua"]
 command = ["lua-language-server"]
-roots = [".luarc.json", "init.lua"]
+roots = [".luarc.json|.luarc.jsonc", ".git"]
 
 [[servers]]
 name = "zls"
@@ -137,34 +144,34 @@ install = "npm install --prefix $TOOLS intelephense"
 name = "svelte"
 languages = ["svelte"]
 command = ["svelteserver", "--stdio"]
-roots = ["package.json"]
+roots = ["package-lock.json|yarn.lock|pnpm-lock.yaml|bun.lock|bun.lockb", "package.json"]
 install = "npm install --prefix $TOOLS svelte-language-server"
 
 [[servers]]
 name = "tailwindcss"
 languages = ["html", "css", "typescriptreact", "javascriptreact", "vue", "svelte"]
 command = ["tailwindcss-language-server", "--stdio"]
-roots = ["tailwind.config.js", "tailwind.config.ts"]
+roots = ["tailwind.config.js|tailwind.config.ts|tailwind.config.mjs|tailwind.config.cjs"]
 
 [[servers]]
 name = "html"
 languages = ["html"]
 command = ["vscode-html-language-server", "--stdio"]
-roots = ["package.json"]
+roots = [".git"]
 install = "npm install --prefix $TOOLS vscode-langservers-extracted"
 
 [[servers]]
 name = "css"
 languages = ["css", "scss", "less"]
 command = ["vscode-css-language-server", "--stdio"]
-roots = ["package.json"]
+roots = [".git"]
 install = "npm install --prefix $TOOLS vscode-langservers-extracted"
 
 [[servers]]
 name = "json"
 languages = ["json", "jsonc"]
 command = ["vscode-json-language-server", "--stdio"]
-roots = ["package.json"]
+roots = [".git"]
 install = "npm install --prefix $TOOLS vscode-langservers-extracted"
 
 [[servers]]
@@ -198,7 +205,7 @@ install = "npm install --prefix $TOOLS bash-language-server"
 name = "docker"
 languages = ["dockerfile"]
 command = ["docker-langserver", "--stdio"]
-roots = ["Dockerfile"]
+roots = [".git"]
 install = "npm install --prefix $TOOLS dockerfile-language-server-nodejs"
 
 [[servers]]
