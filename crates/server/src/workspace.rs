@@ -427,7 +427,8 @@ fn content_title(content: &PaneContent) -> String {
     let file = |path: &Path| path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     match content {
         PaneContent::Terminal { .. } => "terminal".into(),
-        PaneContent::Editor { path } | PaneContent::Canvas { path } => file(path),
+        PaneContent::Editor { path } => file(path),
+        PaneContent::Canvas { path } => file(&path.with_extension("")),
         PaneContent::Files => "files".into(),
         PaneContent::Git => "git".into(),
         PaneContent::Browser { url } => url.split("//").nth(1).unwrap_or(url).trim_end_matches('/').to_owned(),

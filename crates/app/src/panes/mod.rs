@@ -1,6 +1,7 @@
 //! What a pane shows. Each kind is a view of its own; the window knows only this.
 
 pub mod board;
+pub mod canvas;
 pub mod debugger;
 pub mod editor;
 pub mod files;
@@ -57,6 +58,10 @@ impl PaneView {
             }
             PaneContent::Board { path } => {
                 let view = cx.new(|cx| board::BoardPane::new(path.clone(), hub.clone(), cx));
+                Self::of(view, content, cx)
+            }
+            PaneContent::Canvas { path } => {
+                let view = cx.new(|cx| canvas::CanvasPane::new(pane.id, path.clone(), hub.clone(), cx));
                 Self::of(view, content, cx)
             }
             PaneContent::Debug => {

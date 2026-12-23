@@ -254,7 +254,7 @@ impl Scene {
             ids.push(id);
         }
         for (arrow, start, end) in joints {
-            self.join(&arrow, start, end);
+            self.tie(&arrow, start, end);
         }
         Ok(ids)
     }
@@ -298,7 +298,7 @@ impl Scene {
     }
 
     /// Ties an arrow to the shapes at its ends.
-    fn join(&mut self, arrow: &str, start: Option<String>, end: Option<String>) {
+    pub fn tie(&mut self, arrow: &str, start: Option<String>, end: Option<String>) {
         let bind = |id: Option<String>| {
             let mut rest = Map::new();
             rest.insert("focus".into(), json!(0));
