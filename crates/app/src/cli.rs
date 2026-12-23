@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use casterm_proto::client::Connection;
 use casterm_proto::request::{NewAgent, NewReview, Open};
 use casterm_proto::{Request, paths};
@@ -48,7 +48,11 @@ pub fn run() -> Result<()> {
         Some(Command::Mcp) => crate::mcp::serve(),
         Some(Command::Skill { install }) => skill(install),
         Some(Command::Request(request)) => ask(*request),
-        None => crate::window::open(cli.folder.map(|folder| folder.canonicalize().unwrap_or(folder))),
+        // A command that is not one is taken for a folder, so what is neither opens no window.
+        None => match cli.folder {
+            Some(folder) if !folder.is_dir() => bail!("{} is neither a command nor a folder", folder.display()),
+            folder => crate::window::open(folder.map(|folder| folder.canonicalize().unwrap_or(folder))),
+        },
     }
 }
 
