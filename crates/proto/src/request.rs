@@ -179,6 +179,16 @@ pub enum Request {
         #[serde(default)]
         pane: Option<PaneId>,
     },
+    /// Starts a terminal's program again.
+    Restart {
+        #[arg(long, env = "CASTERM_PANE")]
+        pane: PaneId,
+    },
+    /// Clears a terminal and its scrollback.
+    Clear {
+        #[arg(long, env = "CASTERM_PANE")]
+        pane: PaneId,
+    },
     /// Goes to a pane, wherever it is.
     Focus {
         pane: PaneId,
@@ -666,6 +676,23 @@ mod tests {
         let Request::Split { side, open, .. } = envelope.request else { panic!("a split") };
         assert_eq!((side, open.command), (Side::Down, vec!["htop".to_owned()]));
         assert!(serde_json::from_str::<Envelope>(r#"{"id":1,"method":"state"}"#).is_ok());
+    }
+
+    #[test]
+    fn a_state_event_survives_its_line() {
+        let mut state = State::default();
+        let pane = crate::Pane {
+            id: 7,
+            content: crate::PaneContent::shell(),
+            title: "sh".into(),
+            cwd: "/".into(),
+            agent: None,
+            exited: None,
+        };
+        state.panes.insert(7, pane);
+        let line = serde_json::to_string(&Reply::Event { event: Box::new(Event::State(state.clone())) }).unwrap();
+        let Reply::Event { event } = serde_json::from_str(&line).unwrap() else { panic!("an event") };
+        assert!(matches!(*event, Event::State(read) if read == state));
     }
 
     #[test]

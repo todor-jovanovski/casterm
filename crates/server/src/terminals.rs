@@ -19,6 +19,8 @@ use crate::pty::{self, FromProgram, Program, Pty};
 pub(crate) struct Terminal {
     pub engine: Engine,
     pub pty: Pty,
+    /// Tells this run of the pane's program from the one before.
+    run: u64,
     viewers: Vec<Viewer>,
     pub last_output: Instant,
     /// When to look at its processes and screen next; nothing looks while it is quiet.
@@ -51,13 +53,16 @@ const SETTLED_AFTER: Duration = Duration::from_millis(900);
 /// A command that ran this long says when it ends, if the user is elsewhere.
 const LONG_COMMAND: Duration = Duration::from_secs(20);
 
+const CLEAR: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
+
 pub(crate) const DEFAULT_SIZE: Size = Size { cols: 120, rows: 36, cell: (16, 34) };
 
 impl Terminal {
-    pub fn new(engine: Engine, pty: Pty) -> Self {
+    pub fn new(engine: Engine, pty: Pty, run: u64) -> Self {
         Self {
             engine,
             pty,
+            run,
             viewers: Vec::new(),
             last_output: Instant::now(),
             check_at: Some(Instant::now() + CHECK_AFTER_OUTPUT),
@@ -127,6 +132,15 @@ impl Terminal {
         }
     }
 
+    /// Clears it here and for its viewers, and has the shell draw its prompt again.
+    pub fn clear(&mut self) {
+        self.engine.clear();
+        self.show(&Frame::Output(CLEAR.to_vec()));
+        if !self.engine.full_screen() {
+            self.pty.write(*b"\x0c");
+        }
+    }
+
     pub fn screen(&self) -> String {
         self.engine.text(None, false).unwrap_or_default()
     }
@@ -163,17 +177,38 @@ impl Core {
             Some(engine) => engine,
             None => Engine::new(DEFAULT_SIZE, self.config.scrollback, &self.colors)?,
         };
-        let pty = Pty::start(program, engine.size(), self.deliver(pane)).context("the program does not start")?;
-        self.terminals.insert(pane, Terminal::new(engine, pty));
+        let (run, deliver) = self.deliver(pane);
+        let pty = Pty::start(program, engine.size(), deliver).context("the program does not start")?;
+        self.terminals.insert(pane, Terminal::new(engine, pty, run));
+        Ok(())
+    }
+
+    /// Starts a terminal's program again in its pane, over what the last one wrote.
+    pub(crate) fn restart(&mut self, pane: PaneId) -> Result<()> {
+        let old = self.terminals.remove(&pane).context("no such terminal")?;
+        old.pty.hang_up();
+        let Terminal { engine, viewers, focused, .. } = old;
+        self.start_terminal(pane, Some(engine))?;
+        if let Some(terminal) = self.terminals.get_mut(&pane) {
+            terminal.viewers = viewers;
+            terminal.focused = focused;
+            terminal.clear();
+        }
+        if let Some(pane) = self.state.panes.get_mut(&pane) {
+            pane.exited = None;
+        }
+        self.changed();
         Ok(())
     }
 
     /// Where a terminal's reader hands over what its program writes.
-    pub(crate) fn deliver(&self, pane: PaneId) -> impl Fn(FromProgram) + Send + 'static {
-        let messages = self.messages.clone();
-        move |from| {
-            let _ = messages.send(Message::Program(pane, from));
-        }
+    pub(crate) fn deliver(&mut self, pane: PaneId) -> (u64, impl Fn(FromProgram) + Send + use<>) {
+        self.last_run += 1;
+        let (messages, run) = (self.messages.clone(), self.last_run);
+        let deliver = move |from| {
+            let _ = messages.send(Message::Program(pane, run, from));
+        };
+        (run, deliver)
     }
 
     fn program(&self, id: PaneId) -> Result<Program> {
@@ -214,7 +249,10 @@ impl Core {
         Ok(Program { command: program, cwd: pane.cwd.clone() })
     }
 
-    pub(crate) fn from_program(&mut self, id: PaneId, from: FromProgram) {
+    pub(crate) fn from_program(&mut self, id: PaneId, run: u64, from: FromProgram) {
+        if self.terminals.get(&id).is_none_or(|terminal| terminal.run != run) {
+            return;
+        }
         match from {
             FromProgram::Output(bytes) => self.output(id, bytes),
             FromProgram::Exited(code) => self.exited(id, code),

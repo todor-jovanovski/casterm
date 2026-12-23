@@ -22,9 +22,9 @@ struct Handover {
     programs: BTreeMap<PaneId, (RawFd, i32)>,
 }
 
-/// Puts a restored terminal's modes back to a shell's: out of the alternate screen, no mouse, plain keys.
+/// Puts a restored terminal's modes back to a shell's: no mouse, plain keys.
 const TO_SHELL: &[u8] =
-    b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[<99u\x1b[?1l\x1b>\x1b[?25h\x1b[0m\r\n";
+    b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1004l\x1b[<99u\x1b[?1l\x1b>\x1b[?25h\x1b[0m\r\n";
 
 pub(crate) fn screen_file(pane: PaneId) -> PathBuf {
     paths::scrollback().join(pane.to_string())
@@ -99,13 +99,14 @@ impl Core {
     }
 
     fn take_over(&mut self, id: PaneId, descriptor: RawFd, pid: i32, screen: Option<Engine>) -> Result<()> {
-        let pty = Pty::adopt(pty::inherited(descriptor)?, pid, self.deliver(id))?;
+        let (run, deliver) = self.deliver(id);
+        let pty = Pty::adopt(pty::inherited(descriptor)?, pid, deliver)?;
         let engine = match screen {
             Some(engine) => engine,
             None => Engine::new(crate::terminals::DEFAULT_SIZE, self.config.scrollback, &self.colors)?,
         };
         pty.resize(engine.size());
-        self.terminals.insert(id, Terminal::new(engine, pty));
+        self.terminals.insert(id, Terminal::new(engine, pty, run));
         Ok(())
     }
 
@@ -127,6 +128,9 @@ impl Core {
             command.clear();
         }
         let screen = screen.map(|mut engine| {
+            if engine.full_screen() {
+                engine.write(b"\x1b[?1049l");
+            }
             engine.write(TO_SHELL);
             engine
         });

@@ -1,0 +1,166 @@
+//! Everything the user can do by name or by chord. A command is one line here: its action, its title in the palette
+//! and its chords. JetBrains' chords where an IDE has the command, a terminal's where terminals do.
+
+use gpui_kit::*;
+
+use super::config::Config;
+
+pub struct Command {
+    /// Its name in `config.toml`.
+    pub name: &'static str,
+    pub title: &'static str,
+    pub chords: &'static [&'static str],
+    /// Where its chords count: everywhere without one.
+    pub context: Option<&'static str>,
+    pub action: fn() -> Box<dyn Action>,
+}
+
+macro_rules! commands {
+    ($($action:ident $name:literal $title:literal $context:expr, [$($chord:literal),*];)*) => {
+        actions!(casterm, [$($action),*]);
+
+        pub static COMMANDS: &[Command] = &[$(Command {
+            name: $name,
+            title: $title,
+            chords: &[$($chord),*],
+            context: $context,
+            action: || Box::new($action),
+        }),*];
+    };
+}
+
+pub const TERMINAL: &str = "Terminal";
+pub const EDITOR: &str = "CodeEditor";
+
+commands! {
+    Palette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];
+    GoToFile "go-to-file" "Go to file" None, ["cmd-p", "cmd-shift-o"];
+    FindInFiles "find-in-files" "Find in files" None, ["cmd-shift-f"];
+    Cast "cast" "Cast a pane: open anything beside this one" None, ["cmd-o"];
+
+    NewTerminal "new-terminal" "New terminal" None, ["cmd-t"];
+    NewAgent "new-agent" "New agent" None, ["cmd-shift-n"];
+    OpenFolder "open-folder" "Open folder as a session" None, ["cmd-n"];
+    SplitRight "split-right" "Split right" None, ["cmd-d"];
+    SplitDown "split-down" "Split down" None, ["cmd-shift-d"];
+    ClosePane "close-pane" "Close pane" None, ["cmd-w"];
+    CloseTab "close-tab" "Close tab" None, ["cmd-shift-w"];
+    ZoomPane "zoom-pane" "Zoom pane, or give it its size back" None, ["cmd-shift-enter"];
+    BalancePanes "balance-panes" "Give every pane the same space" None, ["cmd-alt-="];
+    PaneToTab "pane-to-tab" "Move pane to a tab of its own" None, [];
+    FocusLeft "focus-left" "Go to the pane on the left" None, ["cmd-alt-left"];
+    FocusRight "focus-right" "Go to the pane on the right" None, ["cmd-alt-right"];
+    FocusUp "focus-up" "Go to the pane above" None, ["cmd-alt-up"];
+    FocusDown "focus-down" "Go to the pane below" None, ["cmd-alt-down"];
+    NextTab "next-tab" "Next tab" None, ["ctrl-tab", "cmd-shift-]"];
+    PreviousTab "previous-tab" "Previous tab" None, ["ctrl-shift-tab", "cmd-shift-["];
+    NextSession "next-session" "Next session" None, ["cmd-alt-]"];
+    PreviousSession "previous-session" "Previous session" None, ["cmd-alt-["];
+    NextWaiting "next-waiting" "Go to the agent that waits for you" None, ["cmd-j"];
+    RenameTab "rename-tab" "Rename tab" None, [];
+    RenameSession "rename-session" "Rename session" None, [];
+    CloseSession "close-session" "Close session" None, [];
+    ToggleSidebar "toggle-sidebar" "Show or hide the sidebar" None, ["cmd-\\"];
+
+    OpenGit "open-git" "Open git" None, ["cmd-shift-g", "cmd-9"];
+    OpenFiles "open-files" "Open files" None, ["cmd-shift-e"];
+    OpenBoard "open-board" "Open board" None, ["cmd-shift-b"];
+    OpenNotes "open-notes" "Open notes" None, ["cmd-shift-m"];
+    OpenCanvas "open-canvas" "Open canvas" None, ["cmd-shift-y"];
+    OpenBrowser "open-browser" "Open browser" None, ["cmd-shift-i"];
+    OpenDebugger "open-debugger" "Open debugger" None, ["cmd-shift-u"];
+
+    Run "run" "Run…" None, ["cmd-r"];
+    DebugRun "debug-run" "Debug…" None, ["cmd-shift-r"];
+    DebugContinue "debug-continue" "Continue" None, ["f9"];
+    DebugOver "debug-over" "Step over" None, ["f8"];
+    DebugInto "debug-into" "Step into" None, ["f7"];
+    DebugOut "debug-out" "Step out" None, ["shift-f8"];
+    DebugStop "debug-stop" "Stop debugging" None, ["cmd-f2"];
+
+    Find "find" "Find in this pane" None, ["cmd-f"];
+    BiggerText "bigger-text" "Bigger text" None, ["cmd-=", "cmd-+"];
+    SmallerText "smaller-text" "Smaller text" None, ["cmd--"];
+    ResetText "reset-text" "Text at its usual size" None, ["cmd-0"];
+    ChooseTheme "choose-theme" "Choose theme" None, [];
+    ToggleRemote "toggle-remote" "Reach Casterm from your phone, or stop" None, [];
+    Settings "settings" "Settings" None, ["cmd-,"];
+    Quit "quit" "Quit, leaving everything running" None, ["cmd-q"];
+    Minimize "minimize" "Minimize" None, ["cmd-m"];
+
+    Copy "copy" "Copy" Some(TERMINAL), ["cmd-c"];
+    Paste "paste" "Paste" Some(TERMINAL), ["cmd-v"];
+    SelectAll "select-all" "Select all" Some(TERMINAL), ["cmd-a"];
+    Clear "clear" "Clear" Some(TERMINAL), ["cmd-shift-k"];
+    PreviousPrompt "previous-prompt" "Previous prompt" Some(TERMINAL), ["cmd-up"];
+    NextPrompt "next-prompt" "Next prompt" Some(TERMINAL), ["cmd-down"];
+
+    Save "save" "Save" Some(EDITOR), ["cmd-s"];
+    GoToDefinition "go-to-definition" "Go to definition" Some(EDITOR), ["cmd-b", "f12"];
+    FindUsages "find-usages" "Find usages" Some(EDITOR), ["alt-f7", "shift-f12"];
+    GoToSymbol "go-to-symbol" "Go to symbol in this file" Some(EDITOR), ["cmd-f12", "cmd-shift-l"];
+    GoToLine "go-to-line" "Go to line" Some(EDITOR), ["cmd-l"];
+    RenameSymbol "rename-symbol" "Rename symbol" Some(EDITOR), ["shift-f6"];
+    Format "format" "Format" Some(EDITOR), ["cmd-alt-l"];
+    ToggleComment "toggle-comment" "Comment, or uncomment" Some(EDITOR), ["cmd-/"];
+    ToggleBreakpoint "toggle-breakpoint" "Set or remove a breakpoint" Some(EDITOR), ["cmd-f8"];
+    GoBack "go-back" "Back" Some(EDITOR), ["cmd-["];
+    GoForward "go-forward" "Forward" Some(EDITOR), ["cmd-]"];
+    NextProblem "next-problem" "Next problem" Some(EDITOR), ["f2"];
+    TogglePreview "toggle-preview" "Show Markdown as a document, or its text" Some(EDITOR), ["cmd-shift-v"];
+    SendToAgent "send-to-agent" "Send the selection to the agent" Some(EDITOR), ["cmd-enter"];
+}
+
+/// Goes to a tab of the session, or to a session, by its place.
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = casterm, no_json)]
+pub struct GoToTab(pub usize);
+
+#[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, Action)]
+#[action(namespace = casterm, no_json)]
+pub struct GoToSession(pub usize);
+
+/// Binds every command's chords and then the user's, which win.
+pub fn bind(config: &Config, cx: &mut App) {
+    let mut bindings = Vec::new();
+    for command in COMMANDS {
+        for chord in command.chords {
+            bindings.extend(binding(chord, (command.action)(), command.context, cx));
+        }
+    }
+    for place in 1..=8 {
+        bindings.extend(binding(&format!("cmd-{place}"), Box::new(GoToTab(place - 1)), None, cx));
+        bindings.extend(binding(&format!("cmd-alt-{place}"), Box::new(GoToSession(place - 1)), None, cx));
+    }
+    for (chord, name) in &config.keys {
+        let command = COMMANDS.iter().find(|command| command.name == name);
+        let action = command.map_or_else(|| NoAction {}.boxed_clone(), |command| (command.action)());
+        bindings.extend(binding(chord, action, command.and_then(|command| command.context), cx));
+    }
+    cx.bind_keys(bindings);
+}
+
+fn binding(chord: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
+    let context = context.and_then(|context| KeyBindingContextPredicate::parse(context).ok()).map(std::rc::Rc::new);
+    let chord = on_this_platform(chord);
+    KeyBinding::load(&chord, action, context, false, None, cx)
+        .map_err(|error| eprintln!("the chord {chord} is not bound: {error}"))
+        .ok()
+}
+
+/// Command is the Mac's; elsewhere Ctrl alone is the terminal's, so Ctrl+Shift takes Command's place.
+fn on_this_platform(chord: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return chord.to_owned();
+    }
+    match chord.strip_prefix("cmd-shift-") {
+        Some(rest) => format!("ctrl-alt-shift-{rest}"),
+        None => chord.replacen("cmd-", "ctrl-shift-", 1),
+    }
+}
+
+/// A command's chord, as the user has it now.
+pub fn chord(command: &Command, window: &Window) -> Option<Keystroke> {
+    let binding = window.bindings_for_action((command.action)().as_ref()).into_iter().next_back()?;
+    binding.keystrokes().first().map(|stroke| stroke.inner().clone())
+}

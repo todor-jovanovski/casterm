@@ -40,7 +40,7 @@ pub fn run() -> Result<()> {
         Some(Command::Serve { handover }) => casterm_server::serve(handover),
         Some(Command::Mcp) => crate::mcp::serve(),
         Some(Command::Request(request)) => ask(*request),
-        None => ask(Request::State),
+        None => crate::window::open(cli.folder.map(|folder| folder.canonicalize().unwrap_or(folder))),
     }
 }
 

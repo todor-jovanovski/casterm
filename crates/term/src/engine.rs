@@ -1,10 +1,11 @@
 //! The engine: a program's output in, a screen and effects out.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use libghostty_vt::Terminal;
 use libghostty_vt::color::{Palette, PaletteIndex, Rgb};
 use libghostty_vt::fmt::{Extras, Format, Formatter};
+use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::search::Search;
 use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
@@ -49,6 +50,7 @@ pub struct Engine {
     release: ReleaseEvent<'static>,
     search: Option<Search<'static>>,
     started: Instant,
+    held_since: Option<Instant>,
     pub(crate) size: Size,
 }
 
@@ -56,6 +58,8 @@ pub struct Engine {
 /// the rest right. Long ones are images and pastes, which are drawn again anyway.
 const CONTINUATION_BYTES: usize = 64 << 10;
 const IMAGE_BYTES: u64 = 256 << 20;
+/// A program that holds its screen back longer has forgotten to let it go.
+const LONGEST_HOLD: Duration = Duration::from_millis(150);
 
 impl Engine {
     pub fn new(size: Size, scrollback_lines: usize, colors: &Colors) -> Result<Self> {
@@ -88,6 +92,7 @@ impl Engine {
             release: ReleaseEvent::new()?,
             search: None,
             started: Instant::now(),
+            held_since: None,
             size,
         };
         engine.terminal.resize(size.cols.max(1), size.rows.max(1), size.cell.0, size.cell.1)?;
@@ -131,8 +136,13 @@ impl Engine {
         Ok(())
     }
 
-    /// What to draw now, updated from what was drawn last.
+    /// What to draw now, updated from what was drawn last. While a program holds its screen back to change it as one
+    /// (mode 2026), that is what it was before.
     pub fn frame(&mut self) -> Result<&Frame> {
+        if self.mode(Mode::SYNC_OUTPUT) && self.held_since.get_or_insert_with(Instant::now).elapsed() < LONGEST_HOLD {
+            return Ok(self.drawing.frame());
+        }
+        self.held_since = None;
         self.drawing.update(&self.terminal)
     }
 
@@ -176,7 +186,30 @@ impl Engine {
     }
 
     pub fn bracketed_paste(&self) -> bool {
-        self.terminal.mode(libghostty_vt::mode::Mode::BRACKETED_PASTE).unwrap_or(false)
+        self.mode(Mode::BRACKETED_PASTE)
+    }
+
+    fn mode(&self, mode: Mode) -> bool {
+        self.terminal.mode(mode).unwrap_or(false)
+    }
+
+    /// Whether the program takes even plain characters as escape codes (the kitty keyboard protocol).
+    pub fn reports_all_keys(&self) -> bool {
+        self.has_key_flag(key::KittyKeyFlags::REPORT_ALL)
+    }
+
+    pub fn reports_releases(&self) -> bool {
+        self.has_key_flag(key::KittyKeyFlags::REPORT_EVENTS)
+    }
+
+    fn has_key_flag(&self, flag: key::KittyKeyFlags) -> bool {
+        self.terminal.kitty_keyboard_flags().is_ok_and(|flags| flags.contains(flag))
+    }
+
+    /// What a program that asked to know gets when its terminal gains or loses the user.
+    pub fn encode_focus(&self, focused: bool) -> Option<Vec<u8>> {
+        let report: &[u8] = if focused { b"\x1b[I" } else { b"\x1b[O" };
+        self.mode(Mode::FOCUS_EVENT).then(|| report.to_vec())
     }
 
     /// Scrolls the view, up when negative.

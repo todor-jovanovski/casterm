@@ -28,7 +28,8 @@ pub(crate) enum Message {
     Unview(PaneId, u64),
     Resize(PaneId, u16, u16, (u16, u16)),
     Focus(PaneId, bool),
-    Program(PaneId, FromProgram),
+    /// What a pane's program wrote or how it ended, with the run it was, since a pane's program can start again.
+    Program(PaneId, u64, FromProgram),
     /// Work done elsewhere that ends on the core's thread.
     Then(Box<dyn FnOnce(&mut Core) + Send>),
 }
@@ -52,6 +53,7 @@ pub(crate) struct Core {
     subscribers: Vec<Subscriber>,
     asked: HashMap<u64, Answer>,
     last_ask: u64,
+    pub last_run: u64,
     pub state_changed: bool,
     tell_at: Option<Instant>,
     save_at: Option<Instant>,
@@ -80,6 +82,7 @@ impl Core {
             subscribers: Vec::new(),
             asked: HashMap::new(),
             last_ask: 0,
+            last_run: 0,
             state_changed: false,
             tell_at: None,
             save_at: None,
@@ -137,7 +140,7 @@ impl Core {
                 }
             }
             Message::Focus(pane, focused) => self.pane_focused(pane, focused),
-            Message::Program(pane, from) => self.from_program(pane, from),
+            Message::Program(pane, run, from) => self.from_program(pane, run, from),
             Message::Then(then) => then(self),
         }
     }
@@ -217,6 +220,19 @@ impl Core {
                 }
                 let _ = answer.send(Ok(Value::Null));
             }
+            Request::Upgrade => {
+                // Answered first: a daemon that becomes another one has nothing left to say.
+                let _ = answer.send(Ok(Value::Null));
+                let messages = self.messages.clone();
+                self.runtime.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = messages.send_async(Message::Then(Box::new(|core| {
+                        if let Err(error) = core.upgrade() {
+                            core.notify(None, "Casterm is not upgraded".into(), format!("{error:#}"));
+                        }
+                    }))).await;
+                });
+            }
             Request::BrowserRead { .. } | Request::BrowserAct { .. } | Request::BrowserEval { .. } => {
                 self.ask_window(request, answer);
             }
@@ -255,6 +271,11 @@ impl Core {
             Request::Close { pane } => {
                 let pane = self.pane_or_focused(pane)?;
                 self.close_pane(pane);
+            }
+            Request::Restart { pane } => self.restart(pane)?,
+            Request::Clear { pane } => {
+                let terminal = self.terminals.get_mut(&pane).context("no such terminal")?;
+                terminal.clear();
             }
             Request::Focus { pane } => self.focus(pane)?,
             Request::Zoom { pane } => self.zoom(pane)?,
@@ -295,7 +316,6 @@ impl Core {
                 self.terminals.values().for_each(|terminal| terminal.pty.hang_up());
                 self.ended = true;
             }
-            Request::Upgrade => self.upgrade()?,
             other => bail!("not built yet: {other:?}"),
         }
         done

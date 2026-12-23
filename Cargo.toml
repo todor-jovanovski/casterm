@@ -25,12 +25,14 @@ flume = "0.11"
 futures = "0.3"
 gpui-kit = { version = "1.1", default-features = false, features = ["gpui-fast", "component", "assets"] }
 gpui-webview = { version = "1.1", default-features = false, features = ["gpui-fast"] }
+grep = "0.3"
 ignore = "0.4"
 libc = "0.2"
 lz4_flex = "0.12"
 # Snapshots and agent status are not in a release yet, so this is a commit of main.
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored", "png"] }
 lsp-types = "0.97"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 notify = "8"
 portable-pty = "0.9"
 regex = "1"
@@ -41,6 +43,7 @@ serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time"] }
 toml = "0.9"
+toml_edit = "0.23"
 wry = "0.57.3"
 
 [workspace.lints.cargo]

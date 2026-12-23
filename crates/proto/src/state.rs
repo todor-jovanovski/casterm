@@ -15,10 +15,29 @@ pub type PaneId = u64;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct State {
     pub sessions: Vec<Session>,
+    /// Every pane, by its id; written as a list, since each pane carries its id.
+    #[serde(with = "pane_list")]
+    #[schemars(with = "Vec<Pane>")]
     pub panes: BTreeMap<PaneId, Pane>,
     pub active_session: SessionId,
     /// The last id given out; sessions, tabs and panes share one count, so an id names one thing.
     pub last_id: u64,
+}
+
+mod pane_list {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{Pane, PaneId};
+
+    pub fn serialize<S: Serializer>(panes: &BTreeMap<PaneId, Pane>, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_seq(panes.values())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<PaneId, Pane>, D::Error> {
+        Ok(Vec::<Pane>::deserialize(from)?.into_iter().map(|pane| (pane.id, pane)).collect())
+    }
 }
 
 /// A project's folder and the tabs open for it.

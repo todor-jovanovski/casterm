@@ -105,11 +105,20 @@ fn spins(title: &str) -> bool {
     title.trim_start().starts_with(|first: char| ('\u{2801}'..='\u{28ff}').contains(&first))
 }
 
-/// A title without the spinner and marks agents put before it, so it does not change while they work.
+/// A title without the spinner and marks agents put before it, which change while they work, and without the user and
+/// machine shells put before their folder.
 pub fn plain_title(title: &str) -> &str {
-    title.trim_start_matches(|c: char| {
-        c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c) || "✳✶✻✽✢·•●○◐◑◒◓⏳".contains(c)
-    })
+    let title = title
+        .trim_start_matches(|c: char| {
+            c.is_whitespace() || ('\u{2800}'..='\u{28ff}').contains(&c) || "✳✶✻✽✢·•●○◐◑◒◓⏳".contains(c)
+        })
+        .trim_end();
+    match title.split_once(':') {
+        Some((machine, folder)) if machine.contains('@') && !machine.contains(' ') => {
+            folder.trim().rsplit('/').next().unwrap_or(folder)
+        }
+        _ => title,
+    }
 }
 
 #[cfg(test)]
@@ -143,5 +152,6 @@ mod tests {
         assert_eq!(read("⠙ x", "Do you want to make this edit to a.rs?\n❯ 1. Yes"), AgentState::Blocked);
         assert_eq!(read("✳ Done", "> "), AgentState::Idle);
         assert_eq!(plain_title("⠙ Fixing the test"), "Fixing the test");
+        assert_eq!(plain_title("me@mac:~/projects/casterm"), "casterm");
     }
 }
