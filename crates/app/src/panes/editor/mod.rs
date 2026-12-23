@@ -24,7 +24,7 @@ pub use self::file::{editor_for, highlight_of, read, wraps};
 use crate::ui::{ask_which, icon_button, nothing};
 use crate::window::commands::*;
 use crate::window::config::Config;
-use crate::window::hub::{Hub, HubEvent, request};
+use crate::window::hub::{Hub, HubEvent, request, state};
 use crate::window::text_scale::TextScale;
 
 pub struct EditorPane {
@@ -113,6 +113,14 @@ impl EditorPane {
         cx.notify();
     }
 
+    /// Shows a file the daemon has the pane show now.
+    pub fn taken_to(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.position(path) != Some(self.active) {
+            self.remember(cx);
+        }
+        self.show(path, window, cx);
+    }
+
     /// Tells the daemon which file the pane is on, for its title and for whoever opens the same file again.
     fn tell_shown(&mut self, cx: &mut Context<Self>) {
         if let Some(OpenFile { path, .. }) = self.files.get(self.active) {
@@ -143,7 +151,10 @@ impl EditorPane {
 
     fn told(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            HubEvent::Daemon(Event::Reveal { path, .. }) if self.holds(path) => {
+            // Another editor that has the file open leaves it to the one it was opened in.
+            HubEvent::Daemon(Event::Reveal { path, .. })
+                if state(cx).panes.get(&self.pane).is_some_and(|pane| pane.content.path() == Some(path)) =>
+            {
                 self.remember(cx);
                 self.show(path, window, cx);
             }

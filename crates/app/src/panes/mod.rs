@@ -94,7 +94,7 @@ impl PaneView {
                 let editor = cx.new(|cx| editor::EditorPane::new(id, path, window, cx));
                 Self::of(editor.clone(), content, cx).showing(move |content, window, cx| {
                     if let PaneContent::Editor { path } = content {
-                        editor.update(cx, |editor, cx| editor.show(path, window, cx));
+                        editor.update(cx, |editor, cx| editor.taken_to(path, window, cx));
                     }
                 })
             }
