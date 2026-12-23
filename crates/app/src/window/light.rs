@@ -113,6 +113,15 @@ pub fn around_island(shines: &Shines, is_card: bool, cx: &App) -> Vec<BoxShadow>
     around
 }
 
+/// Around the row in the sidebar that lies in the light, which is a shadow on a bright ground.
+pub fn around_row(cx: &App) -> Vec<BoxShadow> {
+    let tones = cx.tones();
+    if tones.dark {
+        return vec![glow(tones.shine.opacity(0.13), 15.0, 2.0), brink(0.1)];
+    }
+    vec![BoxShadow::new(px(0.0), px(2.0), tones.shadow).blur_radius(px(5.0))]
+}
+
 /// Something at a place of its own.
 pub fn placed(at: Bounds<Pixels>) -> Div {
     div().absolute().left(at.origin.x).top(at.origin.y).w(at.size.width).h(at.size.height)

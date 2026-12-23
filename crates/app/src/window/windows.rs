@@ -202,8 +202,8 @@ fn keep(cx: &mut App) {
         return;
     }
     let kept = windows.open.clone().into_iter().filter_map(|shown| {
-        let (frame, sidebar) = shown.update(cx, |it, window, cx| (Frame::of(window, cx), it.sidebar))?;
-        Some(Kept { tabs: shown.tabs, place: shown.place, hides_sidebar: !sidebar, frame: Some(frame) })
+        let (frame, shows_sidebar) = shown.update(cx, |it, window, cx| (Frame::of(window, cx), it.sidebar.is_open))?;
+        Some(Kept { tabs: shown.tabs, place: shown.place, shows_sidebar, frame: Some(frame) })
     });
     let kept: Vec<Kept> = kept.collect();
     let windows = cx.global_mut::<Windows>();
@@ -230,7 +230,7 @@ pub fn open_another(cx: &mut App) {
 /// Opens a window: one that comes back, or another one for the tab of a new pane. Without `focus` the user stays where
 /// they are.
 fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()> {
-    let Kept { tabs, place, hides_sidebar, frame } = kept;
+    let Kept { tabs, place, shows_sidebar, frame } = kept;
     let (display_id, window_bounds) = match frame {
         Some(frame) => {
             let (display, bounds) = frame.find(cx);
@@ -258,7 +258,7 @@ fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()
             close(window_handle, cx);
             false
         });
-        workspace.update(cx, |it, _| it.sidebar = !hides_sidebar);
+        workspace.update(cx, |it, _| it.sidebar.is_open = shows_sidebar);
         let island = workspace.read(cx).island.clone();
         let shown = Shown { window: window_handle, workspace: workspace.clone(), island, tabs, place, first };
         cx.global_mut::<Windows>().open.push(shown);
@@ -874,7 +874,7 @@ mod tests {
         let mut desk = desk.reopen(|_| ());
         assert_eq!((desk.tabs(), desk.own(0)), (vec![tabs[1], tabs[0]], own.clone()));
         assert_eq!(sizes(&mut desk), [were[1], were[0]]);
-        assert_eq!([0, 1].map(|at| desk.within(at, |it, _, _| it.sidebar)), [false, true]);
+        assert_eq!([0, 1].map(|at| desk.within(at, |it, _, _| it.sidebar.is_open)), [true, false]);
         desk.activate(1);
         assert_eq!((desk.users(), desk.state.focused()), (1, Some(110)));
 
@@ -886,7 +886,7 @@ mod tests {
             state.add_tab(2, None, None, 220).unwrap();
         });
         assert_eq!((desk.tabs(), desk.own(0)), (vec![12], vec![12, 21, desk.state.last_id]));
-        assert!(desk.within(0, |it, _, _| it.sidebar));
+        assert!(!desk.within(0, |it, _, _| it.sidebar.is_open));
     }
 
     #[test]

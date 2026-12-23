@@ -13,7 +13,9 @@ use super::windows::Place;
 pub struct Kept {
     pub tabs: Vec<TabId>,
     pub place: Option<Place>,
-    pub hides_sidebar: bool,
+    /// Whether the sidebar is there, which it is not at first.
+    #[serde(default)]
+    pub shows_sidebar: bool,
     pub frame: Option<Frame>,
 }
 

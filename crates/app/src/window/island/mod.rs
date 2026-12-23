@@ -16,6 +16,7 @@ use gpui_kit::base::motion::{Spring, spring};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+pub use self::faces::agents_of;
 use self::faces::render_lost;
 use self::find::Find;
 pub use self::find::Mode;

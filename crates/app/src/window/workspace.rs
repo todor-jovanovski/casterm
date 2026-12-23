@@ -18,7 +18,7 @@ use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
 use super::island::{Around, Island, Mode, Note};
-use super::sidebar;
+use super::sidebar::{self, Sidebar};
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
 use super::tiles::{Drawn, GAP, Resizing};
@@ -36,7 +36,7 @@ pub struct Workspace {
     /// Tell the daemon where the user is, as a pane gets the focus.
     focus_watches: HashMap<PaneId, Subscription>,
     pub island: Entity<Island>,
-    pub sidebar: bool,
+    pub sidebar: Sidebar,
     pub drawn: Drawn,
     pub strip: Strip,
     /// Where the island's room begins in the top, and how wide it is.
@@ -83,7 +83,7 @@ impl Workspace {
             views: HashMap::new(),
             focus_watches: HashMap::new(),
             island,
-            sidebar: true,
+            sidebar: Sidebar::default(),
             drawn: Drawn::default(),
             strip: Strip::default(),
             room: (0.0, 0.0),
@@ -542,7 +542,7 @@ impl Workspace {
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
             Answer => |this, _window, cx| this.let_go_on(cx);
             ToggleSidebar => |this, _window, cx| {
-                this.sidebar = !this.sidebar;
+                this.sidebar.is_open = !this.sidebar.is_open;
                 windows::keep_soon(cx);
                 cx.notify()
             };
@@ -633,12 +633,12 @@ impl Render for Workspace {
         let shown = tab.map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
         let view = window.viewport_size();
-        let left = if self.sidebar { sidebar::WIDTH } else { GAP };
+        let left = if self.sidebar.is_open { sidebar::WIDTH } else { GAP };
         let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - GAP));
         let tiles = tab.map(|tab| self.render_tiles(tab, space, window, cx));
-        let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
+        let sidebar = self.render_sidebar(window, cx);
         let top = self.render_top(window, cx).into_any_element();
-        let around = Around { room: self.room, is_beside: self.sidebar, pane: self.pane(cx) };
+        let around = Around { room: self.room, is_beside: self.sidebar.is_open, pane: self.pane(cx) };
         self.island.update(cx, |island, _| island.stand(around));
         // A click beside the panes leaves the keyboard where it is.
         let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());

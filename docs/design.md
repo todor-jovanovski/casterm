@@ -221,5 +221,6 @@ Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 
 - The top, in `top.rs`, where a test holds tabs to end before the island's room.
 - The island, in `island/`, which has taken over from the status bar, notices and dialogs, with Find and the tools.
 - Questions with answers: `questions.rs` in the daemon reads them, and `Request::Reply` gives one.
+- The sidebar, in `sidebar.rs`.
 
 The values above move into the code as it is built, and leave this page.

@@ -58,14 +58,19 @@ impl Island {
             .collect();
         line("rest")
             .children((!lights.is_empty()).then(|| h_flex().gap(px(6.0)).children(lights)))
-            .children((asks > 0).then(|| {
-                div().text_color(tones.asks.ink).child(format!("{asks} {}", if asks == 1 { "asks" } else { "ask" }))
-            }))
-            .when(!is_tight, |line| {
-                let quiet = if asks == 0 && others.is_empty() { Some("All quiet".to_owned()) } else { None };
-                let words = quiet.or_else(|| (!others.is_empty()).then(|| others.join(", ")));
-                line.children(words).children(keys_of(&FindAnything, cx))
-            })
+            .child(
+                h_flex()
+                    .children((asks > 0).then(|| {
+                        let word = if asks == 1 { "asks" } else { "ask" };
+                        div().text_color(tones.asks.ink).child(format!("{asks} {word}"))
+                    }))
+                    .when(!is_tight, |line| {
+                        let comma = if asks > 0 && !others.is_empty() { ", " } else { "" };
+                        let quiet = if asks == 0 && others.is_empty() { "All quiet" } else { "" };
+                        line.child(format!("{comma}{}{quiet}", others.join(", ")))
+                    }),
+            )
+            .when(!is_tight, |line| line.children(keys_of(&FindAnything, cx)))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(FindAnything), cx))
     }
 

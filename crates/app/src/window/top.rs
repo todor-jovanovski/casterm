@@ -125,8 +125,8 @@ impl Workspace {
         let all = tabs.iter().map(|tab| tab.width + BETWEEN_TABS).sum::<f32>();
         let session = f32::from(width_of(name.clone(), FontWeight::SEMIBOLD, window, cx)).ceil() + 34.0;
         let first = if window.is_fullscreen() { 14.0 } else { AFTER_WINDOWS_BUTTONS };
-        let start = if self.sidebar { f32::from(SIDE) + 15.0 } else { first + BUTTON + 2.0 * SPACE };
-        let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.sidebar);
+        let start = if self.sidebar.is_open { f32::from(SIDE) + 15.0 } else { first + BUTTON + 2.0 * SPACE };
+        let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.sidebar.is_open);
         self.room = parts.room;
 
         let ground = *cx.tones();
