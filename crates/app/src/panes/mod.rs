@@ -1,6 +1,7 @@
 //! What a pane shows. Each kind is a view of its own; the window knows only this.
 
 pub mod board;
+pub mod browser;
 pub mod canvas;
 pub mod debugger;
 pub mod editor;
@@ -20,6 +21,8 @@ use crate::window::hub::Hub;
 pub struct PaneView {
     pub view: AnyView,
     pub focus: FocusHandle,
+    /// The view again when it is a browser, which agents ask and which is hidden with its tab.
+    pub browser: Option<Entity<browser::BrowserPane>>,
     /// Takes over other content of the same kind, such as another file.
     show: Option<std::rc::Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>>,
     content: PaneContent,
@@ -68,15 +71,22 @@ impl PaneView {
                 let view = cx.new(|cx| debugger::DebuggerPane::new(pane.id, hub.clone(), window, cx));
                 Self::of(view, content, cx)
             }
-            _ => {
-                let view = cx.new(|cx| Unbuilt { focus: cx.focus_handle() });
-                Self::of(view, content, cx)
+            PaneContent::Browser { url } => {
+                let view = cx.new(|cx| browser::BrowserPane::new(pane.id, url.clone(), hub.clone(), window, cx));
+                let shown = view.clone();
+                let mut pane = Self::of(view.clone(), content, cx).showing(move |content, _, cx| {
+                    if let PaneContent::Browser { url } = content {
+                        shown.update(cx, |browser, cx| browser.go(url, cx));
+                    }
+                });
+                pane.browser = Some(view);
+                pane
             }
         }
     }
 
     fn of<V: Render + Focusable>(view: Entity<V>, content: PaneContent, cx: &App) -> Self {
-        Self { focus: view.focus_handle(cx), view: view.into(), show: None, content }
+        Self { focus: view.focus_handle(cx), view: view.into(), browser: None, show: None, content }
     }
 
     fn showing(mut self, show: impl Fn(&PaneContent, &mut Window, &mut App) + 'static) -> Self {
@@ -111,21 +121,5 @@ pub fn icon(content: &PaneContent) -> IconName {
         PaneContent::Notes { .. } => IconName::NotebookPen,
         PaneContent::Canvas { .. } => IconName::PencilRuler,
         PaneContent::Debug => IconName::Bug,
-    }
-}
-
-struct Unbuilt {
-    focus: FocusHandle,
-}
-
-impl Focusable for Unbuilt {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for Unbuilt {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().track_focus(&self.focus).size_full().flex().items_center().justify_center().child("Not built yet")
     }
 }

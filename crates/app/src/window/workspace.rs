@@ -87,6 +87,7 @@ impl Workspace {
             HubEvent::Daemon(Event::Notification { pane, title, body }) => {
                 self.notify_user(*pane, title, body, window, cx);
             }
+            HubEvent::Daemon(Event::Ask { id, request }) => self.answer(*id, request, window, cx),
             HubEvent::Daemon(Event::Debugger(state)) => self.debugger_changed(state, cx),
             HubEvent::Daemon(_) => {}
             HubEvent::Choose { title, places } => {
@@ -95,6 +96,37 @@ impl Workspace {
             HubEvent::AskText { title, text, act } => {
                 self.show_palette(Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() }, window, cx);
             }
+        }
+    }
+
+    /// Answers what the daemon can only ask a window: about the page in a browser pane.
+    fn answer(&mut self, id: u64, request: &Request, window: &mut Window, cx: &mut Context<Self>) {
+        let (Request::BrowserRead { pane } | Request::BrowserAct { pane, .. } | Request::BrowserEval { pane, .. }) = request
+        else {
+            return;
+        };
+        let state = &self.hub.read(cx).state;
+        let is_browser = |id: &PaneId| {
+            matches!(state.panes.get(id).map(|pane| &pane.content), Some(casterm_proto::PaneContent::Browser { .. }))
+        };
+        let near = state.active().map(|session| session.panes()).unwrap_or_default();
+        let pane = pane.or_else(|| near.into_iter().chain(state.panes.keys().copied()).find(is_browser));
+        let view = pane.and_then(|pane| self.pane_view(pane, window, cx)).and_then(|view| view.browser);
+        let answer = match view {
+            Some(browser) => browser.update(cx, |browser, cx| browser.answer(request, cx)),
+            None => Task::ready(Err("no browser pane is open; open one with `casterm open <address>`".into())),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = answer.await;
+            let _ = this.update(cx, |this, cx| this.request(Request::Answer { id, result }, cx));
+        })
+        .detach();
+    }
+
+    /// Shows the web views of the tab that shows, and hides the others, which are the system's to draw.
+    fn show_browsers(&self, shown: &[PaneId], cx: &mut Context<Self>) {
+        for (id, browser) in self.views.iter().filter_map(|(id, view)| Some((id, view.browser.clone()?))) {
+            browser.update(cx, |browser, cx| browser.set_visible(shown.contains(id), cx));
         }
     }
 
@@ -451,6 +483,8 @@ impl Render for Workspace {
             Some(tab) => self.render_tiles(tab, window, cx),
             None => div().size_full().into_any_element(),
         };
+        let shown = tab.as_ref().map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
+        self.show_browsers(&shown.unwrap_or_default(), cx);
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
         let tab_bar = self.render_tab_bar(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
@@ -472,6 +506,7 @@ impl Render for Workspace {
                         .child(status_bar),
                 ),
             )
-            .children(self.palette.clone())
+            // Deferred, so it is drawn over web pages too.
+            .children(self.palette.clone().map(|palette| deferred(palette).with_priority(1)))
     }
 }
