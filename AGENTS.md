@@ -1,0 +1,29 @@
+# Working on Casterm
+
+Casterm is a native terminal app for working with agents: sessions, tabs and panes that outlive the window, an editor, git, a browser, a board, notes, a canvas, running and debugging, and remote control.
+It runs any agent CLI, and it is made to work best with [Castro](https://github.com/todor-jovanovski/castro), the agent workflow.
+Read [docs/architecture.md](docs/architecture.md) before changing how the parts fit together.
+
+## How we work
+
+- Ship: a feature is implemented whole, end to end, and used, before any part of it is polished.
+- Pick sensible defaults and say so; ask only about what is the user's to decide, such as money, licenses, publishing and deleting what they rely on.
+- Research a consequential choice before making it, in the source and with measurements, and write down why in `docs/architecture.md`.
+- Test what is easy to get wrong and hard to see: parsing, protocols, layout and merging. Do not test what a look at the window shows, and do not wait on CI.
+- Look at the window after changing it: `script/drive` runs it unseen on a throwaway home and takes screenshots.
+
+## Code
+
+- One place for each fact. A request, its command line, its MCP tool and its help are one enum variant; a theme is a palette; a command is one line in `commands.rs`.
+- Nothing is built for a need that has not come up, and nothing stays that nothing uses.
+- The crates depend downwards only: `app` on `server` and the libraries, `server` on the libraries, and those on `proto` at most.
+- The daemon's core is one thread. Anything that waits runs elsewhere and comes back as a message.
+- Names say what a thing is; comments say what the code cannot.
+- Boards, notes and canvases are the user's files. Casterm keeps what it does not understand in them.
+
+## Commands
+
+- `script/setup` fetches Zig, which builds the terminal engine; run it once.
+- `cargo run` opens the window on your own sessions; `CASTERM_HOME=/tmp/x cargo run` on throwaway ones.
+- `cargo test --workspace` and `cargo clippy --workspace` before a commit.
+- `casterm upgrade` replaces the running daemon with the one just built, without ending a program.

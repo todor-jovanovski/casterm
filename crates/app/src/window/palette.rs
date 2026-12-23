@@ -424,6 +424,7 @@ impl Palette {
         h_flex()
             .id(place)
             .h(ROW)
+            .w(WIDTH - px(18.0))
             .mx_2()
             .px_2()
             .gap_2()

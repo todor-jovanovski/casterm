@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs the window unseen on a throwaway home and drives it, for looking at a change:
+#   script/drive start [folder]
+#   script/drive "key cmd-k" "type split" "screenshot /tmp/shot.png"
+# The commands are GPUI Kit's (https://gpui-kit.com/docs/driver). A hidden window only draws while it is driven, so
+# wait before a screenshot.
+set -eu
+cd "$(dirname "$0")/.."
+export CASTERM_HOME="${CASTERM_HOME:-/tmp/casterm-drive}"
+SOCKET="$CASTERM_HOME/driver.sock"
+mkdir -p "$CASTERM_HOME"
+
+if [ "${1:-}" = start ]; then
+  shift
+  cargo build -q -p casterm --features driver
+  if [ -f "$CASTERM_HOME/window.pid" ]; then kill -9 "$(cat "$CASTERM_HOME/window.pid")" 2>/dev/null || true; fi
+  rm -f "$SOCKET"
+  GPUI_KIT_DRIVER="socket:$SOCKET" GPUI_KIT_DRIVER_SIZE="${SIZE:-1440x900}" \
+    nohup ./target/debug/casterm "$@" >"$CASTERM_HOME/window.log" 2>&1 &
+  echo $! >"$CASTERM_HOME/window.pid"
+  until [ -S "$SOCKET" ]; do sleep 0.2; done
+  sleep 1
+  cat "$CASTERM_HOME/window.log"
+  exit 0
+fi
+
+python3 - "$SOCKET" "$@" <<'PY'
+import socket, sys
+
+connection = socket.socket(socket.AF_UNIX)
+connection.connect(sys.argv[1])
+stream = connection.makefile("rw")
+for command in sys.argv[2:]:
+    print(command, file=stream, flush=True)
+    print(stream.readline().strip()[:2000])
+PY

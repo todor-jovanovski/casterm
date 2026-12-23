@@ -35,7 +35,7 @@ const FONTS: [&[u8]; 4] = [
 
 /// Opens the window, on a folder's session when one is given.
 pub fn open(folder: Option<PathBuf>) -> Result<()> {
-    application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+    application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
         let fonts = FONTS.map(std::borrow::Cow::Borrowed).to_vec();
         if let Err(error) = cx.text_system().add_fonts(fonts) {
