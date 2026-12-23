@@ -1,0 +1,25 @@
+[package]
+name = "casterm-server"
+description = "Casterm's daemon: it runs the terminals, so they outlive every window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+casterm-git.workspace = true
+casterm-proto.workspace = true
+casterm-term.workspace = true
+flume.workspace = true
+libc.workspace = true
+lz4_flex.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true

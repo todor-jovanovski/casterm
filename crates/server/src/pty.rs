@@ -1,0 +1,235 @@
+//! A program on a pseudo-terminal: starting it, reading and writing it, and asking the system what runs in it.
+
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use casterm_term::Size;
+
+pub struct Pty {
+    master: OwnedFd,
+    pub pid: i32,
+    input: flume::Sender<Vec<u8>>,
+}
+
+pub enum FromProgram {
+    Output(Vec<u8>),
+    Exited(i32),
+}
+
+pub struct Program {
+    pub command: Command,
+    pub cwd: PathBuf,
+}
+
+impl Pty {
+    pub fn start(mut program: Program, size: Size, deliver: impl Fn(FromProgram) + Send + 'static) -> io::Result<Self> {
+        let (master, slave) = open(size)?;
+        let stdio = || slave.try_clone().map(Stdio::from);
+        program.command.stdin(stdio()?).stdout(stdio()?).stderr(stdio()?);
+        program.command.current_dir(if program.cwd.is_dir() { &program.cwd } else { Path::new("/") });
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            program.command.pre_exec(|| {
+                libc::setsid();
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                // The daemon ignores these, which its children must not inherit.
+                for signal in [libc::SIGPIPE, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT] {
+                    libc::signal(signal, libc::SIG_DFL);
+                }
+                Ok(())
+            });
+        }
+        let pid = program.command.spawn()?.id() as i32;
+        Self::adopt(master, pid, deliver)
+    }
+
+    /// Takes over a program that runs already, as after the daemon replaced itself.
+    pub fn adopt(master: OwnedFd, pid: i32, deliver: impl Fn(FromProgram) + Send + 'static) -> io::Result<Self> {
+        let mut reader = File::from(master.try_clone()?);
+        let mut writer = File::from(master.try_clone()?);
+        std::thread::Builder::new().name(format!("pty-read-{pid}")).spawn(move || {
+            let mut buffer = vec![0; 64 << 10];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => deliver(FromProgram::Output(buffer[..read].to_vec())),
+                }
+            }
+            deliver(FromProgram::Exited(wait(pid)));
+        })?;
+        // A program that does not read holds up only its own writer.
+        let (input, typed) = flume::unbounded::<Vec<u8>>();
+        std::thread::Builder::new().name(format!("pty-write-{pid}")).spawn(move || {
+            for bytes in typed {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self { master, pid, input })
+    }
+
+    pub fn write(&self, bytes: impl Into<Vec<u8>>) {
+        let _ = self.input.send(bytes.into());
+    }
+
+    /// For clients that type without going through the daemon's core.
+    pub fn input(&self) -> flume::Sender<Vec<u8>> {
+        self.input.clone()
+    }
+
+    pub fn resize(&self, size: Size) {
+        // SAFETY: the descriptor is open and the size outlives the call.
+        unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &winsize(size)) };
+    }
+
+    /// Ends the program and everything it runs, as closing a terminal does.
+    pub fn hang_up(&self) {
+        // SAFETY: plain signals to the program's own process groups.
+        unsafe {
+            if let Some(group) = self.foreground() {
+                libc::kill(-group, libc::SIGHUP);
+            }
+            libc::kill(-self.pid, libc::SIGHUP);
+        }
+    }
+
+    /// The process group in the foreground: the shell itself at its prompt, or what it runs.
+    pub fn foreground(&self) -> Option<i32> {
+        // SAFETY: the descriptor is open.
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        (group > 0).then_some(group)
+    }
+
+    /// The descriptor, kept open across an exec for the daemon that takes over.
+    pub fn descriptor_to_keep(&self) -> io::Result<RawFd> {
+        let descriptor = self.master.as_raw_fd();
+        // SAFETY: the descriptor is open; clearing its flags only keeps it open across exec.
+        match unsafe { libc::fcntl(descriptor, libc::F_SETFD, 0) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(descriptor),
+        }
+    }
+}
+
+/// Takes a descriptor the daemon before this one kept open.
+pub fn inherited(descriptor: RawFd) -> io::Result<OwnedFd> {
+    close_on_exec(descriptor)?;
+    // SAFETY: the daemon before this one handed the descriptor over and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(descriptor) })
+}
+
+fn winsize(size: Size) -> libc::winsize {
+    libc::winsize {
+        ws_row: size.rows,
+        ws_col: size.cols,
+        ws_xpixel: (u32::from(size.cols) * size.cell.0).min(u16::MAX.into()) as u16,
+        ws_ypixel: (u32::from(size.rows) * size.cell.1).min(u16::MAX.into()) as u16,
+    }
+}
+
+fn open(size: Size) -> io::Result<(OwnedFd, OwnedFd)> {
+    let (mut master, mut slave) = (-1, -1);
+    let mut window = winsize(size);
+    // SAFETY: the pointers are valid for the call, and the descriptors it returns are owned here.
+    let opened = unsafe {
+        libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut window)
+    };
+    if opened == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openpty just returned both.
+    let pair = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    close_on_exec(master)?;
+    close_on_exec(slave)?;
+    Ok(pair)
+}
+
+fn close_on_exec(descriptor: RawFd) -> io::Result<()> {
+    // SAFETY: setting a flag on an open descriptor.
+    match unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+fn wait(pid: i32) -> i32 {
+    let mut status = 0;
+    // SAFETY: waits for this daemon's own child.
+    while unsafe { libc::waitpid(pid, &mut status, 0) } == -1 {
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return 0;
+        }
+    }
+    if libc::WIFEXITED(status) { libc::WEXITSTATUS(status) } else { 128 + libc::WTERMSIG(status) }
+}
+
+/// A process's arguments, the program first.
+pub fn arguments(pid: i32) -> Vec<String> {
+    system::arguments(pid).unwrap_or_default()
+}
+
+pub fn folder(pid: i32) -> Option<PathBuf> {
+    system::folder(pid)
+}
+
+#[cfg(target_os = "macos")]
+mod system {
+    use std::ffi::{CStr, OsStr};
+    use std::mem::{MaybeUninit, size_of};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+
+    pub fn arguments(pid: i32) -> Option<Vec<String>> {
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut buffer = vec![0u8; 256 << 10];
+        let mut size = buffer.len();
+        // SAFETY: the buffer holds `size` bytes, which the call lowers to what it wrote.
+        let read = unsafe {
+            libc::sysctl(name.as_mut_ptr(), 3, buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0)
+        };
+        if read != 0 || size < 4 {
+            return None;
+        }
+        // The count of arguments, the program's path, padding, and then each argument.
+        let count = i32::from_ne_bytes(*buffer.first_chunk::<4>()?) as usize;
+        let rest = &buffer[4..size];
+        let path_end = rest.iter().position(|byte| *byte == 0)?;
+        let start = path_end + rest[path_end..].iter().position(|byte| *byte != 0)?;
+        Some(rest[start..].split(|byte| *byte == 0).take(count).map(|a| String::from_utf8_lossy(a).into()).collect())
+    }
+
+    pub fn folder(pid: i32) -> Option<PathBuf> {
+        let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+        let size = size_of::<libc::proc_vnodepathinfo>() as i32;
+        // SAFETY: the structure is as large as the call is told.
+        let read =
+            unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
+        if read != size {
+            return None;
+        }
+        // SAFETY: the call filled the structure, whose path ends with a zero.
+        let path = unsafe { CStr::from_ptr(info.assume_init_ref().pvi_cdir.vip_path.as_ptr().cast()) };
+        (!path.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod system {
+    use std::path::PathBuf;
+
+    pub fn arguments(pid: i32) -> Option<Vec<String>> {
+        let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        Some(line.split(|byte| *byte == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into()).collect())
+    }
+
+    pub fn folder(pid: i32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+}

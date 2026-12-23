@@ -1,0 +1,4 @@
+[env]
+# script/setup puts Zig here; the terminal engine always builds optimized, since a debug build parses 30x slower.
+ZIG = { value = ".tools/zig/zig", relative = true }
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"

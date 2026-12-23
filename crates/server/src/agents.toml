@@ -1,0 +1,85 @@
+# The agents Casterm knows and how to read their state off the screen, for those that do not report it (OSC 7501).
+# `programs` are command names. `working`, `blocked` are patterns for the last lines of the screen.
+# A user's config.toml adds more under [[agents]], in the same form.
+
+[any]
+working = ['(?i)\b(esc|ctrl[+-]c)\b[^\n]{0,20}\b(to )?(interrupt|stop|cancel)\b']
+blocked = [
+  '(?i)\bdo you want to\b[^\n]*\?',
+  '(?i)\b(allow|approve|proceed|continue|overwrite)\b[^\n]{0,80}\?\s*(\[|\(|$)',
+  '[❯›>]\s*1[.)]\s+(Yes|Allow|Approve|Proceed)',
+  '(?i)\((y/n|yes/no)\)|\[(y/n|yes/no)\]',
+  '(?i)\bwaiting for (your )?(approval|confirmation|input|permission)\b',
+]
+
+[[agents]]
+name = "castro"
+programs = ["castro"]
+
+[[agents]]
+name = "claude"
+programs = ["claude"]
+resume = "claude --continue"
+
+[[agents]]
+name = "codex"
+programs = ["codex"]
+resume = "codex resume --last"
+
+[[agents]]
+name = "omp"
+programs = ["omp"]
+resume = "omp --continue"
+
+[[agents]]
+name = "pi"
+programs = ["pi"]
+resume = "pi --continue"
+
+[[agents]]
+name = "opencode"
+programs = ["opencode"]
+resume = "opencode --continue"
+
+[[agents]]
+name = "gemini"
+programs = ["gemini"]
+resume = "gemini --resume latest"
+
+[[agents]]
+name = "copilot"
+programs = ["copilot"]
+resume = "copilot --continue"
+
+[[agents]]
+name = "cursor"
+programs = ["cursor-agent"]
+resume = "cursor-agent resume"
+
+[[agents]]
+name = "aider"
+programs = ["aider"]
+
+[[agents]]
+name = "amp"
+programs = ["amp"]
+
+[[agents]]
+name = "crush"
+programs = ["crush"]
+
+[[agents]]
+name = "goose"
+programs = ["goose"]
+
+[[agents]]
+name = "droid"
+programs = ["droid"]
+
+[[agents]]
+name = "qwen"
+programs = ["qwen"]
+
+[[agents]]
+name = "kimi"
+programs = ["kimi"]

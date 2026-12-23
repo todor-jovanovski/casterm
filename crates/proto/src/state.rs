@@ -1,0 +1,171 @@
+//! The sessions, tabs and panes the daemon holds and every window shows.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{Agent, AgentState, Layout};
+
+pub type SessionId = u64;
+pub type TabId = u64;
+pub type PaneId = u64;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct State {
+    pub sessions: Vec<Session>,
+    pub panes: BTreeMap<PaneId, Pane>,
+    pub active_session: SessionId,
+    /// The last id given out; sessions, tabs and panes share one count, so an id names one thing.
+    pub last_id: u64,
+}
+
+/// A project's folder and the tabs open for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Session {
+    pub id: SessionId,
+    pub name: String,
+    pub root: PathBuf,
+    pub tabs: Vec<Tab>,
+    pub active_tab: TabId,
+    /// The checkout's branch, when the folder is in a git repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Tab {
+    pub id: TabId,
+    /// The name the user gave it; otherwise its active pane names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub layout: Layout,
+    pub active_pane: PaneId,
+    /// The pane that fills the tab for now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoomed: Option<PaneId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Pane {
+    pub id: PaneId,
+    pub content: PaneContent,
+    pub title: String,
+    pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Agent>,
+    /// The exit code of a terminal's program that ended while its pane stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited: Option<i32>,
+}
+
+/// What a pane shows. The daemon runs terminals; the window draws the rest from files and addresses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum PaneContent {
+    Terminal {
+        /// The program and its arguments; the user's shell when empty.
+        #[serde(default)]
+        command: Vec<String>,
+        /// The run configuration it runs, which names it and restarts it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+    },
+    Editor { path: PathBuf },
+    Files,
+    Git,
+    Browser { url: String },
+    Board { path: PathBuf },
+    Notes { path: PathBuf },
+    Canvas { path: PathBuf },
+    Debug,
+}
+
+impl PaneContent {
+    pub fn shell() -> Self {
+        Self::Terminal { command: Vec::new(), run: None }
+    }
+
+    pub fn is_terminal(&self) -> bool {
+        matches!(self, Self::Terminal { .. })
+    }
+
+    /// The file the pane shows, for finding a pane that already has it open.
+    pub fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Editor { path } | Self::Board { path } | Self::Notes { path } | Self::Canvas { path } => Some(path),
+            _ => None,
+        }
+    }
+}
+
+impl State {
+    pub fn next_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    pub fn session(&self, id: SessionId) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.id == id)
+    }
+
+    pub fn session_mut(&mut self, id: SessionId) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|session| session.id == id)
+    }
+
+    pub fn active(&self) -> Option<&Session> {
+        self.session(self.active_session).or_else(|| self.sessions.first())
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.sessions.iter().flat_map(|session| &session.tabs).find(|tab| tab.id == id)
+    }
+
+    pub fn tab_mut(&mut self, id: TabId) -> Option<&mut Tab> {
+        self.sessions.iter_mut().flat_map(|session| &mut session.tabs).find(|tab| tab.id == id)
+    }
+
+    /// The session and tab that hold a pane.
+    pub fn place(&self, pane: PaneId) -> Option<(SessionId, TabId)> {
+        self.sessions.iter().find_map(|session| {
+            session.tabs.iter().find(|tab| tab.layout.contains(pane)).map(|tab| (session.id, tab.id))
+        })
+    }
+
+    /// The pane the user is in.
+    pub fn focused(&self) -> Option<PaneId> {
+        let session = self.active()?;
+        session.tab(session.active_tab).map(|tab| tab.active_pane)
+    }
+
+    /// The panes whose agents want the user, the most urgent first and then the longest waiting.
+    pub fn waiting(&self) -> Vec<PaneId> {
+        let mut waiting: Vec<(&Pane, &Agent)> = self
+            .panes
+            .values()
+            .filter_map(|pane| pane.agent.as_ref().map(|agent| (pane, agent)))
+            .filter(|(_, agent)| agent.state.wants_user())
+            .collect();
+        waiting.sort_by_key(|(_, agent)| (std::cmp::Reverse(agent.state.urgency()), agent.since));
+        waiting.into_iter().map(|(pane, _)| pane.id).collect()
+    }
+
+    /// The most urgent state among some panes' agents, or none where no pane has one.
+    pub fn urgency<'a>(&self, panes: impl IntoIterator<Item = &'a PaneId>) -> Option<AgentState> {
+        panes
+            .into_iter()
+            .filter_map(|id| self.panes.get(id)?.agent.as_ref().map(|agent| agent.state))
+            .max_by_key(|state| state.urgency())
+    }
+}
+
+impl Session {
+    pub fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.tabs.iter().flat_map(|tab| tab.layout.panes()).collect()
+    }
+}
