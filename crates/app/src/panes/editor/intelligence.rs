@@ -18,6 +18,7 @@ use ropey::Rope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::places;
 use crate::search;
 use crate::window::hub::{ask, request};
 
@@ -61,7 +62,7 @@ impl Intelligence {
     }
 
     pub fn at(&self, text: &Rope, offset: usize) -> Value {
-        json!({ "position": text.offset_to_position(offset) })
+        json!({ "position": places::for_server(text, offset) })
     }
 }
 
@@ -85,14 +86,14 @@ impl CompletionProvider for Intelligence {
             None => json!({ "triggerKind": 1 }),
         };
         let answer = self.ask::<CompletionResponse>("textDocument/completion", params, cx);
-        let word = word.to_owned();
+        let (word, text) = (word.to_owned(), text.clone());
         cx.spawn(async move |_| {
             let items = match answer.await? {
                 Some(CompletionResponse::Array(items)) => items,
                 Some(CompletionResponse::List(list)) => list.items,
                 None => Vec::new(),
             };
-            Ok(CompletionResponse::Array(fitting(items, &word, place)))
+            Ok(CompletionResponse::Array(fitting(items, &word, place, &text)))
         })
     }
 
@@ -106,11 +107,22 @@ fn is_of_word(c: char) -> bool {
 }
 
 /// The completions that a word may become, of all that a server says are possible at a place, the best first.
-fn fitting(mut items: Vec<CompletionItem>, word: &str, place: Range) -> Vec<CompletionItem> {
+fn fitting(mut items: Vec<CompletionItem>, word: &str, place: Range, text: &Rope) -> Vec<CompletionItem> {
+    let shown = |range: &mut Range| *range = places::for_editor(text, *range);
     for item in &mut items {
-        // One that does not say what it replaces is for the word.
-        let new_text = item.insert_text.as_ref().unwrap_or(&item.label).clone();
-        item.text_edit.get_or_insert(CompletionTextEdit::Edit(TextEdit { range: place, new_text }));
+        match &mut item.text_edit {
+            Some(CompletionTextEdit::Edit(edit)) => shown(&mut edit.range),
+            Some(CompletionTextEdit::InsertAndReplace(edit)) => {
+                shown(&mut edit.insert);
+                shown(&mut edit.replace);
+            }
+            // One that does not say what it replaces is for the word.
+            None => {
+                let new_text = item.insert_text.as_ref().unwrap_or(&item.label).clone();
+                item.text_edit = Some(CompletionTextEdit::Edit(TextEdit { range: place, new_text }));
+            }
+        }
+        item.additional_text_edits.iter_mut().flatten().for_each(|edit| shown(&mut edit.range));
     }
     items.sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
     let names = items.iter().map(|item| item.filter_text.as_ref().unwrap_or(&item.label).as_str());
@@ -119,7 +131,11 @@ fn fitting(mut items: Vec<CompletionItem>, word: &str, place: Range) -> Vec<Comp
 
 impl HoverProvider for Intelligence {
     fn hover(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<Result<Option<Hover>>> {
-        self.ask("textDocument/hover", self.at(text, offset), cx)
+        let (asked, text) = (self.ask::<Hover>("textDocument/hover", self.at(text, offset), cx), text.clone());
+        cx.spawn(async move |_| {
+            let shown = |hover: Hover| Hover { range: hover.range.map(|it| places::for_editor(&text, it)), ..hover };
+            Ok(asked.await?.map(shown))
+        })
     }
 }
 
@@ -157,7 +173,7 @@ impl CodeActionProvider for Intelligence {
         cx: &mut App,
     ) -> Task<Result<Vec<CodeAction>>> {
         let text = state.read(cx).text().clone();
-        let place = json!({ "start": text.offset_to_position(range.start), "end": text.offset_to_position(range.end) });
+        let place = Range::new(places::for_server(&text, range.start), places::for_server(&text, range.end));
         let params = json!({ "range": place, "context": { "diagnostics": [] } });
         let answer = self.ask::<Vec<CodeActionOrCommand>>("textDocument/codeAction", params, cx);
         cx.spawn(async move |_| {

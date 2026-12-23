@@ -19,6 +19,7 @@ use gpui_kit::*;
 use super::EditorPane;
 use super::intelligence::Intelligence;
 use super::marks::{Change, DebugMarks, changes};
+use super::places;
 use crate::window::hub::{Hub, request};
 
 pub struct OpenFile {
@@ -289,7 +290,10 @@ impl TextFile {
 
     pub fn show_problems(&mut self, problems: &serde_json::Value, cx: &mut App) {
         let mut problems: Vec<lsp_types::Diagnostic> = serde_json::from_value(problems.clone()).unwrap_or_default();
-        for lsp_types::Range { start, end } in problems.iter_mut().map(|problem| &mut problem.range) {
+        let text = self.rope(cx);
+        for range in problems.iter_mut().map(|problem| &mut problem.range) {
+            *range = places::for_editor(&text, *range);
+            let lsp_types::Range { start, end } = range;
             // Something that is missing has no characters to mark, but one beside it.
             if start == end {
                 start.character = start.character.saturating_sub(1);
@@ -302,6 +306,11 @@ impl TextFile {
         self.problems = (count(lsp_types::DiagnosticSeverity::ERROR), count(lsp_types::DiagnosticSeverity::WARNING));
         self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
+            // One that is settled does not stay over the text.
+            let popover = editor.diagnostic_popover();
+            if popover.is_some_and(|shown| !problems.iter().any(|problem| problem.message == *shown.message)) {
+                editor.clear_diagnostic_popover(cx);
+            }
             if let Some(shown) = editor.diagnostics_mut() {
                 shown.reset(&text);
                 shown.extend(problems);

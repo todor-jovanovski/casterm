@@ -10,10 +10,10 @@ use anyhow::{Result, anyhow};
 use casterm_lang::path_of;
 use gpui_kit::component::input::{EditorState, RopeExt};
 use gpui_kit::*;
-use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, Position, TextEdit, WorkspaceEdit};
+use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, TextEdit, WorkspaceEdit};
 use ropey::Rope;
 
-use super::{EditorPane, read};
+use super::{EditorPane, places, read};
 
 /// Every editor pane, for edits to the files they hold.
 #[derive(Clone, Default)]
@@ -47,10 +47,10 @@ pub fn apply(edit: &WorkspaceEdit, window: &mut Window, cx: &mut App) -> Result<
     Ok(())
 }
 
-/// Edits as ranges of a text's bytes.
+/// A server's edits as ranges of a text's bytes.
 pub fn ranges(text: &Rope, edits: Vec<TextEdit>) -> Vec<(Range<usize>, String)> {
-    let place = |position: &Position| text.position_to_offset(position);
-    edits.into_iter().map(|edit| (place(&edit.range.start)..place(&edit.range.end), edit.new_text)).collect()
+    let place = |place| places::offset(text, place);
+    edits.into_iter().map(|edit| (place(edit.range.start)..place(edit.range.end), edit.new_text)).collect()
 }
 
 fn by_file(edit: &WorkspaceEdit) -> BTreeMap<PathBuf, Vec<TextEdit>> {

@@ -5,6 +5,7 @@ mod edits;
 mod file;
 mod intelligence;
 mod marks;
+mod places;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
