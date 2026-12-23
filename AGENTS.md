@@ -3,6 +3,7 @@
 Casterm is a native terminal app for working with agents: sessions, tabs and panes that outlive the window, an editor, git, a browser, a board, notes, a canvas, running and debugging, and remote control.
 It runs any agent CLI, and it is made to work best with [Castro](https://github.com/todor-jovanovski/castro), the agent workflow.
 [docs/architecture.md](docs/architecture.md) says where to change what, and why the parts are as they are.
+[docs/design.md](docs/design.md) says how the window looks and moves, and why.
 
 ## How we work
 
