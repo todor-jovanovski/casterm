@@ -113,7 +113,7 @@ impl Island {
                 .into_any_element();
         }
         let first = words.lines().next().unwrap_or_default().to_owned();
-        let widest = self.card_width(460.0, window);
+        let widest = self.line_width().min(px(460.0));
         line("note")
             .max_w(widest)
             .child(icon)

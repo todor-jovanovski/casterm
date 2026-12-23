@@ -513,7 +513,9 @@ impl Render for Find {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tones = *cx.tones();
         let asks = matches!(self.mode, Mode::Text { .. });
-        let width = px(WIDTH).min(window.viewport_size().width - px(80.0));
+        let view = window.viewport_size();
+        let width = px(WIDTH).min(view.width - px(80.0));
+        let height = HEIGHT.min(view.height - BOX - px(30.0));
         let icon = if asks { IconName::Pencil } else { IconName::Search };
         let first = h_flex()
             .h(BOX)
@@ -544,7 +546,7 @@ impl Render for Find {
                     .into_any_element()
             };
             h_flex()
-                .h(HEIGHT)
+                .h(height)
                 .items_start()
                 .border_t_1()
                 .border_color(tones.line)

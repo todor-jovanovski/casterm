@@ -125,6 +125,7 @@ impl Island {
         let (tones, is_narrow) = (*cx.tones(), self.around.room.1 < NARROW);
         let more = self.asking(state).len() - 1;
         line("asking")
+            .max_w(self.line_width())
             .child(agents::light(AgentState::Blocked, cx))
             .when(!is_narrow, |line| {
                 line.children(agent.map(|agent| div().font_weight(FontWeight::MEDIUM).child(agents::name(agent))))
@@ -199,6 +200,7 @@ impl Island {
         let agent = state.panes[&pane].agent.as_ref();
         let tones = *cx.tones();
         line("news")
+            .max_w(self.line_width())
             .children(agent.map(|agent| agents::light(agent.state, cx)))
             .children(agent.map(|agent| div().font_weight(FontWeight::MEDIUM).child(agents::name(agent))))
             .children(agent.map(|agent| {

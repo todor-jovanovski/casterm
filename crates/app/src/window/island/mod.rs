@@ -41,8 +41,9 @@ pub struct Island {
     notes: Vec<Note>,
     /// The agent that came to another state last, and when.
     news: Option<(PaneId, Instant)>,
-    /// How large what it shows is.
+    /// How large what it shows is, and where it is by now.
     size: Size<Pixels>,
+    place: Bounds<Pixels>,
     pointing: Pointing,
 }
 
@@ -67,7 +68,7 @@ enum Opened {
     Pairing(Pairing),
 }
 
-/// Whether the pointer is at the island. It has to move there: the island also grows under one that rests.
+/// Whether the pointer is at the island, and whether it is on its way there.
 #[derive(Default)]
 struct Pointing {
     is_there: bool,
@@ -162,6 +163,7 @@ impl Island {
             notes: Vec::new(),
             news: None,
             size: size(px(250.0), px(34.0)),
+            place: Bounds::default(),
             pointing: Pointing::default(),
         }
     }
@@ -236,19 +238,26 @@ impl Island {
         reasons.face()
     }
 
-    /// Whether a pointer that is over it moved, which one that rests under a growing island did not.
-    fn point(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let moved = self.pointing.last.replace(event.position) != Some(event.position);
-        if moved && !self.pointing.wants && !cx.has_active_drag() {
-            self.pointing.wants = true;
-            self.point_after(true, OPENS_AFTER, cx);
-        }
-    }
-
-    fn hover(&mut self, is_over: &bool, _: &mut Window, cx: &mut Context<Self>) {
-        if !is_over {
-            self.pointing.wants = false;
-            self.point_after(false, CLOSES_AFTER, cx);
+    /// Follows the pointer. While its card is open below the top, the island's room there still counts as the island, or
+    /// it would leave the pointer that opened it, and close again.
+    fn follow_pointer(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let has_moved = self.pointing.last.replace(at) != Some(at);
+        let (room, wide) = self.around.room;
+        let is_below = self.place.top() > px(TOP);
+        let in_room = at.y < top::HEIGHT && (px(room)..px(room + wide)).contains(&at.x);
+        let is_over = (self.place.contains(&at) || is_below && in_room) && !cx.has_active_drag();
+        match (is_over, self.pointing.is_there) {
+            (true, true) => (self.pointing.wants, self.pointing._changing) = (true, None),
+            // One that rests where the island grows has not come to it.
+            (true, false) if has_moved && !self.pointing.wants => {
+                self.pointing.wants = true;
+                self.point_after(true, OPENS_AFTER, cx);
+            }
+            (false, _) if self.pointing.wants => {
+                self.pointing.wants = false;
+                self.point_after(false, CLOSES_AFTER, cx);
+            }
+            _ => {}
         }
     }
 
@@ -277,14 +286,15 @@ impl Island {
         self.around.room.1 < TIGHT
     }
 
+    /// How wide a line may be.
+    fn line_width(&self) -> Pixels {
+        px(self.around.room.1 - BEFORE - AFTER)
+    }
+
     /// How wide a card may be.
     fn card_width(&self, most: f32, window: &Window) -> Pixels {
-        let space = if self.is_tight() {
-            f32::from(window.viewport_size().width) - 2.0 * FROM_SIDES
-        } else {
-            self.around.room.1 - BEFORE - AFTER
-        };
-        px(most.min(space))
+        let below_top = window.viewport_size().width - px(2.0 * FROM_SIDES);
+        px(most).min(if self.is_tight() { below_top } else { self.line_width() })
     }
 
     fn shape(&self, face: Face, window: &Window) -> Shape {
@@ -295,13 +305,14 @@ impl Island {
         let middle = (width + if self.around.is_beside { f32::from(sidebar::WIDTH) } else { 0.0 }) / 2.0;
         let half = f32::from(self.size.width) / 2.0;
         let (room, wide) = self.around.room;
-        let (low, high) = if is_below {
+        let is_over = matches!(face, Face::Opened | Face::Above);
+        let (low, high) = if is_below || is_over {
             (FROM_SIDES + half, width - FROM_SIDES - half)
         } else {
             (room + BEFORE + half, room + wide - AFTER - half)
         };
         Shape {
-            center: if matches!(face, Face::Opened | Face::Above) { middle } else { middle.min(high).max(low) },
+            center: middle.min(high).max(low),
             top: if is_below { BELOW_TOP } else { TOP },
             size: self.size,
             corner: if is_card || face == Face::Opened { 21.0 } else { 17.0 },
@@ -381,8 +392,6 @@ impl Render for Island {
             .shadow(light::around_island(&shines, is_card, cx))
             // While something is dragged the pointer goes through it.
             .when(!cx.has_active_drag(), |island| island.occlude())
-            .on_mouse_move(cx.listener(Self::point))
-            .on_hover(cx.listener(Self::hover))
             .child(
                 div()
                     .size_full()
@@ -393,12 +402,15 @@ impl Render for Island {
                     .items_start()
                     .child(content),
             );
-        // Where it was pointed at stays part of it, or it would leave the pointer and close again.
-        let bridge = (shape.top == BELOW_TOP && self.pointing.is_there).then(|| {
-            let (x, wide) = self.around.room;
-            let room = Bounds::new(point(px(x), px(0.0)), size(px(wide), top::HEIGHT));
-            placed(room).id("bridge").on_mouse_move(cx.listener(Self::keep)).on_hover(cx.listener(Self::hover))
-        });
+        self.place = bounds;
+        let this = cx.weak_entity();
+        let follows = move |_: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = this.update(cx, |this, cx| this.follow_pointer(event.position, cx));
+                }
+            });
+        };
         div()
             .absolute()
             .inset_0()
@@ -409,18 +421,12 @@ impl Render for Island {
                     away.on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close(window, cx))),
                 )
             })
-            .children(bridge)
             .child(island)
+            .child(canvas(|_, _, _| (), follows).absolute().size_0())
     }
 }
 
 impl Island {
-    /// The pointer is where the island was before its card opened elsewhere.
-    fn keep(&mut self, _: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.pointing.wants = true;
-        self.pointing._changing = None;
-    }
-
     fn render_face(&mut self, face: Face, state: &State, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match face {
             Face::Opened => match &self.opened {
