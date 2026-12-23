@@ -44,6 +44,9 @@ pub struct CheckedFile {
     /// Why there may be more to know.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Why it was not checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -52,7 +55,9 @@ pub struct Problem {
     column: u32,
     severity: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<String>,
     /// The line's.
     text: String,
@@ -171,6 +176,7 @@ pub fn checked(files: Vec<CheckedFile>) -> Checked {
             format!("{path}:{line}:{column}: {severity}: {message}{code}")
         }));
         lines.extend(file.note.as_ref().map(|note| format!("{path}: {note}")));
+        lines.extend(file.error.as_ref().map(|error| format!("{path}: not checked: {error}")));
     }
     Checked { text: if lines.is_empty() { "No problems".into() } else { lines.join("\n") }, files }
 }

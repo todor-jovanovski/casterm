@@ -137,6 +137,9 @@ impl Languages {
         if let Some(held) = lock(&self.0.held).get(path) {
             return Ok(held.to_string());
         }
+        if !path.exists() {
+            bail!("{} does not exist", path.display());
+        }
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
     }
 
@@ -353,8 +356,8 @@ impl Languages {
     async fn check(&self, path: &Path, wait: Duration) -> Result<CheckedFile> {
         match twice(|| self.problems(path, wait)).await {
             Err(error) if !error.is::<Loading>() => {
-                let note = Some(format!("not checked: {error:#}"));
-                Ok(CheckedFile { path: path.to_owned(), problems: Vec::new(), note })
+                let error = Some(format!("{error:#}"));
+                Ok(CheckedFile { path: path.to_owned(), problems: Vec::new(), note: None, error })
             }
             checked => checked,
         }
@@ -383,7 +386,7 @@ impl Languages {
         problems.dedup_by(|a, b| a.is_same(b));
         notes.extend(failed.iter().map(|error| format!("{error:#}")));
         let note = Some(notes.join(", ")).filter(|note| !note.is_empty());
-        Ok(CheckedFile { path: path.to_owned(), problems, note })
+        Ok(CheckedFile { path: path.to_owned(), problems, note, error: None })
     }
 
     /// A file's text as its project formats it.
