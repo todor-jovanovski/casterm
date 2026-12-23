@@ -447,7 +447,7 @@ impl Server {
             Err(_) => self.close(path),
             Ok(now) if known == Some(Some(now)) => {}
             Ok(now) => {
-                if let Ok(text) = std::fs::read_to_string(path) {
+                if let Some((text, _)) = std::fs::read(path).ok().and_then(|bytes| crate::text::read(&bytes)) {
                     self.has_text(path, &text, Some(now));
                 }
             }

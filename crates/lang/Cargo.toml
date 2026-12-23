@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 casterm-proto.workspace = true
+encoding_rs.workspace = true
 futures.workspace = true
 notify.workspace = true
 regex.workspace = true

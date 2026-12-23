@@ -6,6 +6,7 @@
 mod debugger;
 mod languages;
 pub mod runs;
+pub mod text;
 mod tools;
 mod wire;
 

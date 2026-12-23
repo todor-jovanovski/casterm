@@ -140,7 +140,8 @@ impl Languages {
         if !path.exists() {
             bail!("{} does not exist", path.display());
         }
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+        let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        crate::text::read(&bytes).map(|(text, _)| text).with_context(|| format!("{} is no text file", path.display()))
     }
 
     /// Takes an editor's text for a file, or that it closed the file. What is asked from here on is about this text.

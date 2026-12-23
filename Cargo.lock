@@ -1093,6 +1093,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "similar",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.22+spec-1.1.0",
  "url",
@@ -1104,6 +1105,7 @@ name = "casterm-git"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "similar",
  "tempfile",
 ]
 
@@ -1113,6 +1115,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "casterm-proto",
+ "encoding_rs",
  "futures",
  "notify",
  "regex",
