@@ -25,6 +25,8 @@ pub struct ReviewPane {
     patch: Patch,
     /// Every change in the files, as file, hunk and lines, which its mark in the gutter counts.
     changes: Vec<(usize, usize, Range<usize>)>,
+    /// How often they were read, so that a click on what was there before does nothing.
+    reading: usize,
     left_out: Vec<(String, u64)>,
     /// What was reverted here, the last at the end.
     reverted: Vec<Done>,
@@ -79,6 +81,7 @@ impl ReviewPane {
             review,
             patch,
             changes: Vec::new(),
+            reading: 0,
             left_out: Vec::new(),
             reverted: Vec::new(),
             empty: Some("Reading what changed".into()),
@@ -99,7 +102,9 @@ impl ReviewPane {
         let review = self.review.clone();
         let reading = cx.background_spawn(async move {
             let Changed { diff, left_out } = review.read()?;
-            anyhow::Ok((DiffFile::parse(&diff)?, parse_diff(&diff), diff, left_out))
+            let (shown, files) = (DiffFile::parse(&diff)?, parse_diff(&diff));
+            anyhow::ensure!(shown.len() == files.len(), "git's diff is not to be understood");
+            anyhow::Ok((shown, files, diff, left_out))
         });
         self._load = cx.spawn(async move |this, cx| {
             let read = reading.await;
@@ -108,6 +113,7 @@ impl ReviewPane {
                     Ok((shown, files, diff, left_out)) => {
                         this.empty = files.is_empty().then(|| "Nothing is different".into());
                         this.changes = all_changes(&files);
+                        this.reading += 1;
                         this.left_out = left_out;
                         this.patch.show(diff, files, shown, cx);
                     }
@@ -306,7 +312,7 @@ impl ReviewPane {
                 let lines = count(&self.patch.files[file], &range);
                 (lines > 0).then(|| (range.path().clone(), range, lines))
             });
-        let (marked, headed) = (cx.entity(), cx.entity());
+        let (marked, headed, reading) = (cx.entity(), cx.entity(), self.reading);
         Diff::new(&self.patch.view)
             .size_full()
             .border_0()
@@ -320,7 +326,13 @@ impl ReviewPane {
                 icon_button("revert", icon, marker.label().clone())
                     .text_color(color)
                     .disabled(is_gone)
-                    .on_click(move |_, _, cx| this.update(cx, |this, cx| this.revert_change(index, cx)))
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| {
+                            if this.reading == reading {
+                                this.revert_change(index, cx);
+                            }
+                        });
+                    })
                     .into_any_element()
             })
             .render_header_suffix(move |file, _, _| {

@@ -53,7 +53,7 @@ impl Repo {
 impl Review {
     /// Reads what changed, files that git does not track yet included.
     pub fn read(&self) -> Result<Changed> {
-        const DIFF: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+        const DIFF: [&str; 5] = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--submodule=short"];
         if let Some(to) = &self.to {
             let diff = self.repo.run(&[&DIFF[..], &[&self.base, to, "--"]].concat())?;
             return Ok(Changed { diff, left_out: Vec::new() });

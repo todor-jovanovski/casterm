@@ -85,8 +85,9 @@ impl Patch {
 
     /// Puts the selected lines with their place into the prompt of the agent nearest to a pane, and goes there.
     pub fn tell_agent(&self, pane: PaneId, cx: &mut App) {
-        let Some((file, range)) = self.selected(cx) else { return };
-        let (path, text) = (&self.files[file].path, self.view.read(cx).selected_text(cx));
+        let view = self.view.read(cx);
+        let Some(range) = view.selected_lines() else { return };
+        let (path, text) = (range.path(), view.selected_text(cx));
         let place = match (range.side(), range.end_side()) {
             (DiffSide::Modified, DiffSide::Modified) if range.start() == range.end() => format!(":{}", range.start()),
             (DiffSide::Modified, DiffSide::Modified) => format!(":{}-{}", range.start(), range.end()),

@@ -152,6 +152,9 @@ impl Marks {
         let new: Vec<&str> = now.split('\n').collect();
         let (mut highlighter, mut width) = (None, known.width.get());
         let mut gone = |rows: &Range<usize>| {
+            if rows.is_empty() {
+                return Default::default();
+            }
             if let Some(known) = known.changes.iter().find(|change| change.old == *rows) {
                 return (known.gone.clone(), known.height.clone());
             }

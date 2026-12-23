@@ -22,6 +22,12 @@ pub(crate) struct Proposal {
 
 const MOST_REVERTS: usize = 500;
 
+/// A commit as people read it: by its name, or by the start of its hash.
+fn short(commit: &str) -> &str {
+    let is_hash = commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if is_hash { &commit[..10] } else { commit }
+}
+
 /// What an agent's conversation goes by: its own name for it, or its pane.
 fn conversation(name: Option<String>, pane: Option<PaneId>) -> String {
     name.or_else(|| pane.map(|pane| pane.to_string())).unwrap_or_default()
@@ -36,8 +42,8 @@ impl Core {
             let read = move || {
                 let repo = Repo::at(&folder)?;
                 let title = title.unwrap_or_else(|| match &to {
-                    Some(to) => format!("{base} to {to}"),
-                    None => format!("since {base}"),
+                    Some(to) => format!("{} to {}", short(&base), short(to)),
+                    None => format!("since {}", short(&base)),
                 });
                 let (base, to) = (repo.start_of(&base)?, to.map(|to| repo.start_of(&to)).transpose()?);
                 let content = PaneContent::Review { base, to, conversation: conversation(name, pane) };

@@ -99,7 +99,7 @@ impl GitPane {
         let staged = self.on_side(true).count();
         let label = match (self.amend, staged) {
             (true, _) => "Amend".to_owned(),
-            (false, 0) => "Commit everything".to_owned(),
+            (false, 0) => "Commit all".to_owned(),
             (false, count) => format!("Commit {count}"),
         };
         h_flex()
@@ -193,7 +193,9 @@ impl GitPane {
 
     fn render_change(&self, change: &Change, staged: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let kind = if staged { change.staged } else { change.unstaged }.unwrap_or(ChangeKind::Modified);
-        let (folder, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
+        // Another repository in this one is a folder, which ends with a slash.
+        let shown = change.path.trim_end_matches('/');
+        let (folder, name) = shown.rsplit_once('/').unwrap_or(("", shown));
         let active = self.selected.as_ref().is_some_and(|(path, side)| *path == change.path && *side == staged);
         let group = SharedString::from(format!("change-{staged}-{}", change.path));
         let (path, moved, doomed) = (change.path.clone(), change.path.clone(), change.path.clone());

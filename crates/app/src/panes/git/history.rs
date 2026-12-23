@@ -195,9 +195,7 @@ fn with_commit_menu(row: Stateful<Div>, commit: &Commit, cx: &mut Context<GitPan
         }))
         .item(PopupMenuItem::new("Review what changed since").on_click(move |_, _, cx| {
             let (pane, cwd) = (review.read(cx).pane, review.read(cx).repo.root.clone());
-            let title = Some(format!("since {}", &since[..since.len().min(10)]));
-            let wanted =
-                NewReview { base: since.clone(), title, pane: Some(pane), cwd: Some(cwd), ..NewReview::default() };
+            let wanted = NewReview { base: since.clone(), pane: Some(pane), cwd: Some(cwd), ..NewReview::default() };
             request(Request::Review(wanted), cx);
         }))
         .item(run("Cherry-pick", &["cherry-pick"]))
