@@ -13,7 +13,13 @@ if [[ -o interactive && -z "$CASTERM_SHELL_MARKS" ]]; then
   autoload -Uz add-zsh-hook
   _casterm_precmd() {
     local code=$?
-    [[ -n "$_casterm_running" ]] && print -nr -- $'\e]133;D;'"$code"$'\a'
+    if [[ -n "$_casterm_running" ]]; then
+      print -nr -- $'\e]133;D;'"$code"$'\a'
+      # A program that was killed could not give back the keyboard, the mouse, the screen and the cursor.
+      print -nr -- $'\e[<99u\e[?47l\e[<99u\e[>4;0m\e[?1000;1002;1003;1004;1006l\e[?25h'
+      (( code > 128 )) && stty "$_casterm_tty" 2>/dev/null
+    fi
+    : ${_casterm_tty:=$(stty -g 2>/dev/null)}
     unset _casterm_running
     print -nr -- $'\e]133;A\a'
   }
