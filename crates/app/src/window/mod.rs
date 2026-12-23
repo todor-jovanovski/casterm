@@ -98,6 +98,8 @@ fn watch_config(hub: &Entity<Hub>, cx: &mut App) {
     .detach();
 }
 
+pub use sidebar::elapsed;
+
 /// The text size of the window's own words.
 pub fn interface_size(cx: &App) -> Pixels {
     cx.theme().font_size

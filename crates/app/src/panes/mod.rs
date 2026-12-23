@@ -4,6 +4,7 @@ pub mod board;
 pub mod debugger;
 pub mod editor;
 pub mod files;
+pub mod git;
 pub mod notes;
 pub mod terminal;
 
@@ -43,6 +44,11 @@ impl PaneView {
             PaneContent::Files => {
                 let root = casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
                 let view = cx.new(|cx| files::FilesPane::new(pane.id, root, hub.clone(), cx));
+                Self::of(view, content, cx)
+            }
+            PaneContent::Git => {
+                let root = casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
+                let view = cx.new(|cx| git::GitPane::new(root, hub.clone(), window, cx));
                 Self::of(view, content, cx)
             }
             PaneContent::Notes { path } => {
