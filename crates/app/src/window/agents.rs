@@ -1,48 +1,73 @@
-//! How an agent's state looks, the same wherever it shows.
+//! How an agent's state looks, the same wherever it shows: a light, whose color says what its way of burning says again.
 
-use casterm_proto::AgentState;
-use gpui_kit::component::ActiveTheme;
+use std::f32::consts::TAU;
+use std::sync::LazyLock;
+use std::time::Instant;
+
+use casterm_proto::{Agent, AgentState};
 use gpui_kit::*;
 
-use super::theme::ActiveTones;
+use super::light::glow;
+use super::theme::{ActiveTones, Lamp};
 
-/// Braille dots that turn, as agents themselves show work.
-const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠇"];
+/// How long a light takes to go down and come back while an agent works.
+const BREATH: f32 = 3.4;
 
-pub fn color(state: AgentState, cx: &App) -> Hsla {
+/// The light of a state; none where an agent is idle.
+pub fn lamp(state: AgentState, cx: &App) -> Option<Lamp<Hsla>> {
+    let tones = cx.tones();
     match state {
-        AgentState::Blocked => cx.theme().warning,
-        AgentState::Failed => cx.theme().danger,
-        AgentState::Done => cx.theme().success,
-        AgentState::Working => cx.theme().info,
-        AgentState::Idle => cx.tones().ink.faint,
+        AgentState::Blocked => Some(tones.asks),
+        AgentState::Failed => Some(tones.failed),
+        AgentState::Done => Some(tones.done),
+        AgentState::Working => Some(tones.works),
+        AgentState::Idle => None,
     }
 }
 
+/// An agent's name as its makers write it.
+pub fn name(agent: &Agent) -> SharedString {
+    let mut letters = agent.name.chars();
+    let first = letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>());
+    first.unwrap_or_default().into()
+}
+
 /// An agent's own words about its state, or its state in words.
-pub fn words(state: AgentState, message: Option<&str>) -> SharedString {
-    if let Some(message) = message.filter(|_| state != AgentState::Idle) {
-        return message.to_owned().into();
+pub fn words(agent: &Agent) -> SharedString {
+    if let Some(message) = agent.message.as_ref().filter(|_| agent.state != AgentState::Idle) {
+        return message.clone().into();
     }
-    match state {
-        AgentState::Idle => "idle",
-        AgentState::Working => "working",
-        AgentState::Blocked => "waits for you",
-        AgentState::Done => "done",
-        AgentState::Failed => "failed",
+    match agent.state {
+        AgentState::Idle => "Idle",
+        AgentState::Working => "Working",
+        AgentState::Blocked => "Asks you something",
+        AgentState::Done => "Done",
+        AgentState::Failed => "Failed",
     }
     .into()
 }
 
-pub fn dot(state: AgentState, cx: &App) -> Div {
-    div().flex_none().size(px(7.0)).rounded_full().bg(color(state, cx))
+/// A state as a light: one that asks has a wide glow, one that works breathes, and one that is idle is not lit.
+pub fn light(state: AgentState, cx: &App) -> Div {
+    let light = div().flex_none().size(px(8.0)).rounded_full();
+    let Some(lamp) = lamp(state, cx) else {
+        return light.border_1().border_color(cx.tones().cool.faint);
+    };
+    let around = if state == AgentState::Blocked {
+        glow(lamp.light.opacity(0.46), 5.5, 2.0)
+    } else {
+        glow(lamp.light.opacity(0.48), 4.0, 1.0)
+    };
+    let burns = if state == AgentState::Working { breath(cx) } else { 1.0 };
+    light.bg(lamp.light).shadow(vec![around]).opacity(burns)
 }
 
-/// A state as a mark: a spinner while it works, which turns with `tick`, and a dot otherwise.
-pub fn mark(state: AgentState, tick: usize, cx: &App) -> Div {
-    let mark = div().flex_none().w(px(10.0)).flex().items_center().justify_center();
-    match state {
-        AgentState::Working => mark.text_color(color(state, cx)).child(SPINNER[tick % SPINNER.len()]),
-        _ => mark.child(dot(state, cx)),
+/// How bright a light is that breathes, which all do as one.
+fn breath(cx: &App) -> f32 {
+    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    if cx.reduce_motion() {
+        return 1.0;
     }
+    let seconds = BEGAN.elapsed().as_secs_f32() % BREATH;
+    0.725 + 0.275 * (seconds / BREATH * TAU).cos()
 }

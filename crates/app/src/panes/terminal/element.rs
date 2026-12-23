@@ -13,6 +13,7 @@ use super::typing::TextInput;
 use super::{TerminalView, shapes};
 use crate::window::config::Config;
 use crate::window::text_scale::TextScale;
+use crate::window::theme::terminal_colors;
 
 /// A cell's size in the window, a whole number of device pixels so every column is as wide as the next.
 pub struct Metrics {
@@ -48,6 +49,9 @@ pub struct TerminalElement {
 
 pub struct Prepared {
     metrics: Metrics,
+    /// What text without a color of its own is drawn in, which says whether the pane is in the light, and the color
+    /// programs know it by.
+    plain: (Hsla, Rgb),
     grid: Bounds<Pixels>,
     hitbox: Hitbox,
 }
@@ -90,7 +94,9 @@ impl Element for TerminalElement {
             size: size(bounds.size.width - PADDING * 2.0, bounds.size.height - PADDING * 1.5),
         };
         self.view.update(cx, |view, _| view.fit(grid, &metrics, window.scale_factor()));
-        Prepared { metrics, grid, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
+        let [r, g, b] = terminal_colors(cx).foreground;
+        let plain = (window.text_style().color, Rgb { r, g, b });
+        Prepared { metrics, plain, grid, hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal) }
     }
 
     fn paint(
@@ -177,7 +183,7 @@ fn paint_line(at: &Prepared, row: usize, line: &Line, window: &mut Window, cx: &
 }
 
 fn paint_run(at: &Prepared, row: usize, run: &Run, window: &mut Window, cx: &mut App) {
-    let mut ink = color(run.style.color);
+    let mut ink = if run.style.color == at.plain.1 { at.plain.0 } else { color(run.style.color) };
     if run.style.faint {
         ink.a *= 0.6;
     }

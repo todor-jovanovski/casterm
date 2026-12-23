@@ -285,7 +285,6 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .bg(cx.theme().background)
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::copy))

@@ -1,7 +1,7 @@
 //! The session's tabs in this window, in its title bar.
 
 use casterm_proto::request::{Kind, Open};
-use casterm_proto::{AgentState, PaneId, Request, State, Tab, TabId};
+use casterm_proto::{PaneId, Request, State, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
@@ -119,10 +119,10 @@ impl Workspace {
         let title = SharedString::from(title(tab, &state));
         let failed = pane.exited.is_some_and(|code| code != 0);
         let mark = match state.urgency(&panes) {
-            Some(state) => agents::mark(state, self.tick, cx).into_any_element(),
+            Some(state) => agents::light(state, cx).into_any_element(),
             None => {
                 let icon = Icon::new(panes::icon(&pane.content)).xsmall();
-                let icon = if failed { icon.text_color(agents::color(AgentState::Failed, cx)) } else { icon };
+                let icon = if failed { icon.text_color(cx.theme().danger) } else { icon };
                 icon.into_any_element()
             }
         };
@@ -142,8 +142,9 @@ impl Workspace {
             .child(mark)
             .child(div().truncate().child(title.clone()))
             .children(
-                (panes.len() > 1)
-                    .then(|| div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(panes.len().to_string())),
+                (panes.len() > 1).then(|| {
+                    div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(panes.len().to_string())
+                }),
             )
             .child(div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
                 icon_button("close", IconName::X, "Close tab").on_click(cx.listener(move |this, _, _, cx| {

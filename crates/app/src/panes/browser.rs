@@ -9,11 +9,14 @@ use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use wry::WebViewExtMacOS as _;
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
 use crate::ui::icon_button;
 use crate::window::commands::{BROWSER, Redo, SelectAll, Undo};
 use crate::window::hub::{fail, request};
+use crate::window::tiles::CORNER;
 use crate::window::windows;
 
 pub struct BrowserPane {
@@ -23,6 +26,8 @@ pub struct BrowserPane {
     url: String,
     title: String,
     loading: bool,
+    /// How much of the page shows, which is less in the shade.
+    shown: f32,
     focus: FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -70,7 +75,10 @@ impl BrowserPane {
                 NewWindowResponse::Deny
             });
         let page = match WebView::build(builder, window, cx) {
-            Ok(page) => Some(cx.new(|_| page)),
+            Ok(page) => {
+                round(page.raw());
+                Some(cx.new(|_| page))
+            }
             Err(error) => {
                 fail(format!("The browser does not start: {error}"), cx);
                 None
@@ -101,6 +109,7 @@ impl BrowserPane {
             url: String::new(),
             title: String::new(),
             loading: false,
+            shown: 1.0,
             focus,
             _subscriptions: [entered, focused],
         };
@@ -146,6 +155,15 @@ impl BrowserPane {
                     if visible { page.show() } else { page.hide() }
                 }
             });
+        }
+    }
+
+    /// Lets some of the pane show through the page, as the window does itself with what it draws in the shade.
+    pub fn dim(&mut self, shown: f32, cx: &App) {
+        if let Some(page) = self.page.as_ref().filter(|_| self.shown != shown) {
+            self.shown = shown;
+            #[cfg(target_os = "macos")]
+            page.read(cx).raw().webview().setAlphaValue(shown.into());
         }
     }
 
@@ -245,6 +263,22 @@ impl BrowserPane {
         }
     }
 }
+
+/// Gives a page the lower corners of the pane it fills.
+#[cfg(target_os = "macos")]
+fn round(page: &wry::WebView) {
+    use objc2_quartz_core::CACornerMask;
+    let view = page.webview();
+    view.setWantsLayer(true);
+    if let Some(layer) = view.layer() {
+        layer.setCornerRadius(f32::from(CORNER).into());
+        layer.setMaskedCorners(CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner);
+        layer.setMasksToBounds(true);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn round(_: &wry::WebView) {}
 
 /// Has the page do something, if its pane is still there.
 async fn ask<T: 'static>(

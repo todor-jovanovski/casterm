@@ -40,6 +40,11 @@ pub struct Tones {
     pub ink: Inks<Hsla>,
     /// Words in the shade and on the ground.
     pub cool: Inks<Hsla>,
+    /// What programs write without a color of their own, in the light.
+    pub plain: Hsla,
+    /// The light the user's pane lies in, and what a thing hides of it.
+    pub shine: Hsla,
+    pub shadow: Hsla,
     pub asks: Lamp<Hsla>,
     pub works: Lamp<Hsla>,
     pub done: Lamp<Hsla>,
@@ -153,6 +158,9 @@ impl Palette {
             raised: self.floats().into(),
             ink: light.ink.map(Into::into),
             cool: light.cool.map(Into::into),
+            plain: self.text.into(),
+            shine: rgb(if dark { 0xffd0b0 } else { 0xfff7d9 }).into(),
+            shadow: rgba(if dark { 0x02030c8c } else { 0x57608b4d }).into(),
             asks: light.asks.map(Into::into),
             works: light.works.map(Into::into),
             done: light.done.map(Into::into),
@@ -249,6 +257,8 @@ impl Palette {
         let mut colors: Map<String, Value> = [
             ("editor.foreground", text.hex()),
             ("editor.background", light.lit.below.hex()),
+            // The light falls on it as on the rest of the pane.
+            ("editor.gutter.background", "#00000000".to_owned()),
             ("editor.active_line.background", faded(veil(self.is_dark()), 0.045)),
             ("editor.line_number", hues.number.hex()),
             ("editor.active_line_number", light.ink.soft.hex()),

@@ -143,7 +143,9 @@ impl Palette {
         let in_light = |color: Color, least| color.legible_on(lit.above, least).legible_on(lit.below, least);
         // The ground and the shade have the same words.
         let in_shade = |color: Color, least| {
-            [ground.above, ground.below, shade.above, shade.below].iter().fold(color, |it, on| it.legible_on(*on, least))
+            [ground.above, ground.below, shade.above, shade.below]
+                .iter()
+                .fold(color, |it, on| it.legible_on(*on, least))
         };
         let lamp = |light: Color| Lamp { light, ink: in_light(light, READABLE) };
         Light {

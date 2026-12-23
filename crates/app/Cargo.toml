@@ -51,6 +51,11 @@ gpui-kit = { workspace = true, features = [
 gpui-webview.workspace = true
 wry.workspace = true
 
+# What a web page needs to lie in its pane like everything else, as the system draws it.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit.workspace = true
+objc2-quartz-core.workspace = true
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

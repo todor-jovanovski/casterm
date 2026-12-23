@@ -115,7 +115,7 @@ impl Workspace {
                         .map(|branch| div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(branch)),
                 ),
             )
-            .children(urgent.map(|state| agents::mark(state, self.tick, cx)))
+            .children(urgent.map(|state| agents::light(state, cx)))
             .context_menu(move |menu, _, _| {
                 let this = this.clone();
                 let rename = PopupMenuItem::new("Rename").on_click(move |_, _, cx| rename_session(id, cx));
@@ -136,7 +136,7 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .choice(None, cx)
                 .on_click(move |_, _, cx| windows::go_to(pane, cx))
-                .child(agents::mark(agent.state, self.tick, cx))
+                .child(agents::light(agent.state, cx))
                 .child(div().flex_none().text_color(cx.theme().foreground).child(agent.name.clone()))
                 .child(div().truncate().child(agent.message.clone().unwrap_or(title)));
             Some(row)
@@ -146,7 +146,7 @@ impl Workspace {
 }
 
 fn render_waiting(pane: PaneId, agent: &Agent, session: &str, cx: &App) -> impl IntoElement + use<> {
-    let color = agents::color(agent.state, cx);
+    let color = agents::lamp(agent.state, cx).map_or(cx.tones().cool.faint, |lamp| lamp.light);
     v_flex()
         .id(("waiting", pane))
         .px_2()
@@ -160,18 +160,12 @@ fn render_waiting(pane: PaneId, agent: &Agent, session: &str, cx: &App) -> impl 
         .child(
             h_flex()
                 .gap_1p5()
-                .child(agents::dot(agent.state, cx))
+                .child(agents::light(agent.state, cx))
                 .child(div().font_weight(FontWeight::MEDIUM).child(agent.name.clone()))
                 .child(div().flex_1().truncate().text_color(cx.theme().muted_foreground).child(session.to_owned()))
                 .child(div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(elapsed(agent.since))),
         )
-        .child(
-            div()
-                .text_xs()
-                .line_clamp(2)
-                .text_color(cx.theme().muted_foreground)
-                .child(agents::words(agent.state, agent.message.as_deref())),
-        )
+        .child(div().text_xs().line_clamp(2).text_color(cx.theme().muted_foreground).child(agents::words(agent)))
 }
 
 /// A session's first letter on a tile, in a color its name keeps.

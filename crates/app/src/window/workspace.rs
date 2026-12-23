@@ -19,7 +19,7 @@ use super::remote::Pairing;
 use super::tab_bar;
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
-use super::tiles::{Resizing, SplitBounds};
+use super::tiles::{Drawn, GAP, Resizing};
 use super::windows;
 use crate::panes::browser::BrowserPane;
 use crate::panes::editor::EditorPane;
@@ -35,21 +35,23 @@ pub struct Workspace {
     pub palette: Option<Entity<Palette>>,
     pub pairing: Option<Pairing>,
     pub sidebar: bool,
+    pub drawn: Drawn,
     pub resizing: Option<Resizing>,
-    pub splits: SplitBounds,
+    /// The pane that was picked up last, and where it would go now.
+    pub held: Option<PaneId>,
     pub drop_side: Option<(PaneId, Side)>,
     /// The pane the window's focus last followed the tab's to.
     focused: Option<PaneId>,
     focus: FocusHandle,
     /// The tab it showed last in each session.
     been: HashMap<SessionId, TabId>,
-    /// Advances while agents work, for their spinners.
-    pub tick: usize,
-    ticking: bool,
+    /// Whether the window is drawn again and again, for the lights of agents that work.
+    breathes: bool,
     _subscriptions: [Subscription; 6],
 }
 
-const SPIN: Duration = Duration::from_millis(120);
+/// How often lights that breathe are drawn: they change too slowly for more to be seen.
+const BREATHES_EVERY: Duration = Duration::from_millis(66);
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -77,14 +79,14 @@ impl Workspace {
             palette: None,
             pairing: None,
             sidebar: true,
+            drawn: Drawn::default(),
             resizing: None,
-            splits: SplitBounds::default(),
+            held: None,
             drop_side: None,
             focused: None,
             focus,
             been: HashMap::new(),
-            tick: 0,
-            ticking: false,
+            breathes: false,
             _subscriptions: subscriptions,
         }
     }
@@ -208,8 +210,8 @@ impl Workspace {
             stays
         });
         self.focus_watches.retain(|id, _| state.panes.contains_key(id));
-        if state.is_busy() && !self.ticking {
-            self.spin(cx);
+        if state.is_busy() && !self.breathes && !cx.reduce_motion() {
+            self.breathe(cx);
         }
         if let Some((session, tab)) = self.here(&state, cx) {
             self.been.insert(session.id, tab.id);
@@ -241,17 +243,16 @@ impl Workspace {
         self.follow_focus(window, cx);
     }
 
-    /// Advances the spinners while any agent works, and stops with the last one.
-    fn spin(&mut self, cx: &mut Context<Self>) {
-        self.ticking = true;
+    /// Draws the window anew while any agent works, and stops with the last one.
+    fn breathe(&mut self, cx: &mut Context<Self>) {
+        self.breathes = true;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(SPIN).await;
+                cx.background_executor().timer(BREATHES_EVERY).await;
                 let goes_on = this.update(cx, |this, cx| {
-                    this.tick = this.tick.wrapping_add(1);
-                    this.ticking = state(cx).is_busy();
+                    this.breathes = state(cx).is_busy();
                     cx.notify();
-                    this.ticking
+                    this.breathes
                 });
                 if !goes_on.unwrap_or(false) {
                     break;
@@ -571,7 +572,10 @@ impl Render for Workspace {
         let tab = self.here(&state, cx).map(|(_, tab)| tab);
         let shown = tab.map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
-        let tiles = tab.map(|tab| self.render_tiles(tab, window, cx));
+        let view = window.viewport_size();
+        let left = if self.sidebar { px(244.0) } else { GAP };
+        let space = Bounds::from_corners(point(left, px(42.0)), point(view.width - GAP, view.height - px(26.0)));
+        let tiles = tab.map(|tab| self.render_tiles(tab, space, window, cx));
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
         let tab_bar = self.render_tab_bar(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
@@ -582,18 +586,16 @@ impl Render for Workspace {
             .size_full()
             .relative()
             .bg(cx.tones().ground.paint())
-            .text_color(cx.theme().foreground)
+            .text_color(cx.tones().cool.text)
             .text_size(cx.theme().font_size)
+            .children(tiles)
             .child(
-                h_flex().size_full().items_start().children(sidebar).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(tab_bar)
-                        .child(div().flex_1().min_h_0().children(tiles))
-                        .child(status_bar),
-                ),
+                h_flex()
+                    .absolute()
+                    .size_full()
+                    .items_start()
+                    .children(sidebar)
+                    .child(v_flex().flex_1().min_w_0().h_full().child(tab_bar).child(div().flex_1()).child(status_bar)),
             )
             // Deferred, so they are drawn over web pages too.
             .children(self.render_remote(cx).map(|card| deferred(card).with_priority(1)))

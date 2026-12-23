@@ -36,6 +36,8 @@ lsp-types = "0.97"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 notify = "9"
 nucleo-matcher = "0.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer"] }
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"

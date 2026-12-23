@@ -1089,6 +1089,8 @@ dependencies = [
  "lsp-types",
  "notify",
  "nucleo-matcher",
+ "objc2-app-kit 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "ropey",
  "schemars",
  "serde",
