@@ -11,7 +11,7 @@ use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::screen::Screen;
 use libghostty_vt::search::Search;
 use libghostty_vt::selection::Selection;
-use libghostty_vt::selection::gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
+use libghostty_vt::selection::gesture::{Behavior, Behaviors, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
 use libghostty_vt::snapshot::Decoder;
 use libghostty_vt::terminal::{CompressionMode, CompressionResult, ScrollViewport};
 use libghostty_vt::{key, mouse};
@@ -33,7 +33,6 @@ pub struct Engine {
     drag: DragEvent<'static>,
     release: ReleaseEvent<'static>,
     search: Option<Search<'static>>,
-    started: Instant,
     held_since: Option<Instant>,
     pub(crate) size: Size,
 }
@@ -78,7 +77,6 @@ impl Engine {
             drag: DragEvent::new()?,
             release: ReleaseEvent::new()?,
             search: None,
-            started: Instant::now(),
             held_since: None,
             size,
         };
@@ -239,13 +237,18 @@ impl Engine {
         Point::Viewport(Coordinate { x: col as u16, y: row as u32 })
     }
 
-    /// Starts a selection at a place in the grid, in device pixels; the engine counts double and triple clicks.
-    pub fn select_start(&mut self, x: f64, y: f64) -> Result<()> {
+    /// Starts a selection at a place in the grid, in device pixels: of characters by a click, of words by a double click
+    /// and of lines by a triple one. The system counts them, at the speed the user set.
+    pub fn select_start(&mut self, x: f64, y: f64, clicks: usize) -> Result<()> {
+        let of = match clicks {
+            0 | 1 => Behavior::Cell,
+            2 => Behavior::Word,
+            _ => Behavior::Line,
+        };
         let grid = self.terminal.grid_ref(self.point(x, y))?;
         let selection = self
             .press
-            .set_repeat_distance(f64::from(self.size.cell.0))?
-            .set_time(self.started.elapsed())?
+            .set_behaviors(&Behaviors::new().with_single_click_behavior(of))?
             .set_position(x, y)?
             .apply(&mut self.gesture, &self.terminal, grid)?;
         self.terminal.set_selection(selection)?;
@@ -357,13 +360,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_drag_selects_text_and_find_selects_matches() {
+    fn a_drag_and_clicks_select_text_and_find_selects_matches() {
         let mut engine = engine();
         engine.write(b"hello world\r\nhello again");
-        engine.select_start(1.0, 5.0).unwrap();
+        engine.select_start(1.0, 5.0, 1).unwrap();
         engine.select_drag(49.0, 5.0, false).unwrap();
         engine.select_end(49.0, 5.0).unwrap();
         assert_eq!(engine.selected_text().as_deref(), Some("hello"));
+        for (clicks, selected) in [(1, None), (2, Some("world")), (3, Some("hello world"))] {
+            engine.select_start(75.0, 5.0, clicks).unwrap();
+            engine.select_end(75.0, 5.0).unwrap();
+            assert_eq!(engine.selected_text().as_deref(), selected);
+        }
         assert_eq!(engine.find("hello", true).unwrap(), Some((1, 2)));
         assert_eq!(engine.find("hello", true).unwrap(), Some((2, 2)));
     }

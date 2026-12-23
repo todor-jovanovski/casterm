@@ -87,7 +87,7 @@ impl TerminalView {
         }
         match event.button {
             MouseButton::Left => {
-                let _ = engine.select_start(input.x.into(), input.y.into());
+                let _ = engine.select_start(input.x.into(), input.y.into(), event.click_count);
                 self.held = Some((event.button, Held::Selection));
             }
             MouseButton::Middle => self.paste(cx),
