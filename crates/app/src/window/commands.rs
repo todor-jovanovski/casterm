@@ -6,6 +6,7 @@ pub use gpui_kit::component::input::{Copy, Cut, Paste, Redo, Search as Find, Sel
 use gpui_kit::*;
 
 use super::config::Config;
+use crate::keyboard::{single, types};
 
 pub struct Command {
     /// Its name in `config.toml`.
@@ -49,6 +50,8 @@ pub const BROWSER: &str = "Browser";
 const BUT_TERMINAL: &str = "!Terminal";
 /// Where the kit binds no editing keys, since nothing of its own is typed into there.
 const NOT_THE_KITS: &str = "Terminal || Browser";
+/// The editor, with the text in it, which has chords of its own.
+const IN_EDITOR: &str = "CodeEditor || (CodeEditor > Input)";
 /// Where there is code that is not the user's alone.
 const CODE: &str = "CodeEditor || Diff";
 /// The panes that show changes. A chord that counts everywhere wins over all but the innermost context, so what takes the
@@ -129,19 +132,19 @@ commands! {
     PreviousPrompt "previous-prompt" "Previous prompt" Some(TERMINAL), ["cmd-up"];
     NextPrompt "next-prompt" "Next prompt" Some(TERMINAL), ["cmd-down"];
 
-    Save "save" "Save" Some(EDITOR), ["cmd-s"];
-    GoToDefinition "go-to-definition" "Go to definition" Some(EDITOR), ["cmd-b", "f12"];
-    FindUsages "find-usages" "Find usages" Some(EDITOR), ["alt-f7", "shift-f12"];
-    GoToSymbol "go-to-symbol" "Go to symbol in this file" Some(EDITOR), ["cmd-f12", "cmd-shift-l"];
-    GoToLine "go-to-line" "Go to line" Some(EDITOR), ["cmd-l"];
-    RenameSymbol "rename-symbol" "Rename symbol" Some(EDITOR), ["shift-f6"];
-    Format "format" "Format" Some(EDITOR), ["cmd-alt-l"];
-    ToggleComment "toggle-comment" "Comment, or uncomment" Some(EDITOR), ["cmd-/"];
-    ToggleBreakpoint "toggle-breakpoint" "Set or remove a breakpoint" Some(EDITOR), ["cmd-f8"];
-    GoBack "go-back" "Back" Some(EDITOR), ["cmd-["];
-    GoForward "go-forward" "Forward" Some(EDITOR), ["cmd-]"];
-    NextProblem "next-problem" "Next problem" Some(EDITOR), ["f2"];
-    TogglePreview "toggle-preview" "Show Markdown as a document, or its text" Some(EDITOR), ["cmd-shift-v"];
+    Save "save" "Save" Some(IN_EDITOR), ["cmd-s"];
+    GoToDefinition "go-to-definition" "Go to definition" Some(IN_EDITOR), ["cmd-b", "f12"];
+    FindUsages "find-usages" "Find usages" Some(IN_EDITOR), ["alt-f7", "shift-f12"];
+    GoToSymbol "go-to-symbol" "Go to symbol in this file" Some(IN_EDITOR), ["cmd-f12", "cmd-shift-l"];
+    GoToLine "go-to-line" "Go to line" Some(IN_EDITOR), ["cmd-l"];
+    RenameSymbol "rename-symbol" "Rename symbol" Some(IN_EDITOR), ["shift-f6"];
+    Format "format" "Format" Some(IN_EDITOR), ["cmd-alt-l"];
+    ToggleComment "toggle-comment" "Comment, or uncomment" Some(IN_EDITOR), ["cmd-/"];
+    ToggleBreakpoint "toggle-breakpoint" "Set or remove a breakpoint" Some(IN_EDITOR), ["cmd-f8"];
+    GoBack "go-back" "Back" Some(IN_EDITOR), ["cmd-["];
+    GoForward "go-forward" "Forward" Some(IN_EDITOR), ["cmd-]"];
+    NextProblem "next-problem" "Next problem" Some(IN_EDITOR), ["f2"];
+    TogglePreview "toggle-preview" "Show Markdown as a document, or its text" Some(IN_EDITOR), ["cmd-shift-v"];
     SendToAgent "send-to-agent" "Send the selection to the agent" Some(CODE), ["cmd-enter"];
 
     NextChange "next-change" "Next change" Some(CHANGES), ["f7"];
@@ -179,32 +182,51 @@ pub fn bind(config: &Config, cx: &mut App) {
     }
     let mut bindings = cx.global::<KitsBindings>().0.clone();
     for chord in KITS_KEYS {
-        bindings.extend(binding(chord, NoAction.boxed_clone(), Some("Terminal || Palette"), cx));
+        bindings.extend(bindings_of(chord, NoAction.boxed_clone(), Some("Terminal || Palette"), cx));
     }
     for command in COMMANDS {
         for chord in command.chords {
-            bindings.extend(binding(chord, (command.action)(), command.context, cx));
+            bindings.extend(bindings_of(chord, (command.action)(), command.context, cx));
         }
     }
     for place in 1..=8 {
-        bindings.extend(binding(&format!("cmd-{place}"), Box::new(GoToTab(place - 1)), None, cx));
-        bindings.extend(binding(&format!("cmd-alt-{place}"), Box::new(GoToSession(place - 1)), None, cx));
+        bindings.extend(bindings_of(&format!("cmd-{place}"), Box::new(GoToTab(place - 1)), None, cx));
+        bindings.extend(bindings_of(&format!("cmd-alt-{place}"), Box::new(GoToSession(place - 1)), None, cx));
     }
     for (chord, name) in &config.keys {
         let command = COMMANDS.iter().find(|command| command.name == name);
         let action = command.map_or_else(|| NoAction {}.boxed_clone(), |command| (command.action)());
-        bindings.extend(binding(chord, action, command.and_then(|command| command.context), cx));
+        bindings.extend(bindings_of(chord, action, command.and_then(|command| command.context), cx));
     }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
 
-fn binding(chord: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Option<KeyBinding> {
+/// A chord's bindings: as it is written, and as it is typed.
+fn bindings_of(chord: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> Vec<KeyBinding> {
     let context = context.and_then(|context| KeyBindingContextPredicate::parse(context).ok()).map(std::rc::Rc::new);
     let chord = on_this_platform(chord);
-    KeyBinding::load(&chord, action, context, false, None, cx)
-        .map_err(|error| eprintln!("the chord {chord} is not bound: {error}"))
-        .ok()
+    let typed = as_typed(&chord, cx);
+    let bind = |chord: String| {
+        KeyBinding::load(&chord, action.boxed_clone(), context.clone(), false, None, cx)
+            .map_err(|error| eprintln!("the chord {chord} is not bound: {error}"))
+            .ok()
+    };
+    std::iter::once(chord).chain(typed).filter_map(bind).collect()
+}
+
+/// A chord as the window has it from the keyboard, when that differs: Shift with a key that is no letter comes as what
+/// they type, so Shift and `]` as `}`.
+fn as_typed(chord: &str, cx: &App) -> Option<String> {
+    let mut stroke = parse(chord, cx).filter(|stroke| stroke.modifiers.shift)?;
+    let key = single(&stroke.key).filter(|key| !key.is_ascii_alphabetic())?;
+    stroke.key = types(key)?.1.into();
+    stroke.modifiers.shift = false;
+    Some(stroke.unparse(cx.platform_info().os))
+}
+
+fn parse(chord: &str, cx: &App) -> Option<Keystroke> {
+    Keystroke::parse_with_os(chord, cx.platform_info().os).ok()
 }
 
 /// Command is the Mac's; elsewhere Ctrl alone is the terminal's, so Ctrl+Shift takes Command's place.
@@ -218,12 +240,10 @@ fn on_this_platform(chord: &str) -> String {
     }
 }
 
-/// A command's chord: the user's own where they have one, or else its first.
+/// A command's chord: the user's own where they have one, or else its first that they gave to nothing else.
 pub fn chord(command: &Command, cx: &App) -> Option<Keystroke> {
-    let (action, bindings) = ((command.action)(), cx.key_bindings());
-    let bindings = bindings.borrow();
-    let mut chords = bindings.bindings_for_action(action.as_ref());
-    let own = cx.global::<Config>().keys.values().any(|name| name == command.name);
-    let binding = if own { chords.next_back() } else { chords.next() }?;
-    binding.keystrokes().first().map(|stroke| stroke.inner().clone())
+    let keys = &cx.global::<Config>().keys;
+    let own = keys.iter().find(|(_, name)| *name == command.name).map(|(chord, _)| chord.as_str());
+    let free = command.chords.iter().copied().find(|chord| !keys.contains_key(*chord));
+    parse(&on_this_platform(own.or(free)?), cx)
 }

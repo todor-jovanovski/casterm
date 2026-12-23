@@ -1,6 +1,7 @@
 //! `casterm`: the window, the daemon, the command line and the MCP server, in one program.
 
 mod cli;
+mod keyboard;
 mod mcp;
 mod panes;
 mod search;

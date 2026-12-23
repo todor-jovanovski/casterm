@@ -3,6 +3,8 @@
 use casterm_term::{Button, Key, KeyAction, KeyPress, Mods};
 use gpui_kit::{Keystroke, Modifiers, MouseButton};
 
+use crate::keyboard::{single, types};
+
 pub fn mods(modifiers: Modifiers) -> Mods {
     let mut mods = Mods::empty();
     mods.set(Mods::SHIFT, modifiers.shift);
@@ -59,11 +61,6 @@ pub fn press(keystroke: &Keystroke, shift: bool, action: KeyAction, option_as_al
     KeyPress { key, mods, text, unshifted: Some(own), action }
 }
 
-fn single(text: &str) -> Option<char> {
-    let mut characters = text.chars();
-    characters.next().filter(|_| characters.next().is_none())
-}
-
 fn named(key: &str) -> Option<Key> {
     Some(match key {
         "enter" => Key::Enter,
@@ -98,31 +95,29 @@ fn named(key: &str) -> Option<Key> {
 
 /// The key with a character on a US keyboard, and what it types without Shift and with it.
 fn on_us_keyboard(character: char) -> Option<(Key, char, char)> {
+    if character == ' ' {
+        return Some((Key::Space, ' ', ' '));
+    }
+    let (plain, shifted) = types(character)?;
     // The engine numbers letters and digits in their order.
-    let nth = |first: Key, place: u32| Key::try_from(first as i32 + place as i32).ok();
-    let lower = character.to_ascii_lowercase();
-    if lower.is_ascii_lowercase() {
-        return Some((nth(Key::A, lower as u32 - 'a' as u32)?, lower, lower.to_ascii_uppercase()));
-    }
-    let mut digits = "0123456789".chars().zip(")!@#$%^&*(".chars());
-    if let Some((digit, upper)) = digits.find(|(digit, upper)| character == *digit || character == *upper) {
-        return Some((nth(Key::Digit0, digit as u32 - '0' as u32)?, digit, upper));
-    }
-    let others = [
-        (Key::Space, ' ', ' '),
-        (Key::Minus, '-', '_'),
-        (Key::Equal, '=', '+'),
-        (Key::BracketLeft, '[', '{'),
-        (Key::BracketRight, ']', '}'),
-        (Key::Backslash, '\\', '|'),
-        (Key::Semicolon, ';', ':'),
-        (Key::Quote, '\'', '"'),
-        (Key::Backquote, '`', '~'),
-        (Key::Comma, ',', '<'),
-        (Key::Period, '.', '>'),
-        (Key::Slash, '/', '?'),
-    ];
-    others.into_iter().find(|(_, lower, upper)| character == *lower || character == *upper)
+    let nth = |first: Key, from: char| Key::try_from(first as i32 + plain as i32 - from as i32).ok();
+    let key = match plain {
+        'a'..='z' => nth(Key::A, 'a')?,
+        '0'..='9' => nth(Key::Digit0, '0')?,
+        '-' => Key::Minus,
+        '=' => Key::Equal,
+        '[' => Key::BracketLeft,
+        ']' => Key::BracketRight,
+        '\\' => Key::Backslash,
+        ';' => Key::Semicolon,
+        '\'' => Key::Quote,
+        '`' => Key::Backquote,
+        ',' => Key::Comma,
+        '.' => Key::Period,
+        '/' => Key::Slash,
+        _ => return None,
+    };
+    Some((key, plain, shifted))
 }
 
 #[cfg(test)]
