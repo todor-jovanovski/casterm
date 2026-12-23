@@ -51,9 +51,9 @@ impl Item {
     }
 }
 
-pub fn commands(window: &Window) -> impl Iterator<Item = Item> + '_ {
+pub fn commands(cx: &App) -> impl Iterator<Item = Item> + '_ {
     COMMANDS.iter().enumerate().filter(|(_, command)| command.name != "palette").map(|(index, command)| {
-        Item::new(IconName::Command, command.title, Act::Command(index)).chord(commands::chord(command, window))
+        Item::new(IconName::Command, command.title, Act::Command(index)).chord(commands::chord(command, cx))
     })
 }
 

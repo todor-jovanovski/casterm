@@ -33,6 +33,7 @@ pub const TERMINAL: &str = "Terminal";
 pub const EDITOR: &str = "CodeEditor";
 pub const REVIEW: &str = "Review";
 pub const PROPOSAL: &str = "Proposal";
+pub const PALETTE: &str = "Palette";
 /// Every key without ⌘ is the program's in a terminal, but for Ctrl+Tab.
 const BUT_TERMINAL: &str = "!Terminal";
 /// Where there is code that is not the user's alone.
@@ -137,7 +138,7 @@ pub struct GoToTab(pub usize);
 pub struct GoToSession(pub usize);
 
 /// What the kit has keys do in the whole window: go to the next control or the one before, open a menu, and copy where
-/// Ctrl does that. In a terminal its program gets them.
+/// Ctrl does that. In a terminal its program gets them, and in the palette the focus stays.
 const KITS_KEYS: [&str; 4] = ["tab", "shift-tab", "shift-f10", "ctrl-c"];
 
 /// The kit's own bindings, as it left them.
@@ -154,7 +155,7 @@ pub fn bind(config: &Config, cx: &mut App) {
     }
     let mut bindings = cx.global::<KitsBindings>().0.clone();
     for chord in KITS_KEYS {
-        bindings.extend(binding(chord, NoAction.boxed_clone(), Some(TERMINAL), cx));
+        bindings.extend(binding(chord, NoAction.boxed_clone(), Some("Terminal || Palette"), cx));
     }
     for command in COMMANDS {
         for chord in command.chords {
@@ -193,8 +194,12 @@ fn on_this_platform(chord: &str) -> String {
     }
 }
 
-/// A command's chord, as the user has it now.
-pub fn chord(command: &Command, window: &Window) -> Option<Keystroke> {
-    let binding = window.bindings_for_action((command.action)().as_ref()).into_iter().next_back()?;
+/// A command's chord: the user's own where they have one, or else its first.
+pub fn chord(command: &Command, cx: &App) -> Option<Keystroke> {
+    let (action, bindings) = ((command.action)(), cx.key_bindings());
+    let bindings = bindings.borrow();
+    let mut chords = bindings.bindings_for_action(action.as_ref());
+    let own = cx.global::<Config>().keys.values().any(|name| name == command.name);
+    let binding = if own { chords.next_back() } else { chords.next() }?;
     binding.keystrokes().first().map(|stroke| stroke.inner().clone())
 }

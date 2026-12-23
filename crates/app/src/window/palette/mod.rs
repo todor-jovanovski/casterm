@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use self::items::{Act, Item};
-use super::commands::COMMANDS;
+use super::commands::{COMMANDS, PALETTE};
 use super::config::{self, Config};
 use super::hub::{TakesText, ask, fail, request, state};
 use super::theme::{self, ActiveTones};
@@ -103,16 +103,16 @@ impl Palette {
             _filter: Task::ready(()),
             _events: events,
         };
-        palette.load(window, cx);
+        palette.load(cx);
         palette
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn load(&mut self, cx: &mut Context<Self>) {
         let (state, root) = (state(cx), self.root.clone());
         match &self.mode {
             Mode::Everything => {
                 let panes = items::panes(&state, self.beside).into_iter();
-                let known: Vec<Item> = panes.chain(items::commands(window)).collect();
+                let known: Vec<Item> = panes.chain(items::commands(cx)).collect();
                 self.set_items(known.clone(), cx);
                 self.load_with(cx, move || known.into_iter().chain(items::files(&root)).collect());
             }
@@ -166,7 +166,7 @@ impl Palette {
                 }
             }
             Mode::Folders if is_path(&query) => self.set_items(items::typed_folders(&query), cx),
-            Mode::Folders if query.is_empty() => self.load(window, cx),
+            Mode::Folders if query.is_empty() => self.load(cx),
             _ => self.filter(cx),
         }
     }
@@ -233,8 +233,22 @@ impl Palette {
             cx.emit(DismissEvent);
             return window.defer(cx, move |window, cx| act(text, window, cx));
         }
-        if let Some(item) = self.shown.get(self.selected).and_then(|index| self.items.get(*index)) {
-            self.act(item.act.clone(), window, cx);
+        if let Some(act) = self.chosen() {
+            self.act(act, window, cx);
+        }
+    }
+
+    fn chosen(&self) -> Option<Act> {
+        let item = self.shown.get(self.selected).and_then(|index| self.items.get(*index))?;
+        Some(item.act.clone())
+    }
+
+    /// Goes on from the chosen folder in a path that is being typed, as Tab does in a shell.
+    fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Act::OpenSession(folder)) = self.chosen().filter(|_| is_path(&self.query(cx))) {
+            let path = format!("{}/", paths::short(&folder).trim_end_matches('/'));
+            self.input.update(cx, |input, cx| input.set_value(path, window, cx));
+            self.typed(window, cx);
         }
     }
 
@@ -324,11 +338,13 @@ impl Render for Palette {
             .then(|| div().px_4().py_3().text_color(cx.theme().muted_foreground).child(self.nothing(cx)));
         let list = rows("found", count, cx, |this, place, cx| this.render_row(place, cx));
         backdrop("palette", cx)
+            .key_context(PALETTE)
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match (event.keystroke.key.as_str(), event.keystroke.modifiers.control) {
                     ("down", _) | ("n", true) => this.step(1, cx),
                     ("up", _) | ("p", true) => this.step(-1, cx),
+                    ("tab", false) => this.complete(window, cx),
                     ("escape", _) => cx.emit(DismissEvent),
                     _ => return,
                 }
