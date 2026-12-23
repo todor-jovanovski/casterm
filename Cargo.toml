@@ -19,9 +19,8 @@ casterm-server = { path = "crates/server" }
 
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
-base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
-flume = "0.11"
+flume = "0.12"
 futures = "0.3"
 gpui-kit = { version = "1.1", default-features = false, features = ["gpui-fast", "component", "assets"] }
 gpui-webview = { version = "1.1", default-features = false, features = ["gpui-fast"] }
@@ -33,24 +32,20 @@ lz4_flex = "0.12"
 libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "2ebb50de3415da4fe3c473f3a10951347a268c87", features = ["vendored", "png"] }
 lsp-types = "0.97"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-notify = "8"
-portable-pty = "0.9"
+notify = "9"
 qrcode = { version = "0.14", default-features = false }
 regex = "1"
-resvg = "0.45"
+resvg = "0.49"
 ropey = { version = "2.0.0-beta.1" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time"] }
-toml = "0.9"
-toml_edit = "0.23"
+toml = "1"
+toml_edit = "0.25"
 url = "2"
 wry = { version = "0.57.3", features = ["devtools"] }
-
-[workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
