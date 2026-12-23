@@ -2,10 +2,11 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, WindowExt, button::*, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use crate::window::commands::chord_of;
 use crate::window::theme::ActiveTones;
 
 /// A small button that is only an icon, in the color of what it lies on, with what it does as its tooltip.
@@ -101,6 +102,119 @@ impl RenderOnce for IconButton {
     }
 }
 
+/// What a button with words is for: to let an agent go on, to do the main thing, or for anything else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pill {
+    #[expect(dead_code, reason = "agents cannot be answered from here yet")]
+    Lit,
+    Main,
+    Soft,
+}
+
+/// A button with words, on the island and wherever agents are answered.
+#[derive(IntoElement)]
+pub struct PillButton {
+    id: ElementId,
+    words: SharedString,
+    kind: Pill,
+    chord: Option<Keystroke>,
+    is_large: bool,
+    act: Option<ClickHandler>,
+}
+
+pub fn pill(id: impl Into<ElementId>, words: impl Into<SharedString>, kind: Pill) -> PillButton {
+    PillButton { id: id.into(), words: words.into(), kind, chord: None, is_large: false, act: None }
+}
+
+impl PillButton {
+    pub fn large(self) -> Self {
+        Self { is_large: true, ..self }
+    }
+
+    pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { act: Some(Box::new(act)), ..self }
+    }
+}
+
+impl RenderOnce for PillButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (tones, theme) = (*cx.tones(), cx.theme());
+        let (height, aside, small) = if self.is_large { (29.0, 13.0, 13.0) } else { (24.0, 10.0, 12.5) };
+        let (ground, over, ink) = match self.kind {
+            Pill::Lit => (
+                tones.answer.paint(),
+                tones.answer.map(|color| color.blend(white().opacity(0.2))).paint(),
+                tones.answer_ink,
+            ),
+            Pill::Main => (theme.primary.into(), theme.primary.opacity(0.88).into(), theme.primary_foreground),
+            Pill::Soft => (tones.hover.into(), tones.select.into(), tones.ink.text),
+        };
+        h_flex()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.words.clone())
+            .flex_none()
+            .h(px(height))
+            .px(px(aside))
+            .gap(px(6.0))
+            .rounded_full()
+            .bg(ground)
+            .text_color(ink)
+            .text_size(px(small))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .hover(|button| button.bg(over))
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(self.words)
+            .children(self.chord.map(|chord| div().opacity(0.7).child(caps(&chord).concat())))
+            .when_some(self.act, |button, act| {
+                button.on_click(move |event, window, cx| {
+                    cx.stop_propagation();
+                    act(event, window, cx);
+                })
+            })
+    }
+}
+
+/// A chord as what is on its keys, each on its own.
+fn caps(chord: &Keystroke) -> Vec<String> {
+    let Keystroke { modifiers, key, .. } = chord;
+    let names =
+        if cfg!(target_os = "macos") { ["⌃", "⌥", "⇧", "⌘"] } else { ["Ctrl+", "Alt+", "Shift+", "Super+"] };
+    let held = [modifiers.control, modifiers.alt, modifiers.shift, modifiers.platform];
+    let held = held.into_iter().zip(names).filter(|(is_held, _)| *is_held).map(|(_, name)| name.to_owned());
+    let key = match key.as_str() {
+        "enter" => "↩".into(),
+        "escape" => "esc".into(),
+        "backspace" => "⌫".into(),
+        "tab" => "⇥".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        key => key.to_uppercase(),
+    };
+    held.chain([key]).collect()
+}
+
+/// A chord as small keys.
+pub fn keys(chord: &Keystroke, cx: &App) -> Div {
+    let tones = cx.tones();
+    let cap = |cap: String| {
+        let key = h_flex().h(px(17.0)).min_w(px(17.0)).px(px(4.0)).justify_center().rounded(px(4.0));
+        key.bg(tones.hover).text_color(tones.ink.faint).text_size(px(11.0)).child(cap)
+    };
+    h_flex().flex_none().gap(px(2.0)).children(caps(chord).into_iter().map(cap))
+}
+
+/// The keys of the command an action is, if it has any.
+pub fn keys_of(action: &dyn Action, cx: &App) -> Option<Div> {
+    chord_of(action, cx).map(|chord| keys(&chord, cx))
+}
+
 /// How wide some words are in the interface's font.
 pub fn width_of(words: SharedString, weight: FontWeight, window: &Window, cx: &App) -> Pixels {
     let theme = cx.theme();
@@ -152,35 +266,6 @@ pub fn card(cx: &App) -> Div {
         .shadow_xl()
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-}
-
-/// Asks the user what to do, over the window, and answers with the place of what they chose, or with `None` when they
-/// leave everything as it is. The first is what Enter does.
-pub fn ask_which(
-    question: String,
-    detail: &'static str,
-    choices: &'static [&'static str],
-    window: &mut Window,
-    cx: &mut App,
-) -> impl Future<Output = Option<usize>> + use<> {
-    let (choose, chosen) = flume::bounded(1);
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let buttons = choices.iter().enumerate().map(|(index, choice)| {
-            let choose = choose.clone();
-            let button = Button::new(*choice).label(*choice).when(index == 0, |button| button.primary());
-            button.on_click(move |_, window, cx| {
-                let _ = choose.try_send(index);
-                window.close_dialog(cx);
-            })
-        });
-        let cancel = Button::new("Cancel").ghost().label("Cancel");
-        let cancel = cancel.on_click(|_, window, cx| window.close_dialog(cx));
-        // The first has the focus, and is on the right, where the main one of several buttons is.
-        let footer = h_flex().w_full().gap_2().flex_row_reverse().children(buttons).child(cancel);
-        alert.title(question.clone()).description(detail).footer(footer)
-    });
-    // A dialog that is closed otherwise lets go of `choose`.
-    async move { chosen.recv_async().await.ok() }
 }
 
 /// Words where there is nothing to show.

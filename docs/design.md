@@ -220,5 +220,6 @@ Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 
 - Color: Dusk and Day, light and shade for every theme, and Commit Mono.
 - Panes in light and shade: `light.rs` has the lights, `places.rs` where panes are, and `motion.rs` how they get there.
 - The top, in `top.rs`, where a test holds tabs to end before the island's room.
+- The island, in `island/`, which has taken over from the status bar, notices and dialogs.
 
 The values above move into the code as it is built, and leave this page.

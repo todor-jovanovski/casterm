@@ -99,6 +99,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | The menu bar | `app/src/window/menus.rs`, which says what may be in it |
 | Which tabs each window has and shows, and what closing windows and quitting do | `app/src/window/windows.rs`; how they come back, `kept.rs` beside it |
 | What a key sends to a program | `app/src/panes/terminal/keys.rs` for what was pressed, `term/src/input.rs` for its bytes |
+| What the island shows, and when | `Reasons::face` in `app/src/window/island/mod.rs`, and its faces beside it; anything can tell the user something with `Note`, or ask them with `ask_which` |
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme`, with the themes in `themes.toml`, and rows and buttons in `app/src/ui.rs`; how they should, and why, [design.md](design.md) |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |

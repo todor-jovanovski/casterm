@@ -241,13 +241,13 @@ impl Languages {
         let Some(program) = rule.tool.find(path) else {
             let install = rule.tool.install();
             if install.is_some() && lock(&self.0.missing).insert(name.clone()) {
-                self.say(name, "not installed".into(), install.clone());
+                self.say(rule, "not installed".into(), install.clone());
             }
             let how = install.map(|install| format!("; install it with: {install}")).unwrap_or_default();
             bail!("{name} is not installed{how}");
         };
         let started = Server::start(rule, &program, project, failures, self.0.news.clone());
-        let server = started.inspect_err(|error| self.say(name, format!("{error:#}"), None))?;
+        let server = started.inspect_err(|error| self.say(rule, format!("{error:#}"), None))?;
         running.insert(key, server.clone());
         self.end_when_idle(server.clone());
         Ok(Some(server))
@@ -282,8 +282,9 @@ impl Languages {
         join_all(running.iter().map(|server| server.end())).await;
     }
 
-    fn say(&self, server: &str, status: String, install: Option<String>) {
-        let _ = self.0.news.send(Event::LanguageServer { name: server.into(), status: Some(status), install });
+    fn say(&self, server: &ServerRule, status: String, install: Option<String>) {
+        let (name, languages) = (server.tool.name.clone(), server.languages.clone());
+        let _ = self.0.news.send(Event::LanguageServer { name, languages, status: Some(status), install });
     }
 
     /// Asks the servers of a file in turn, until one has an answer.

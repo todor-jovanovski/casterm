@@ -242,6 +242,11 @@ fn on_this_platform(chord: &str) -> String {
     }
 }
 
+/// The chord of the command an action is.
+pub fn chord_of(action: &dyn Action, cx: &App) -> Option<Keystroke> {
+    chord(COMMANDS.iter().find(|command| (command.action)().partial_eq(action))?, cx)
+}
+
 /// A command's chord: the user's own where they have one, or else its first that they gave to nothing else.
 pub fn chord(command: &Command, cx: &App) -> Option<Keystroke> {
     let keys = &cx.global::<Config>().keys;

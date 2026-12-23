@@ -304,7 +304,8 @@ impl Server {
     }
 
     fn say(&self, status: Option<String>) {
-        let _ = self.news.send(Event::LanguageServer { name: self.name.clone(), status, install: None });
+        let (name, languages) = (self.name.clone(), self.languages.clone());
+        let _ = self.news.send(Event::LanguageServer { name, languages, status, install: None });
     }
 
     /// Changes what is known of its progress, and says what it is doing where that is something else.

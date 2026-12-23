@@ -6,7 +6,7 @@ mod rules;
 use std::time::{Duration, Instant};
 
 use casterm_proto::agent::Report;
-use casterm_proto::{Agent, AgentState, PaneId};
+use casterm_proto::{Agent, AgentState, Event, PaneId};
 
 pub use self::rules::{Agents, Rule, plain_title};
 use crate::core::{Core, now};
@@ -60,7 +60,7 @@ impl Core {
             };
             let title = format!("{} {what}", agent.name);
             let body = agent.message.clone().unwrap_or_else(|| pane.title.clone());
-            self.notify(Some(id), title, body);
+            self.tell(&Event::Notification { pane: Some(id), title, body, of_agent: true });
         }
         self.changed();
     }

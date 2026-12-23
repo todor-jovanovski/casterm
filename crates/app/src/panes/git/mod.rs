@@ -21,9 +21,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::panes::patch::Patch;
-use crate::ui::ask_which;
 use crate::window::commands::SendToAgent;
 use crate::window::hub::{ask_for_text, fail};
+use crate::window::island::ask_which;
 
 pub struct GitPane {
     pane: PaneId,

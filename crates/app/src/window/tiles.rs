@@ -84,6 +84,7 @@ impl Workspace {
 
         let shine = motion::SHINE.with_travel(!follows);
         let pool = glide(("pool", tab.id), place(tab.active_pane), None, shine, window, cx);
+        let light = motion::rise("light", motion::DAWN, window, cx);
         let tiles: Vec<_> =
             tiles.into_iter().filter_map(|tile| self.render_tile(tile, tab, follows, window, cx)).collect();
         let gaps = places.gaps.iter().filter(|_| tab.zoomed.is_none()).map(|gap| render_gap(tab.id, gap, cx));
@@ -104,7 +105,7 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .child(light::pool(pool, 1.0, cx))
+            .child(light::pool(pool, light, cx))
             .children(tiles)
             .children(gaps)
             .children(drop.map(|half| {

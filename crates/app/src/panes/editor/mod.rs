@@ -10,6 +10,7 @@ mod places;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use casterm_lang::Language;
 use casterm_proto::{Event, Location, PaneContent, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Editor, GutterColumn, InputHitArea};
@@ -21,11 +22,14 @@ use lsp_types::TextEdit;
 
 use self::file::{Content, OpenFile, TextFile, Trouble};
 pub use self::file::{editor_for, highlight_of, read, wraps};
-use crate::ui::{ask_which, icon_button, nothing};
+use crate::ui::{Pill, icon_button, nothing, pill};
 use crate::window::commands::*;
 use crate::window::config::Config;
-use crate::window::hub::{Hub, HubEvent, request, state};
+use crate::window::hub::{Hub, HubEvent, ServerState, request, state};
+use crate::window::island::ask_which;
 use crate::window::text_scale::TextScale;
+use crate::window::theme::ActiveTones;
+use crate::window::windows;
 
 pub struct EditorPane {
     pane: PaneId,
@@ -439,12 +443,36 @@ impl EditorPane {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(h_flex().id("files").flex_1().min_w_0().h_full().overflow_x_scroll().children(tabs))
+            .children(self.render_servers(cx))
             .children(count(IconName::CircleX, errors, cx.theme().danger))
             .children(count(IconName::TriangleAlert, warnings, cx.theme().warning))
             .children(markdown.then(|| {
                 icon_button("preview", if preview { IconName::Pencil } else { IconName::BookOpen }, "Document or text")
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
             }))
+    }
+
+    /// What the language servers of the shown file do that are not ready, and how to get one that is missing.
+    fn render_servers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let language = self.files.get(self.active).and_then(|file| Language::of(&file.path)).map(|(name, _)| name);
+        let servers = &Hub::of(cx).read(cx).servers;
+        let of_file =
+            servers.iter().filter(|(_, server)| server.languages.iter().any(|it| Some(it.as_str()) == language));
+        let of_file: Vec<_> = of_file.map(|(name, server)| (name.clone(), server.clone())).collect();
+        let (pane, faint) = (self.pane, cx.tones().ink.faint);
+        let render = |(name, server): (String, ServerState)| match server.install {
+            Some(install) => pill(SharedString::from(name.clone()), format!("Install {name}"), Pill::Soft)
+                .on_click(move |_, _, cx| windows::install(&install, Some(pane), cx))
+                .into_any_element(),
+            None => div()
+                .max_w(px(300.0))
+                .truncate()
+                .text_xs()
+                .text_color(faint)
+                .child(format!("{name}: {}", server.status))
+                .into_any_element(),
+        };
+        of_file.into_iter().map(render).collect()
     }
 
     /// Says why the shown file is not saved, with the ways out.

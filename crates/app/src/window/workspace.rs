@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use casterm_proto::request::{Kind, NewAgent as StartAgent, Open, Step};
 use casterm_proto::{AgentState, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
-use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::*;
 use serde_json::Value;
@@ -15,8 +15,8 @@ use super::agents;
 use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
+use super::island::{Around, Island, Note};
 use super::palette::{Mode, Palette};
-use super::remote::Pairing;
 use super::sidebar;
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
@@ -35,7 +35,7 @@ pub struct Workspace {
     /// Tell the daemon where the user is, as a pane gets the focus.
     focus_watches: HashMap<PaneId, Subscription>,
     pub palette: Option<Entity<Palette>>,
-    pub pairing: Option<Pairing>,
+    pub island: Entity<Island>,
     pub sidebar: bool,
     pub drawn: Drawn,
     pub strip: Strip,
@@ -52,7 +52,7 @@ pub struct Workspace {
     been: HashMap<SessionId, TabId>,
     /// Whether the window is drawn again and again, for the lights of agents that work.
     breathes: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// How often lights that breathe are drawn: they change too slowly for more to be seen.
@@ -60,7 +60,7 @@ const BREATHES_EVERY: Duration = Duration::from_millis(66);
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus = cx.focus_handle();
+        let (focus, island) = (cx.focus_handle(), cx.new(Island::new));
         let subscriptions = [
             cx.observe(&Hub::of(cx), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -72,6 +72,7 @@ impl Workspace {
                 }
             }),
             cx.observe_window_bounds(window, |_, _, cx| windows::keep_soon(cx)),
+            cx.subscribe_in(&island, window, |this, _, _: &DismissEvent, window, cx| this.focus_pane(window, cx)),
             // Nobody types into the window itself.
             cx.on_focus(&focus, window, Self::focus_pane),
             cx.on_focus_lost(window, Self::focus_pane),
@@ -82,7 +83,7 @@ impl Workspace {
             views: HashMap::new(),
             focus_watches: HashMap::new(),
             palette: None,
-            pairing: None,
+            island,
             sidebar: true,
             drawn: Drawn::default(),
             strip: Strip::default(),
@@ -128,30 +129,37 @@ impl Workspace {
     /// Shows the user what there is to say or to ask.
     pub fn told(&mut self, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            HubEvent::Failed(error) => {
-                window.push_notification((NotificationType::Error, SharedString::from(error.clone())), cx);
-            }
+            HubEvent::Failed(error) => self.say(Note::failure(error.clone()), cx),
             HubEvent::Outdated => {
-                let note = Notification::new()
-                    .title("Casterm is another version now")
-                    .message("Click here to start the window again. Every program keeps running.")
-                    .autohide(false);
-                window.push_notification(note.on_click(|_, _, cx| windows::end(App::restart, cx)), cx);
+                let note = Note::new("Casterm is another version now. Every program keeps running.");
+                self.say(
+                    note.offering("Start the window again", |_, cx| windows::end(App::restart, cx)).that_stays(),
+                    cx,
+                );
             }
             HubEvent::Daemon(Event::Clipboard { text }) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             }
-            HubEvent::Daemon(Event::Notification { pane, title, body }) => {
-                let note = Notification::new().title(title.clone()).message(body.clone());
+            HubEvent::Daemon(Event::Notification { pane, title, body, of_agent }) => {
                 // In another app, the user sees only what the system shows.
-                let note = if window.is_window_active() { note } else { note.system() };
-                let pane = *pane;
-                let note = note.on_click(move |_, _, cx| {
-                    if let Some(pane) = pane {
-                        windows::go_to(pane, cx);
-                    }
-                });
-                window.push_notification(note, cx);
+                if !window.is_window_active() {
+                    let (note, pane) = (Notification::new().title(title.clone()).message(body.clone()), *pane);
+                    let go = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        if let Some(pane) = pane {
+                            windows::go_to(pane, cx);
+                        }
+                    };
+                    window.push_notification(note.system().on_click(go), cx);
+                }
+                match pane.filter(|_| *of_agent) {
+                    Some(pane) => self.island.update(cx, |island, cx| island.tell_of(pane, cx)),
+                    None => self.say(told(*pane, title, body), cx),
+                }
+            }
+            HubEvent::Daemon(Event::LanguageServer { name, install: Some(install), .. }) => {
+                let (install, beside) = (install.clone(), self.pane(cx));
+                let note = Note::new(format!("{name} is missing, which knows this language"));
+                self.say(note.offering("Install it", move |_, cx| windows::install(&install, beside, cx)), cx);
             }
             HubEvent::Debugging { starts, at } => self.debugging(*starts, at.as_ref(), cx),
             HubEvent::Choose { title, places } => {
@@ -163,6 +171,10 @@ impl Workspace {
             }
             HubEvent::State | HubEvent::Connected | HubEvent::Daemon(_) => {}
         }
+    }
+
+    fn say(&self, note: Note, cx: &mut Context<Self>) {
+        self.island.update(cx, |island, cx| island.say(note, cx));
     }
 
     /// Whether the window has a view of a pane.
@@ -201,6 +213,9 @@ impl Workspace {
             request(Request::Split { pane, side: Side::Down, open }, cx);
         }
         if let Some((path, line)) = at {
+            let state = Hub::of(cx).read(cx).debugger.clone();
+            let (run, why) = (state.run.as_deref().unwrap_or("The program"), state.stopped.as_deref());
+            self.say(Note::new(format!("{run} stopped: {}", why.unwrap_or("at a line"))), cx);
             windows::open(Request::open(path, Some(*line), pane), cx);
         }
     }
@@ -235,7 +250,7 @@ impl Workspace {
     /// Puts the window's focus where the user is in its tab.
     fn follow_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.pane(cx);
-        if focused == self.focused || self.palette.is_some() {
+        if focused == self.focused || self.palette.is_some() || self.island.read(cx).is_open() {
             return;
         }
         if let Some(view) = focused.and_then(|pane| self.pane_view(pane, window, cx)) {
@@ -535,7 +550,7 @@ impl Workspace {
             BiggerText => |_this, _window, cx| TextScale::change(1, cx);
             SmallerText => |_this, _window, cx| TextScale::change(-1, cx);
             ResetText => |_this, _window, cx| TextScale::reset(cx);
-            ToggleRemote => |this, _window, cx| this.show_remote(cx);
+            ToggleRemote => |this, window, cx| this.island.update(cx, |island, cx| island.show_remote(window, cx));
             Settings => |this, _window, cx| open_settings(this.pane(cx), cx);
             Minimize => |_this, window, _cx| window.minimize_window();
             ZoomWindow => |_this, window, _cx| window.zoom_window();
@@ -546,6 +561,15 @@ impl Workspace {
                 this.go_to_session(session.id, cx);
             }
         }))
+    }
+}
+
+/// What a program or an agent has to say, with the way to it.
+fn told(pane: Option<PaneId>, title: &str, body: &str) -> Note {
+    let words = [title, body].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(": ");
+    match pane {
+        Some(pane) => Note::new(words).offering("Go there", move |_, cx| windows::go_to(pane, cx)),
+        None => Note::new(words),
     }
 }
 
@@ -596,11 +620,12 @@ impl Render for Workspace {
         self.show_browsers(&shown.unwrap_or_default(), cx);
         let view = window.viewport_size();
         let left = if self.sidebar { sidebar::WIDTH } else { GAP };
-        let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - px(26.0)));
+        let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - GAP));
         let tiles = tab.map(|tab| self.render_tiles(tab, space, window, cx));
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
         let top = self.render_top(window, cx).into_any_element();
-        let status_bar = self.render_status_bar(cx).into_any_element();
+        let around = Around { room: self.room, is_beside: self.sidebar, pane: self.pane(cx) };
+        self.island.update(cx, |island, _| island.stand(around));
         // A click beside the panes leaves the keyboard where it is.
         let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());
         let root = root.track_focus(&self.focus).key_context("Workspace");
@@ -613,9 +638,8 @@ impl Render for Workspace {
             .children(tiles)
             .children(sidebar)
             .child(top)
-            .child(div().absolute().bottom_0().left(left).right_0().child(status_bar))
             // Deferred, so they are drawn over web pages too.
-            .children(self.render_remote(cx).map(|card| deferred(card).with_priority(1)))
+            .child(deferred(self.island.clone()).with_priority(1))
             .children(self.palette.clone().map(|palette| deferred(palette).with_priority(1)))
     }
 }

@@ -6,7 +6,7 @@ use std::fmt::Display;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use casterm_proto::client::{Connection, exchange, write_line};
@@ -29,7 +29,8 @@ pub struct Hub {
     pub servers: BTreeMap<String, ServerState>,
     /// A line to show in a file whose editor may still be opening.
     pub reveal: Option<(PathBuf, u32)>,
-    pub connected: bool,
+    /// Since when there is no daemon to talk to.
+    lost_since: Option<Instant>,
     /// Where the user went last, and the request that says so, until the daemon has answered it.
     going: Option<(u64, PaneId)>,
     requests: flume::Sender<Envelope>,
@@ -41,6 +42,7 @@ pub struct Hub {
 
 #[derive(Clone, Debug)]
 pub struct ServerState {
+    pub languages: Vec<String>,
     pub status: String,
     /// The command that installs it, when it is missing.
     pub install: Option<String>,
@@ -156,6 +158,8 @@ pub enum FromDaemon {
     Reply(Reply),
 }
 
+/// A daemon that is away for less than this is only replaced by a newer one.
+const LOST_AFTER: Duration = Duration::from_millis(800);
 const RETRY: Duration = Duration::from_millis(150);
 
 impl Hub {
@@ -172,7 +176,11 @@ impl Hub {
 
     /// Asks a daemon through one channel, and hears from it through the other.
     pub fn listen(requests: flume::Sender<Envelope>, received: flume::Receiver<FromDaemon>, cx: &mut App) {
-        let hub = cx.new(|cx| Self::new(requests, received, cx));
+        let hub = cx.new(|cx| {
+            let mut hub = Self::new(requests, received, cx);
+            hub.lose(cx);
+            hub
+        });
         cx.set_global(TheHub(hub));
     }
 
@@ -194,13 +202,27 @@ impl Hub {
             debugger: Rc::default(),
             servers: BTreeMap::new(),
             reveal: None,
-            connected: false,
+            lost_since: None,
             going: None,
             requests,
             asked: HashMap::new(),
             last_id: 0,
             receiving,
         }
+    }
+
+    fn lose(&mut self, cx: &mut Context<Self>) {
+        self.lost_since = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LOST_AFTER).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// Whether the daemon is away for longer than it takes to replace itself.
+    pub fn is_lost(&self) -> bool {
+        self.lost_since.is_some_and(|since| since.elapsed() >= LOST_AFTER)
     }
 
     /// Leaves the daemon alone from now on, whether it runs or not.
@@ -211,12 +233,12 @@ impl Hub {
     fn receive(&mut self, message: FromDaemon, cx: &mut Context<Self>) {
         match message {
             FromDaemon::Connected => {
-                self.connected = true;
+                self.lost_since = None;
                 cx.emit(HubEvent::Connected);
             }
             FromDaemon::Newer => cx.emit(HubEvent::Outdated),
             FromDaemon::Lost => {
-                self.connected = false;
+                self.lose(cx);
                 self.going = None;
                 // Whoever waits for an answer from a daemon that is gone should not wait for ever.
                 self.asked.clear();
@@ -253,8 +275,9 @@ impl Hub {
                 }
             }
             Event::Reveal { path, line } => self.reveal = Some((path.clone(), *line)),
-            Event::LanguageServer { name, status: Some(status), install } => {
-                let state = ServerState { status: status.clone(), install: install.clone() };
+            Event::LanguageServer { name, languages, status: Some(status), install } => {
+                let state =
+                    ServerState { languages: languages.clone(), status: status.clone(), install: install.clone() };
                 self.servers.insert(name.clone(), state);
             }
             Event::LanguageServer { name, status: None, .. } => drop(self.servers.remove(name)),

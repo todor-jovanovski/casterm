@@ -51,6 +51,8 @@ pub enum Event {
         pane: Option<PaneId>,
         title: String,
         body: String,
+        /// Whether it is that the pane's agent asks, is done or failed, which the state tells too.
+        of_agent: bool,
     },
     /// Something for the clipboard, from a program (OSC 52).
     Clipboard {
@@ -72,6 +74,8 @@ pub enum Event {
     /// command that installs it.
     LanguageServer {
         name: String,
+        /// The languages it knows.
+        languages: Vec<String>,
         status: Option<String>,
         install: Option<String>,
     },

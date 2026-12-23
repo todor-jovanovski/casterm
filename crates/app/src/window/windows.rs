@@ -13,12 +13,12 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use super::hub::{self, Hub, HubEvent, ask, fail, request, state};
+use super::island::{Island, ask_which};
 use super::kept::{self, Frame, Kept};
 use super::top;
 use super::workspace::Workspace;
 use crate::panes::Left;
 use crate::panes::editor::ask_to_save;
-use crate::ui::ask_which;
 
 #[derive(Default)]
 struct Windows {
@@ -46,6 +46,7 @@ impl Global for Windows {}
 struct Shown {
     window: AnyWindowHandle,
     workspace: Entity<Workspace>,
+    island: Entity<Island>,
     /// The tabs that are in this window, in the order of their sessions.
     tabs: Vec<TabId>,
     /// The one it shows; nothing while it has none.
@@ -258,7 +259,8 @@ fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()
             false
         });
         workspace.update(cx, |it, _| it.sidebar = !hides_sidebar);
-        let shown = Shown { window: window_handle, workspace: workspace.clone(), tabs, place, first };
+        let island = workspace.read(cx).island.clone();
+        let shown = Shown { window: window_handle, workspace: workspace.clone(), island, tabs, place, first };
         cx.global_mut::<Windows>().open.push(shown);
         // Deferred, since the window cannot be reached before it is made.
         cx.defer(follow);
@@ -274,6 +276,11 @@ fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()
 /// The window the user is in, or was in last.
 fn users(cx: &App) -> Option<Shown> {
     cx.global::<Windows>().open.last().cloned()
+}
+
+pub fn island_of(window: AnyWindowHandle, cx: &App) -> Option<Entity<Island>> {
+    let shown = cx.global::<Windows>().open.iter().find(|shown| shown.window == window)?;
+    Some(shown.island.clone())
 }
 
 /// The tab a window shows.
@@ -345,6 +352,16 @@ pub fn open(wanted: Request, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Installs something in a tab of its own, where the user sees what that does.
+pub fn install(installer: &str, beside: Option<PaneId>, cx: &mut App) {
+    let command = vec!["sh".into(), "-c".into(), installer.to_owned()];
+    request(Request::new_tab(beside, Open { command, ..Open::default() }), cx);
+    Hub::of(cx).update(cx, |hub, cx| {
+        hub.servers.retain(|_, server| server.install.as_deref() != Some(installer));
+        cx.notify();
+    });
 }
 
 /// Brings the windows to what the daemon says now, and closes those with nothing left to show.
@@ -542,8 +559,9 @@ mod tests {
     use std::path::Path;
 
     use casterm_proto::event::Envelope;
-    use casterm_proto::{Event, Pane, PaneContent, PaneId, Reply, Request, Session, Side, State, TabId};
-    use gpui_kit::component::WindowExt;
+    use casterm_proto::{
+        Agent, AgentState, Event, Pane, PaneContent, PaneId, Reply, Request, Session, Side, State, TabId,
+    };
     use gpui_kit::{AnyWindowHandle, App, Context, Entity, TestAppContext, Window, px, size};
     use serde_json::{Value, json};
 
@@ -874,6 +892,30 @@ mod tests {
     }
 
     #[test]
+    fn closing_an_agent_at_work_asks_first() {
+        let mut desk = Desk::new();
+        let agent = Agent {
+            name: "claude".into(),
+            state: AgentState::Working,
+            message: None,
+            progress: None,
+            since: 0,
+            resume: None,
+        };
+        desk.change(|state| state.panes.get_mut(&110).unwrap().agent = Some(agent));
+        let asks = |desk: &mut Desk| desk.within(0, |it, _, cx| it.island.read(cx).is_open());
+        desk.press("cmd-shift-w");
+        assert_eq!((asks(&mut desk), desk.own(0)), (true, vec![11, 12, 21]));
+        desk.press("escape");
+        assert_eq!((asks(&mut desk), desk.own(0)), (false, vec![11, 12, 21]));
+        desk.press("cmd-shift-w enter");
+        assert_eq!((asks(&mut desk), desk.own(0)), (false, vec![12, 21]));
+        // Nobody works in this one.
+        desk.press("cmd-shift-w");
+        assert_eq!(desk.own(0), [21]);
+    }
+
+    #[test]
     fn a_new_tab_shows_in_the_window_it_was_asked_for_in() {
         let mut desk = Desk::new();
         desk.press("cmd-d");
@@ -972,6 +1014,6 @@ mod tests {
         // Quitting would lose it.
         desk.activate(0);
         desk.press("cmd-q");
-        assert!(desk.within(0, |_, window, cx| window.has_active_dialog(cx)));
+        assert!(desk.within(0, |it, _, cx| it.island.read(cx).is_open()));
     }
 }

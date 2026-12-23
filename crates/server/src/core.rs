@@ -227,7 +227,7 @@ impl Core {
     }
 
     pub fn notify(&mut self, pane: Option<PaneId>, title: String, body: String) {
-        self.tell(&Event::Notification { pane, title, body });
+        self.tell(&Event::Notification { pane, title, body, of_agent: false });
     }
 
     /// Hands a request to the last window that opened, which answers with [`Request::Answer`].
