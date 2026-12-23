@@ -10,8 +10,11 @@ It runs any agent CLI, and it is made to work best with [Castro](https://github.
 - Pick sensible defaults and say so; ask only about what is the user's to decide, such as money, licenses, publishing and deleting what they rely on.
 - Research a consequential choice before making it, in the source and with measurements, and write down why in `docs/architecture.md`.
 - Test what is easy to get wrong and hard to see: parsing, protocols, layout and merging. Do not test what a look at the window shows, and do not wait on CI.
-- Look at the window after changing it: `script/drive` runs it unseen on a throwaway home and takes screenshots.
+- Do not try each feature by hand as it is made.
+  Write down what only the running app can show, and try all of it at once when several features are in.
+  `script/drive` runs the window unseen on a throwaway home for that, and takes screenshots.
   An unseen window is never active, so what waits for the focus to leave something does not happen in it.
+- Test what goes wrong between windows, keys and the daemon instead: the tests in `app/src/window/windows.rs` press keys in real windows on a stand-in daemon.
 
 ## Code
 
