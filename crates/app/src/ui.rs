@@ -1,16 +1,118 @@
 //! What views are made of besides the kit's components: how rows, panels and small buttons look everywhere.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, WindowExt, button::*, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme, Icon, WindowExt, button::*, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::window::theme::ActiveTones;
 
-/// A small button that is only an icon, with what it does as its tooltip. Tab goes past it, to what is typed into or
-/// says what it does.
-pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tip: impl Into<SharedString>) -> Button {
-    Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip).tab_stop(false)
+/// A small button that is only an icon, in the color of what it lies on, with what it does as its tooltip.
+#[derive(IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    icon: IconName,
+    tip: SharedString,
+    /// The command it runs, if it runs one.
+    command: Option<Box<dyn Action>>,
+    size: Pixels,
+    color: Option<Hsla>,
+    is_disabled: bool,
+    is_selected: bool,
+    act: Option<ClickHandler>,
+}
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tip: impl Into<SharedString>) -> IconButton {
+    IconButton {
+        id: id.into(),
+        icon,
+        tip: tip.into(),
+        command: None,
+        size: px(26.0),
+        color: None,
+        is_disabled: false,
+        is_selected: false,
+        act: None,
+    }
+}
+
+/// A button that runs a command, whose keys its tooltip tells.
+pub fn command_button(id: &'static str, icon: IconName, tip: &'static str, command: impl Action) -> IconButton {
+    let button = IconButton { command: Some(command.boxed_clone()), ..icon_button(id, icon, tip) };
+    button.on_click(move |_, window, cx| window.dispatch_action(command.boxed_clone(), cx))
+}
+
+impl IconButton {
+    pub fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self { act: Some(Box::new(act)), ..self }
+    }
+
+    pub fn size(self, size: Pixels) -> Self {
+        Self { size, ..self }
+    }
+
+    pub fn color(self, color: Hsla) -> Self {
+        Self { color: Some(color), ..self }
+    }
+
+    pub fn disabled(self, is_disabled: bool) -> Self {
+        Self { is_disabled, ..self }
+    }
+
+    pub fn selected(self, is_selected: bool) -> Self {
+        Self { is_selected, ..self }
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (hover, select, radius) = (cx.tones().hover, cx.tones().select, cx.theme().radius);
+        let Self { tip, command, act, .. } = self;
+        let button = h_flex()
+            .id(self.id)
+            .role(Role::Button)
+            .aria_label(tip.clone())
+            .flex_none()
+            .size(self.size)
+            .justify_center()
+            .rounded(radius)
+            .when_some(self.color, |button, color| button.text_color(color))
+            .when(self.is_selected, |button| button.bg(select))
+            .child(Icon::new(self.icon).size(self.size * 0.54))
+            .tooltip(move |window, cx| {
+                let tip = Tooltip::new(tip.clone());
+                let tip = command.iter().fold(tip, |tip, command| tip.action(&**command, None));
+                tip.build(window, cx)
+            });
+        if self.is_disabled {
+            return button.opacity(0.4);
+        }
+        button
+            .hover(|button| button.bg(hover))
+            // Neither what is behind it nor the keyboard notices.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .when_some(act, |button, act| button.on_click(act))
+    }
+}
+
+/// How wide some words are in the interface's font.
+pub fn width_of(words: SharedString, weight: FontWeight, window: &Window, cx: &App) -> Pixels {
+    let theme = cx.theme();
+    let run = TextRun {
+        len: words.len(),
+        font: Font { weight, ..font(theme.font_family.clone()) },
+        color: theme.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(words, theme.font_size, &[run], None).width()
 }
 
 pub trait Looks: InteractiveElement + Styled + FluentBuilder + Sized {
@@ -106,21 +208,35 @@ pub fn rows<V: 'static, E: IntoElement>(
 }
 
 /// Follows the mouse while something is dragged.
-pub struct DragLabel(pub SharedString);
+pub struct DragLabel {
+    words: SharedString,
+    is_shown: Box<dyn Fn(&App) -> bool>,
+}
+
+impl DragLabel {
+    pub fn new(words: SharedString) -> Self {
+        Self { words, is_shown: Box::new(|_| true) }
+    }
+
+    /// Shows it only while something holds.
+    pub fn shown_if(self, is_shown: impl Fn(&App) -> bool + 'static) -> Self {
+        Self { is_shown: Box::new(is_shown), ..self }
+    }
+}
 
 impl Render for DragLabel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(cx.tones().raised)
-            .border_1()
-            .border_color(cx.theme().primary)
-            .text_color(cx.theme().foreground)
-            .text_sm()
-            .shadow_md()
-            .child(self.0.clone())
+        let tones = cx.tones();
+        div().when((self.is_shown)(cx), |label| {
+            label
+                .px(px(10.0))
+                .py(px(5.0))
+                .rounded(px(9.0))
+                .bg(tones.raised)
+                .text_color(tones.ink.text)
+                .shadow(vec![BoxShadow::new(px(0.0), px(14.0), tones.shadow).blur_radius(px(17.0))])
+                .child(self.words.clone())
+        })
     }
 }
 

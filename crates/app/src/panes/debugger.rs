@@ -7,7 +7,7 @@ use casterm_proto::request::Step;
 use casterm_proto::{Event, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -133,7 +133,7 @@ impl DebuggerPane {
 fn render_controls(state: &DebuggerState, cx: &App) -> impl IntoElement + use<> {
     let (runs, stopped) = (state.run.is_some(), state.stopped.is_some());
     let button = |icon: IconName, tip: &'static str, step: Step, on: bool| {
-        let button = icon_button(tip, icon, tip).small().disabled(!on);
+        let button = icon_button(tip, icon, tip).disabled(!on);
         button.on_click(move |_, _, cx| request(Request::Debug { step }, cx))
     };
     let words: SharedString = match (&state.run, &state.stopped) {

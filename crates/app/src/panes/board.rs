@@ -229,7 +229,7 @@ impl BoardPane {
             })
             .on_click(cx.listener(move |this, _, window, cx| this.edit(place, window, cx)))
             .on_drag(DraggedCard { from: place, title }, |dragged, _, _, cx| {
-                cx.new(|_| DragLabel(dragged.title.clone()))
+                cx.new(|_| DragLabel::new(dragged.title.clone()))
             })
             .drag_over::<DraggedCard>(|card, _, _, cx| card.border_t_2().border_color(cx.theme().primary))
             .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {

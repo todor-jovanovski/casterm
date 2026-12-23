@@ -5,21 +5,23 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use casterm_proto::request::{Kind, NewAgent as StartAgent, Open, Step};
-use casterm_proto::{Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
+use casterm_proto::{AgentState, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::*;
 use serde_json::Value;
 
+use super::agents;
 use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
 use super::palette::{Mode, Palette};
 use super::remote::Pairing;
-use super::tab_bar;
+use super::sidebar;
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
 use super::tiles::{Drawn, GAP, Resizing};
+use super::top::{self, Strip};
 use super::windows;
 use crate::panes::browser::BrowserPane;
 use crate::panes::editor::EditorPane;
@@ -36,6 +38,9 @@ pub struct Workspace {
     pub pairing: Option<Pairing>,
     pub sidebar: bool,
     pub drawn: Drawn,
+    pub strip: Strip,
+    /// Where the island's room begins in the top, and how wide it is.
+    pub room: (f32, f32),
     pub resizing: Option<Resizing>,
     /// The pane that was picked up last, and where it would go now.
     pub held: Option<PaneId>,
@@ -80,6 +85,8 @@ impl Workspace {
             pairing: None,
             sidebar: true,
             drawn: Drawn::default(),
+            strip: Strip::default(),
+            room: (0.0, 0.0),
             resizing: None,
             held: None,
             drop_side: None,
@@ -215,7 +222,7 @@ impl Workspace {
         }
         if let Some((session, tab)) = self.here(&state, cx) {
             self.been.insert(session.id, tab.id);
-            let title = format!("{} - {}", tab_bar::title(tab, &state), session.name);
+            let title = format!("{} - {}", top::title(tab, &state), session.name);
             if self.title != title {
                 window.set_window_title(&title);
                 self.title = title;
@@ -423,8 +430,8 @@ impl Workspace {
         }
     }
 
-    /// Closes a pane, a tab or what this window has of a session, once the user has said what becomes of text in it that
-    /// cannot be saved.
+    /// Closes a pane, a tab or what this window has of a session, once the user has said that an agent at work in it may
+    /// end, and what becomes of text in it that cannot be saved.
     pub fn close(&self, closing: Request, cx: &mut Context<Self>) {
         let state = state(cx);
         let (panes, closing) = match closing {
@@ -441,8 +448,23 @@ impl Workspace {
             }
             _ => (Vec::new(), vec![closing]),
         };
+        let at_work = panes.iter().filter_map(|pane| state.panes.get(pane)?.agent.as_ref());
+        let at_work = at_work.filter(|agent| matches!(agent.state, AgentState::Working | AgentState::Blocked));
+        let at_work: Vec<SharedString> = at_work.map(agents::name).collect();
         let close = move |cx: &mut App| closing.into_iter().for_each(|closing| request(closing, cx));
-        windows::once_settled(move |pane| panes.contains(&pane), close, cx);
+        let close = move |cx: &mut App| windows::once_settled(move |pane| panes.contains(&pane), close, cx);
+        let question = match at_work.as_slice() {
+            [] => return close(cx),
+            [name] => format!("{name} is not done yet. Close it anyway?"),
+            names => format!("{} agents are not done yet. Close them anyway?", names.len()),
+        };
+        windows::once_agreed(
+            question,
+            "Closing ends an agent in the middle of its work.",
+            &["Close anyway"],
+            close,
+            cx,
+        );
     }
 
     /// Registers what each command does; the panes' own are registered in the panes.
@@ -573,11 +595,11 @@ impl Render for Workspace {
         let shown = tab.map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
         let view = window.viewport_size();
-        let left = if self.sidebar { px(244.0) } else { GAP };
-        let space = Bounds::from_corners(point(left, px(42.0)), point(view.width - GAP, view.height - px(26.0)));
+        let left = if self.sidebar { sidebar::WIDTH } else { GAP };
+        let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - px(26.0)));
         let tiles = tab.map(|tab| self.render_tiles(tab, space, window, cx));
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
-        let tab_bar = self.render_tab_bar(window, cx).into_any_element();
+        let top = self.render_top(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
         // A click beside the panes leaves the keyboard where it is.
         let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());
@@ -589,14 +611,9 @@ impl Render for Workspace {
             .text_color(cx.tones().cool.text)
             .text_size(cx.theme().font_size)
             .children(tiles)
-            .child(
-                h_flex()
-                    .absolute()
-                    .size_full()
-                    .items_start()
-                    .children(sidebar)
-                    .child(v_flex().flex_1().min_w_0().h_full().child(tab_bar).child(div().flex_1()).child(status_bar)),
-            )
+            .children(sidebar)
+            .child(top)
+            .child(div().absolute().bottom_0().left(left).right_0().child(status_bar))
             // Deferred, so they are drawn over web pages too.
             .children(self.render_remote(cx).map(|card| deferred(card).with_priority(1)))
             .children(self.palette.clone().map(|palette| deferred(palette).with_priority(1)))

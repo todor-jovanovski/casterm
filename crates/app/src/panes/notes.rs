@@ -219,7 +219,6 @@ impl Render for NotesPane {
                             )
                             .child(
                                 icon_button("preview", icon, "Document or text")
-                                    .small()
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                             ),
                     )

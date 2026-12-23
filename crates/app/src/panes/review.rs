@@ -278,12 +278,10 @@ impl ReviewPane {
             )
             .child(
                 icon_button("previous", IconName::ChevronUp, "Previous change")
-                    .small()
                     .on_click(cx.listener(|this, _, _, cx| this.go(false, cx))),
             )
             .child(
                 icon_button("next", IconName::ChevronDown, "Next change")
-                    .small()
                     .on_click(cx.listener(|this, _, _, cx| this.go(true, cx))),
             )
             .child(
@@ -292,7 +290,6 @@ impl ReviewPane {
                     if split { IconName::Rows2 } else { IconName::Columns2 },
                     if split { "One version below the other" } else { "Both versions side by side" },
                 )
-                .small()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.mode = Some(if split { DiffMode::Unified } else { DiffMode::Split });
                     this.follow_mode(cx);
@@ -332,7 +329,7 @@ impl ReviewPane {
                 let icon = if is_gone { IconName::Check } else { IconName::Undo2 };
                 let color = if is_gone { cx.tones().ink.faint } else { cx.theme().primary };
                 icon_button("revert", icon, marker.label().clone())
-                    .text_color(color)
+                    .color(color)
                     .disabled(is_gone)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| {

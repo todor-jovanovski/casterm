@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::hub::{self, Hub, HubEvent, ask, fail, request, state};
 use super::kept::{self, Frame, Kept};
+use super::top;
 use super::workspace::Workspace;
 use crate::panes::Left;
 use crate::panes::editor::ask_to_save;
@@ -246,7 +247,7 @@ fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()
         titlebar: Some(TitlebarOptions {
             title: Some("Casterm".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(14.0), px(15.0))),
+            traffic_light_position: Some(top::WINDOWS_BUTTONS),
         }),
         ..WindowOptions::default()
     };
@@ -450,12 +451,22 @@ pub fn quit(cx: &mut App) {
 pub fn quit_all(cx: &mut App) {
     let detail = "What runs in your terminals ends, agents included. When you open Casterm again, your sessions come \
                   back and agents pick up their conversations.";
-    let ask = move |window: &mut Window, cx: &mut App| {
-        ask_which("End every program and quit?".into(), detail, &["End them and quit"], window, cx)
-    };
+    let question = "End every program and quit?".to_owned();
+    once_agreed(question, detail, &["End them and quit"], |cx| end(end_daemon, cx), cx);
+}
+
+/// Does something the user may not mean, once they have said that they do.
+pub fn once_agreed(
+    question: String,
+    detail: &'static str,
+    yes: &'static [&'static str; 1],
+    act: impl FnOnce(&mut App) + 'static,
+    cx: &mut App,
+) {
+    let ask = move |window: &mut Window, cx: &mut App| ask_which(question, detail, yes, window, cx);
     let then = |answer: Option<usize>, cx: &mut App| {
         if answer.is_some() {
-            end(end_daemon, cx);
+            act(cx);
         }
     };
     ask_user(ask, then, cx);

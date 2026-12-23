@@ -127,12 +127,10 @@ impl ProposalPane {
             )
             .child(
                 icon_button("previous", IconName::ChevronUp, "Previous change")
-                    .small()
                     .on_click(cx.listener(|this, _, window, cx| this.inline.go(false, window, cx))),
             )
             .child(
                 icon_button("next", IconName::ChevronDown, "Next change")
-                    .small()
                     .on_click(cx.listener(|this, _, window, cx| this.inline.go(true, window, cx))),
             )
             .child(

@@ -527,14 +527,13 @@ impl CanvasPane {
 
     fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tools = TOOLS.map(|(tool, icon, name, chord)| {
-            icon_button(name, icon, format!("{name} ({chord})"))
-                .small()
-                .when(self.tool == tool, |button| button.secondary())
-                .on_click(cx.listener(move |this, _, window, cx| {
+            icon_button(name, icon, format!("{name} ({chord})")).selected(self.tool == tool).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.tool = tool;
                     this.focus.focus(window, cx);
                     cx.notify();
-                }))
+                },
+            ))
         });
         let colors = (0..COLORS.len()).map(|index| {
             div()
@@ -556,16 +555,13 @@ impl CanvasPane {
             .children(tools)
             .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
             .child(h_flex().px_1().gap_1p5().children(colors))
-            .child(
-                icon_button("fill", IconName::PaintBucket, "Fill new shapes")
-                    .small()
-                    .when(self.filled, |button| button.secondary())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.filled = !this.filled;
-                        cx.notify();
-                    })),
-            )
-            .child(icon_button("fit", IconName::Maximize, "Show everything (1)").small().on_click(cx.listener(
+            .child(icon_button("fill", IconName::PaintBucket, "Fill new shapes").selected(self.filled).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.filled = !this.filled;
+                    cx.notify();
+                }),
+            ))
+            .child(icon_button("fit", IconName::Maximize, "Show everything (1)").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.fit();
                     cx.notify();

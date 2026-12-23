@@ -13,10 +13,10 @@ mod places;
 mod remote;
 mod sidebar;
 mod status_bar;
-mod tab_bar;
 pub mod text_scale;
 pub mod theme;
 pub mod tiles;
+mod top;
 pub mod windows;
 mod workspace;
 

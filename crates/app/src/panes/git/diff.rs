@@ -103,7 +103,7 @@ impl GitPane {
             let (this, discard) = (markers.clone(), markers.clone());
             // Boxed and colored, so it is not taken for the sign of a changed line.
             let icon = if staged { IconName::SquareMinus } else { IconName::SquarePlus };
-            let button = icon_button("act", icon, marker.label().clone()).text_color(cx.theme().primary);
+            let button = icon_button("act", icon, marker.label().clone()).color(cx.theme().primary);
             let button = button.on_click(move |_, window, cx| {
                 this.update(cx, |this, cx| this.act(act, move |at, _| at == hunk, window, cx));
             });

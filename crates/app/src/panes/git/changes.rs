@@ -135,7 +135,6 @@ impl GitPane {
                                     .child(div().flex_1())
                                     .child(
                                         icon_button("commit-push", IconName::ArrowUpFromLine, "Commit and push")
-                                            .small()
                                             .disabled(!has_message)
                                             .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
                                     )

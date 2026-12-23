@@ -9,6 +9,8 @@ use gpui_kit::*;
 pub const SHINE: Spring = pixels(380, 1.0);
 /// Panes and the sidebar.
 pub const SHEET: Spring = pixels(320, 0.9);
+/// Tabs that make room for each other.
+pub const TAB: Spring = pixels(280, 0.85);
 
 /// A spring for lengths, which is still once nobody sees it move.
 const fn pixels(response: u64, damping: f32) -> Spring {

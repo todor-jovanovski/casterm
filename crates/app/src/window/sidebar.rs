@@ -4,13 +4,13 @@ use casterm_proto::request::Kind;
 use casterm_proto::{Agent, PaneId, Request, Session, SessionId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::hub::{request, state};
 use super::palette::Mode;
-use super::tab_bar::DraggedTab;
 use super::theme::ActiveTones;
+use super::top::{DraggedTab, HEIGHT};
 use super::workspace::{Workspace, rename_session};
 use super::{agents, windows};
 use crate::panes::TOOLS;
@@ -22,7 +22,7 @@ struct DraggedSession {
     name: SharedString,
 }
 
-const WIDTH: Pixels = px(236.0);
+pub const WIDTH: Pixels = px(264.0);
 
 impl Workspace {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -44,7 +44,6 @@ impl Workspace {
             .collect();
         let tools = TOOLS.iter().filter(|tool| tool.kind != Kind::Terminal).map(|tool| {
             icon_button(tool.name, tool.icon, tool.name)
-                .small()
                 .on_click(cx.listener(|this, _, _, cx| this.open_tool(tool.kind, cx)))
         });
         v_flex()
@@ -52,8 +51,7 @@ impl Workspace {
             .w(WIDTH)
             .h_full()
             .pl(px(8.0))
-            // The window's buttons are here.
-            .pt(px(44.0))
+            .pt(HEIGHT)
             .child(
                 v_flex()
                     .id("sessions")
@@ -96,7 +94,7 @@ impl Workspace {
             .choice(active.then(|| cx.tones().raised), cx)
             .on_click(cx.listener(move |this, _, _, cx| this.go_to_session(id, cx)))
             .on_drag(DraggedSession { id, name: name.clone() }, |dragged, _, _, cx| {
-                cx.new(|_| DragLabel(dragged.name.clone()))
+                cx.new(|_| DragLabel::new(dragged.name.clone()))
             })
             .drag_over::<DraggedSession>(|row, _, _, cx| row.border_t_2().border_color(cx.theme().primary))
             .drag_over::<DraggedTab>(|row, _, _, cx| row.bg(cx.theme().drop_target))

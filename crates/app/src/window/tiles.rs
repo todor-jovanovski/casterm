@@ -294,7 +294,7 @@ impl Workspace {
             })
             .on_drag(DraggedPane { id, title }, move |dragged, _, _, cx| {
                 let _ = this.update(cx, |this, _| this.held = Some(dragged.id));
-                cx.new(|_| DragLabel(dragged.title.clone()))
+                cx.new(|_| DragLabel::new(dragged.title.clone()))
             })
     }
 }
