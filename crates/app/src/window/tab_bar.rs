@@ -4,7 +4,7 @@ use casterm_proto::request::{Kind, Open};
 use casterm_proto::{AgentState, Request, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
 use gpui_kit::*;
 
 use super::hub::{request, state};
@@ -174,7 +174,7 @@ impl Workspace {
 
 /// The button that opens a tab, with everything a tab can be.
 fn new_tab_button() -> impl IntoElement {
-    Button::new("new-tab").ghost().small().icon(Icon::new(IconName::Plus)).dropdown_menu(|menu, _, _| {
+    icon_button("new-tab", IconName::Plus, "New tab").small().dropdown_menu(|menu, _, _| {
         let menu = menu
             .menu("Terminal", Box::new(commands::NewTerminal))
             .menu("Agent", Box::new(commands::NewAgent))

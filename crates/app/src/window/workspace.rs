@@ -44,20 +44,23 @@ pub struct Workspace {
     /// What the debugger ran and where it stopped, as last told.
     debugged: Option<String>,
     stopped_at: Option<(PathBuf, u32)>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 const SPIN: Duration = Duration::from_millis(120);
 
 impl Workspace {
     pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let hub = Hub::of(cx);
+        let (hub, focus) = (Hub::of(cx), cx.focus_handle());
         let subscriptions = [
             cx.subscribe_in(&hub, window, Self::told),
             cx.observe(&hub, |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
                 theme::apply(&cx.global::<Config>().clone(), Some(window), cx);
             }),
+            // Nobody types into the window itself.
+            cx.on_focus(&focus, window, Self::focus_pane),
+            cx.on_focus_lost(window, Self::focus_pane),
         ];
         Self {
             views: HashMap::new(),
@@ -69,7 +72,7 @@ impl Workspace {
             splits: SplitBounds::default(),
             drop_side: None,
             focused: None,
-            focus: cx.focus_handle(),
+            focus,
             folder,
             tick: 0,
             ticking: false,
@@ -208,6 +211,12 @@ impl Workspace {
         }
     }
 
+    /// Gives the keyboard back to the pane the user is in.
+    fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = None;
+        self.follow_focus(window, cx);
+    }
+
     /// Advances the spinners while any agent works, and stops with the last one.
     fn spin(&mut self, cx: &mut Context<Self>) {
         self.ticking = true;
@@ -253,8 +262,7 @@ impl Workspace {
         let palette = cx.new(|cx| Palette::new(mode, window, cx));
         cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| {
             this.palette = None;
-            this.focused = None;
-            this.follow_focus(window, cx);
+            this.focus_pane(window, cx);
             cx.notify();
         })
         .detach();
@@ -546,7 +554,9 @@ impl Render for Workspace {
         let sidebar = self.sidebar.then(|| self.render_sidebar(cx).into_any_element());
         let tab_bar = self.render_tab_bar(window, cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
-        let root = div().track_focus(&self.focus).key_context("Workspace");
+        // A click beside the panes leaves the keyboard where it is.
+        let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());
+        let root = root.track_focus(&self.focus).key_context("Workspace");
         self.with_commands(root, cx)
             .size_full()
             .relative()

@@ -50,6 +50,7 @@ impl Workspace {
                     .icon(Icon::new(IconName::Download))
                     .label(format!("Install {name}"))
                     .tooltip(install.clone())
+                    .tab_stop(false)
                     .on_click(move |_, _, cx| {
                         // Where the user sees what it does.
                         let command = vec!["sh".into(), "-c".into(), install.clone()];

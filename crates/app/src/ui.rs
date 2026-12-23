@@ -7,9 +7,10 @@ use gpui_kit::*;
 
 use crate::window::theme::ActiveTones;
 
-/// A small button that is only an icon, with what it does as its tooltip.
+/// A small button that is only an icon, with what it does as its tooltip. Tab goes past it, to what is typed into or
+/// says what it does.
 pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tip: impl Into<SharedString>) -> Button {
-    Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip)
+    Button::new(id).ghost().xsmall().icon(Icon::new(icon)).tooltip(tip).tab_stop(false)
 }
 
 pub trait Looks: InteractiveElement + Styled + FluentBuilder + Sized {
