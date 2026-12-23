@@ -56,6 +56,22 @@ pub struct TextFile {
     _changes: Task<()>,
 }
 
+/// A file as one editor leaves it to the next.
+pub struct Left {
+    path: PathBuf,
+    /// The row the cursor is on, from 1.
+    line: u32,
+    preview: bool,
+    unsaved: Option<Unsaved>,
+}
+
+/// Text that is not in its file yet, with what the file held before it.
+struct Unsaved {
+    text: String,
+    saved: String,
+    on_disk: bool,
+}
+
 /// Why a file's text and the disk do not come together on their own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trouble {
@@ -93,6 +109,37 @@ impl OpenFile {
             });
             [typed, cx.observe(&text.editor, |pane, _, cx| pane.tell_location(cx))]
         });
+        file
+    }
+
+    pub fn leave(&self, cx: &App) -> Left {
+        let text = self.text();
+        let unsaved = text.filter(|text| text.dirty).map(|text| Unsaved {
+            text: text.value(cx),
+            saved: text.saved.clone(),
+            on_disk: text.on_disk,
+        });
+        Left {
+            path: self.path.clone(),
+            line: text.map_or(1, |text| text.place(cx).0),
+            preview: text.is_some_and(|text| text.preview),
+            unsaved,
+        }
+    }
+
+    /// Opens a file as another editor left it.
+    pub fn take_over(left: Left, window: &mut Window, cx: &mut Context<EditorPane>) -> Self {
+        let mut file = Self::open(&left.path, window, cx);
+        let Some(text) = file.text_mut() else { return file };
+        text.preview = left.preview;
+        if let Some(unsaved) = left.unsaved {
+            text.replace(&unsaved.text, window, cx);
+            // As if it had been read here then, so that what the disk has since is told from what the user wrote.
+            (text.saved, text.on_disk) = (unsaved.saved, unsaved.on_disk);
+            text.changed(cx);
+            text.follow_disk(window, cx);
+        }
+        text.reveal(left.line, window, cx);
         file
     }
 

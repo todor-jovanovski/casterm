@@ -41,6 +41,14 @@ pub struct EditorPane {
     _subscriptions: [Subscription; 4],
 }
 
+/// What an editor has open, as it leaves it to the next one of its pane.
+#[derive(Default)]
+pub struct Left {
+    files: Vec<file::Left>,
+    history: Vec<(PathBuf, u32)>,
+    here: usize,
+}
+
 const MOST_HISTORY: usize = 100;
 /// A cursor that moves on within this time was nowhere.
 const STAYS: Duration = Duration::from_millis(100);
@@ -58,7 +66,8 @@ pub fn ask_to_save(files: &str, window: &mut Window, cx: &mut App) -> impl Futur
 }
 
 impl EditorPane {
-    pub fn new(pane: PaneId, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// An editor on a file, beside what the pane's last one had open.
+    pub fn new(pane: PaneId, path: &Path, left: Left, window: &mut Window, cx: &mut Context<Self>) -> Self {
         edits::register(cx.weak_entity(), cx);
         let focus = cx.focus_handle();
         let (this, handle) = (cx.weak_entity(), window.window_handle());
@@ -81,17 +90,24 @@ impl EditorPane {
         .detach();
         let mut editor = Self {
             pane,
-            files: Vec::new(),
+            files: left.files.into_iter().map(|file| OpenFile::take_over(file, window, cx)).collect(),
             active: 0,
             focus,
-            history: Vec::new(),
-            here: 0,
+            history: left.history,
+            here: left.here,
             location: None,
             _location: Task::ready(()),
             _subscriptions: subscriptions,
         };
         editor.show(path, window, cx);
         editor
+    }
+
+    /// Gives up what is open here. The files stay open for the daemon, as the next editor has them at once.
+    pub fn leave(&mut self, cx: &App) -> Left {
+        let files = std::mem::take(&mut self.files);
+        let files = files.iter().map(|file| file.leave(cx)).collect();
+        Left { files, history: std::mem::take(&mut self.history), here: self.here }
     }
 
     /// Shows a file, opening it when it is not open yet.
@@ -488,6 +504,20 @@ impl EditorPane {
                 .into_any_element(),
             Content::Unreadable(why) => nothing(why.clone(), cx).into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+impl EditorPane {
+    /// Writes a text over the one that shows.
+    pub fn write(&mut self, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.text().expect("a text").replace(new, window, cx);
+    }
+
+    /// The files that are open, with their texts and whether those are unsaved.
+    pub fn texts(&self, cx: &App) -> Vec<(PathBuf, String, bool)> {
+        let texts = self.files.iter().filter_map(|file| Some((file.path.clone(), file.text()?)));
+        texts.map(|(path, text)| (path, text.value(cx), text.dirty)).collect()
     }
 }
 

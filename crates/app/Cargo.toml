@@ -50,3 +50,7 @@ gpui-kit = { workspace = true, features = [
 ] }
 gpui-webview.workspace = true
 wry.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

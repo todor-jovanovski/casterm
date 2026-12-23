@@ -15,6 +15,7 @@ use crate::ui::{Looks, icon_button};
 use crate::window::config::Config;
 use crate::window::hub::{Hub, HubEvent, ask, request};
 use crate::window::theme::ActiveTones;
+use crate::window::windows;
 
 pub struct DebuggerPane {
     pane: PaneId,
@@ -175,7 +176,7 @@ fn render_frame(index: usize, frame: &Frame, pane: PaneId, cx: &App) -> impl Int
         .child(div().flex_none().text_xs().text_color(cx.tones().faint).child(place))
         .on_click(move |_, _, cx| {
             if let Some(path) = &path {
-                request(Request::open(path, Some(line), Some(pane)), cx);
+                windows::open(Request::open(path, Some(line), Some(pane)), cx);
             }
         })
 }

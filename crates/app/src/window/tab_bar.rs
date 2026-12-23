@@ -1,7 +1,7 @@
-//! The session's tabs, in the window's title bar.
+//! The session's tabs, in the window's title bar, those included that other windows show.
 
 use casterm_proto::request::{Kind, Open};
-use casterm_proto::{AgentState, Request, Tab, TabId};
+use casterm_proto::{AgentState, PaneId, Request, State, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
@@ -12,7 +12,7 @@ use super::palette::Mode;
 use super::theme::ActiveTones;
 use super::tiles::DraggedPane;
 use super::workspace::{Workspace, rename_tab};
-use super::{agents, commands};
+use super::{agents, commands, windows};
 use crate::panes::{self, TOOLS};
 use crate::ui::{DragLabel, Looks, icon_button};
 
@@ -24,12 +24,17 @@ pub struct DraggedTab {
 
 const HEIGHT: Pixels = px(42.0);
 
+/// A tab's name, which is its active pane's unless the user gave it one.
+pub fn title(tab: &Tab, state: &State) -> String {
+    tab.name.clone().unwrap_or_else(|| state.panes[&tab.active_pane].title.clone())
+}
+
 impl Workspace {
     pub fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let state = state(cx);
         let waiting = state.waiting().len();
         let (tabs, active) =
-            state.active().map_or((&[][..], 0), |session| (session.tabs.as_slice(), session.active_tab));
+            self.here(&state, cx).map_or((&[][..], 0), |(session, tab)| (session.tabs.as_slice(), tab.id));
         let count = tabs.len();
         let tabs: Vec<_> = tabs
             .iter()
@@ -60,7 +65,7 @@ impl Workspace {
                     .gap_1()
                     .overflow_x_scroll()
                     .children(tabs)
-                    .child(new_tab_button())
+                    .child(new_tab_button(self.pane(cx)))
                     // What is dropped after the last tab goes there.
                     .child(
                         div()
@@ -110,7 +115,7 @@ impl Workspace {
         let state = state(cx);
         let panes = tab.layout.panes();
         let pane = &state.panes[&tab.active_pane];
-        let title = SharedString::from(tab.name.clone().unwrap_or_else(|| pane.title.clone()));
+        let title = SharedString::from(title(tab, &state));
         let failed = pane.exited.is_some_and(|code| code != 0);
         let mark = match state.urgency(&panes) {
             Some(state) => agents::mark(state, self.tick, cx).into_any_element(),
@@ -121,6 +126,10 @@ impl Workspace {
             }
         };
         let (id, pane, this) = (tab.id, tab.active_pane, cx.entity());
+        let elsewhere = windows::elsewhere(self.window, cx).contains(&id).then(|| {
+            icon_button("elsewhere", IconName::AppWindow, "In another window")
+                .on_click(move |_, _, cx| windows::go_to(pane, cx))
+        });
         h_flex()
             .id(("tab", id))
             .group("tab")
@@ -139,20 +148,21 @@ impl Workspace {
                 (panes.len() > 1)
                     .then(|| div().flex_none().text_xs().text_color(cx.tones().faint).child(panes.len().to_string())),
             )
+            .children(elsewhere)
             .child(div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
-                icon_button("close", IconName::X, "Close tab").on_click(cx.listener(move |this, _, window, cx| {
+                icon_button("close", IconName::X, "Close tab").on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.close(Request::CloseTab { tab: id }, window, cx);
+                    this.close(Request::CloseTab { tab: id }, cx);
                 })),
             ))
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| this.close(Request::CloseTab { tab: id }, window, cx)),
+                cx.listener(move |this, _, _, cx| this.close(Request::CloseTab { tab: id }, cx)),
             )
             .on_click(move |event, _, cx| {
-                request(Request::Focus { pane }, cx);
+                windows::go_to(pane, cx);
                 if event.click_count() == 2 {
-                    rename_tab(cx);
+                    rename_tab(id, cx);
                 }
                 cx.stop_propagation();
             })
@@ -163,25 +173,25 @@ impl Workspace {
             })
             .context_menu(move |menu, _, _| {
                 let this = this.clone();
-                menu.menu("Rename", Box::new(commands::RenameTab)).separator().item(
-                    PopupMenuItem::new("Close tab").on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.close(Request::CloseTab { tab: id }, window, cx));
+                menu.item(PopupMenuItem::new("Rename").on_click(move |_, _, cx| rename_tab(id, cx))).separator().item(
+                    PopupMenuItem::new("Close tab").on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.close(Request::CloseTab { tab: id }, cx));
                     }),
                 )
             })
     }
 }
 
-/// The button that opens a tab, with everything a tab can be.
-fn new_tab_button() -> impl IntoElement {
-    icon_button("new-tab", IconName::Plus, "New tab").small().dropdown_menu(|menu, _, _| {
+/// The button that opens a tab beside a pane's, with everything a tab can be.
+fn new_tab_button(beside: Option<PaneId>) -> impl IntoElement {
+    icon_button("new-tab", IconName::Plus, "New tab").small().dropdown_menu(move |menu, _, _| {
         let menu = menu
             .menu("Terminal", Box::new(commands::NewTerminal))
             .menu("Agent", Box::new(commands::NewAgent))
             .separator();
         TOOLS.iter().filter(|tool| tool.kind != Kind::Terminal).fold(menu, |menu, tool| {
             menu.item(PopupMenuItem::new(tool.name).on_click(move |_, _, cx| {
-                request(Request::new_tab(Open { kind: Some(tool.kind), ..Open::default() }), cx);
+                request(Request::new_tab(beside, Open { kind: Some(tool.kind), ..Open::default() }), cx);
             }))
         })
     })

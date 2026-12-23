@@ -15,6 +15,7 @@ use gpui_kit::*;
 use crate::ui::{Looks, rows};
 use crate::window::hub::request;
 use crate::window::theme::ActiveTones;
+use crate::window::windows;
 
 pub struct FilesPane {
     pane: PaneId,
@@ -116,7 +117,7 @@ impl FilesPane {
             }
             return self.refresh(cx);
         }
-        request(Request::open(path, None, Some(self.pane)), cx);
+        windows::open(Request::open(path, None, Some(self.pane)), cx);
         cx.notify();
     }
 
@@ -172,7 +173,7 @@ impl FilesPane {
         };
         let folder = if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() };
         let chosen = (self.selected.as_ref() == Some(&path)).then(|| cx.theme().list_active);
-        let own = path.clone();
+        let (own, pane) = (path.clone(), self.pane);
         h_flex()
             .id(index)
             .h(ROW)
@@ -195,7 +196,7 @@ impl FilesPane {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string_lossy().into_owned()));
                 }))
                 .item(PopupMenuItem::new("Terminal here").on_click(move |_, _, cx| {
-                    request(Request::new_tab(Open { cwd: Some(folder.clone()), ..Open::default() }), cx);
+                    request(Request::new_tab(Some(pane), Open { cwd: Some(folder.clone()), ..Open::default() }), cx);
                 }))
                 .item(PopupMenuItem::new("Show in the Finder").on_click(move |_, _, cx| cx.reveal_path(&shown)))
             })

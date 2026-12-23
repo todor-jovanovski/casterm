@@ -11,8 +11,8 @@ use super::hub::{request, state};
 use super::palette::Mode;
 use super::tab_bar::DraggedTab;
 use super::theme::ActiveTones;
-use super::workspace::Workspace;
-use super::{agents, commands};
+use super::workspace::{Workspace, rename_session};
+use super::{agents, windows};
 use crate::panes::TOOLS;
 use crate::ui::{DragLabel, Looks, elapsed, icon_button, section};
 
@@ -35,16 +35,17 @@ impl Workspace {
                 Some(render_waiting(id, state.panes[&id].agent.as_ref()?, &session.name, cx))
             })
             .collect();
+        let here = self.here(&state, cx).map(|(session, _)| session.id);
         let sessions: Vec<_> = state
             .sessions
             .iter()
             .enumerate()
-            .map(|(index, session)| self.render_session(session, index, session.id == state.active_session, cx))
+            .map(|(index, session)| self.render_session(session, index, Some(session.id) == here, cx))
             .collect();
         let tools = TOOLS.iter().filter(|tool| tool.kind != Kind::Terminal).map(|tool| {
             icon_button(tool.name, tool.icon, tool.name)
                 .small()
-                .on_click(cx.listener(|this, _, window, cx| this.open_tool(tool.kind, window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_tool(tool.kind, cx)))
         });
         v_flex()
             .flex_none()
@@ -93,7 +94,7 @@ impl Workspace {
             .gap_2()
             .rounded(cx.theme().radius_lg)
             .choice(active.then(|| cx.tones().raised), cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.go_to_session(index, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.go_to_session(id, cx)))
             .on_drag(DraggedSession { id, name: name.clone() }, |dragged, _, _, cx| {
                 cx.new(|_| DragLabel(dragged.name.clone()))
             })
@@ -117,11 +118,10 @@ impl Workspace {
             .children(urgent.map(|state| agents::mark(state, self.tick, cx)))
             .context_menu(move |menu, _, _| {
                 let this = this.clone();
-                menu.menu("Rename", Box::new(commands::RenameSession)).separator().item(
-                    PopupMenuItem::new("Close session").on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.close(Request::CloseSession { session: id }, window, cx));
-                    }),
-                )
+                let rename = PopupMenuItem::new("Rename").on_click(move |_, _, cx| rename_session(id, cx));
+                menu.item(rename).separator().item(PopupMenuItem::new("Close session").on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.close(Request::CloseSession { session: id }, cx));
+                }))
             });
         let own = panes.iter().filter(|_| active).map(|id| &state.panes[id]);
         let agents = own.filter_map(|pane| {
@@ -135,7 +135,7 @@ impl Workspace {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .choice(None, cx)
-                .on_click(move |_, _, cx| request(Request::Focus { pane }, cx))
+                .on_click(move |_, _, cx| windows::go_to(pane, cx))
                 .child(agents::mark(agent.state, self.tick, cx))
                 .child(div().flex_none().text_color(cx.theme().foreground).child(agent.name.clone()))
                 .child(div().truncate().child(agent.message.clone().unwrap_or(title)));
@@ -156,7 +156,7 @@ fn render_waiting(pane: PaneId, agent: &Agent, session: &str, cx: &App) -> impl 
         .bg(color.opacity(0.1))
         .hover(|card| card.bg(color.opacity(0.17)))
         .cursor_pointer()
-        .on_click(move |_, _, cx| request(Request::Focus { pane }, cx))
+        .on_click(move |_, _, cx| windows::go_to(pane, cx))
         .child(
             h_flex()
                 .gap_1p5()

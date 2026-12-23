@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::agents;
 use super::hub::{Hub, request, state};
+use super::windows;
 use super::workspace::Workspace;
 use crate::panes;
 use crate::ui::{DragLabel, icon_button};
@@ -238,11 +239,11 @@ impl Workspace {
                         icon_button("zoom", zoom, "Zoom")
                             .on_click(move |_, _, cx| request(Request::Zoom { pane: Some(id) }, cx)),
                     )
-                    .child(icon_button("close", IconName::X, "Close").on_click(cx.listener(
-                        move |this, _, window, cx| this.close(Request::Close { pane: Some(id) }, window, cx),
-                    ))),
+                    .child(icon_button("close", IconName::X, "Close").on_click(
+                        cx.listener(move |this, _, _, cx| this.close(Request::Close { pane: Some(id) }, cx)),
+                    )),
             )
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| request(Request::Focus { pane: id }, cx))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| windows::go_to(id, cx))
             .on_drag(DraggedPane { id, title }, |dragged, _, _, cx| cx.new(|_| DragLabel(dragged.title.clone())))
     }
 }

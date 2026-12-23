@@ -18,6 +18,7 @@ use crate::ui::{icon_button, nothing};
 use crate::window::commands::{NextChange, PreviousChange, RevertLines, SendToAgent, UndoRevert};
 use crate::window::hub::{fail, request};
 use crate::window::theme::ActiveTones;
+use crate::window::windows;
 
 pub struct ReviewPane {
     pane: PaneId,
@@ -44,7 +45,8 @@ pub struct ReviewPane {
     _subscriptions: [Subscription; 2],
 }
 
-struct Done {
+/// Something that was reverted, which can be put back.
+pub struct Done {
     /// The file, as its repository has it.
     path: String,
     /// The changes that went with it.
@@ -58,7 +60,8 @@ const WITH_FILES: Pixels = px(820.0);
 const SIDE_BY_SIDE: Pixels = px(1400.0);
 
 impl ReviewPane {
-    pub fn new(pane: PaneId, review: Review, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// A review in which some things were `reverted` before.
+    pub fn new(pane: PaneId, review: Review, reverted: Vec<Done>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         // What lies between two commits stays as it is.
         let watch = review.to.is_none().then(|| {
@@ -83,7 +86,7 @@ impl ReviewPane {
             changes: Vec::new(),
             reading: 0,
             left_out: Vec::new(),
-            reverted: Vec::new(),
+            reverted,
             empty: Some("Reading what changed".into()),
             stale: false,
             width: px(0.0),
@@ -96,6 +99,11 @@ impl ReviewPane {
         };
         pane.load(cx);
         pane
+    }
+
+    /// Gives up what can still be put back.
+    pub fn leave(&mut self) -> Vec<Done> {
+        std::mem::take(&mut self.reverted)
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -214,7 +222,7 @@ impl ReviewPane {
         };
         let line = selected.map(|(_, range)| range.start()).or_else(first).map(|line| line as u32);
         let path = self.review.repo.root.join(&of.path);
-        request(Request::open(&path, line, Some(self.pane)), cx);
+        windows::open(Request::open(&path, line, Some(self.pane)), cx);
     }
 
     fn mode(&self) -> DiffMode {

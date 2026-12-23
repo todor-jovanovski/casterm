@@ -52,6 +52,13 @@ pub fn icon(content: &PaneContent) -> IconName {
     }
 }
 
+/// What the user has in a pane that only its view knows, for the window that shows the pane next.
+pub enum Left {
+    Editor(editor::Left),
+    Commit(git::Draft),
+    Reverted(Vec<review::Done>),
+}
+
 type Shows = Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
 
 /// A pane's view, whatever its kind.
@@ -65,7 +72,8 @@ pub struct PaneView {
 }
 
 impl PaneView {
-    pub fn new(pane: &Pane, window: &mut Window, cx: &mut App) -> Self {
+    /// A view of a pane, with what the user had in its last one.
+    pub fn new(pane: &Pane, left: Option<Left>, window: &mut Window, cx: &mut App) -> Self {
         let (id, content) = (pane.id, pane.content.clone());
         let project = || casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
         match &pane.content {
@@ -73,7 +81,10 @@ impl PaneView {
                 Self::of(cx.new(|cx| terminal::TerminalView::new(id, window, cx)), content, cx)
             }
             PaneContent::Files => Self::of(cx.new(|cx| files::FilesPane::new(id, project(), cx)), content, cx),
-            PaneContent::Git => Self::of(cx.new(|cx| git::GitPane::new(id, project(), window, cx)), content, cx),
+            PaneContent::Git => {
+                let draft = if let Some(Left::Commit(draft)) = left { draft } else { git::Draft::default() };
+                Self::of(cx.new(|cx| git::GitPane::new(id, project(), draft, window, cx)), content, cx)
+            }
             PaneContent::Notes { path } => {
                 Self::of(cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx)), content, cx)
             }
@@ -83,7 +94,8 @@ impl PaneView {
             }
             PaneContent::Review { base, to, .. } => {
                 let review = Review { repo: Repo { root: project() }, base: base.clone(), to: to.clone() };
-                Self::of(cx.new(|cx| review::ReviewPane::new(id, review, window, cx)), content, cx)
+                let reverted = if let Some(Left::Reverted(reverted)) = left { reverted } else { Vec::new() };
+                Self::of(cx.new(|cx| review::ReviewPane::new(id, review, reverted, window, cx)), content, cx)
             }
             PaneContent::Proposal { path, text } => {
                 let (path, text, root) = (path.clone(), text.clone(), project());
@@ -91,7 +103,8 @@ impl PaneView {
             }
             PaneContent::Debug => Self::of(cx.new(|cx| debugger::DebuggerPane::new(id, window, cx)), content, cx),
             PaneContent::Editor { path } => {
-                let editor = cx.new(|cx| editor::EditorPane::new(id, path, window, cx));
+                let left = if let Some(Left::Editor(left)) = left { left } else { editor::Left::default() };
+                let editor = cx.new(|cx| editor::EditorPane::new(id, path, left, window, cx));
                 Self::of(editor.clone(), content, cx).showing(move |content, window, cx| {
                     if let PaneContent::Editor { path } = content {
                         editor.update(cx, |editor, cx| editor.taken_to(path, window, cx));
@@ -122,6 +135,26 @@ impl PaneView {
         self.view.clone().downcast().ok()
     }
 
+    /// Keeps what the user was writing here, and gives up what only this view has for the pane's next one.
+    pub fn leave(&self, cx: &mut App) -> Option<Left> {
+        if let Some(editor) = self.as_a::<editor::EditorPane>() {
+            return Some(Left::Editor(editor.update(cx, |editor, cx| editor.leave(cx))));
+        }
+        if let Some(git) = self.as_a::<git::GitPane>() {
+            return git.read(cx).draft(cx).map(Left::Commit);
+        }
+        if let Some(review) = self.as_a::<review::ReviewPane>() {
+            let reverted = review.update(cx, |review, _| review.leave());
+            return (!reverted.is_empty()).then_some(Left::Reverted(reverted));
+        }
+        if let Some(board) = self.as_a::<board::BoardPane>() {
+            board.update(cx, |board, cx| board.finish(cx));
+        } else if let Some(canvas) = self.as_a::<canvas::CanvasPane>() {
+            canvas.update(cx, |canvas, cx| canvas.finish_writing(cx));
+        }
+        None
+    }
+
     /// Brings the view to what the pane shows now.
     pub fn update(&mut self, pane: &Pane, window: &mut Window, cx: &mut App) {
         if self.content == pane.content {
@@ -132,7 +165,7 @@ impl PaneView {
                 show.clone()(&pane.content, window, cx);
                 self.content = pane.content.clone();
             }
-            None => *self = Self::new(pane, window, cx),
+            None => *self = Self::new(pane, None, window, cx),
         }
     }
 }

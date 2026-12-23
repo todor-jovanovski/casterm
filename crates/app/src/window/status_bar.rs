@@ -14,7 +14,7 @@ impl Workspace {
         let hub = Hub::of(cx).read(cx);
         let (state, debugger, connected) = (hub.state.clone(), hub.debugger.clone(), hub.connected);
         let servers: Vec<_> = hub.servers.iter().map(|(name, server)| (name.clone(), server.clone())).collect();
-        let session = state.active();
+        let (session, pane) = (self.here(&state, cx).map(|(session, _)| session), self.pane(cx));
         let panes = session.map(|session| session.panes()).unwrap_or_default();
         let runs = panes.iter().map(|id| &state.panes[id]);
         let runs = runs.filter(|pane| pane.content.run().is_some() && pane.exited.is_none()).count();
@@ -54,7 +54,7 @@ impl Workspace {
                     .on_click(move |_, _, cx| {
                         // Where the user sees what it does.
                         let command = vec!["sh".into(), "-c".into(), install.clone()];
-                        request(Request::new_tab(Open { command, ..Open::default() }), cx);
+                        request(Request::new_tab(pane, Open { command, ..Open::default() }), cx);
                         Hub::of(cx).update(cx, |hub, cx| {
                             hub.servers.remove(&name);
                             cx.notify();

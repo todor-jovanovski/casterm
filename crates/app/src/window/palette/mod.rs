@@ -18,6 +18,7 @@ use super::commands::{COMMANDS, PALETTE};
 use super::config::{self, Config};
 use super::hub::{TakesText, ask, fail, request, state};
 use super::theme::{self, ActiveTones};
+use super::windows;
 use crate::panes::TOOLS;
 use crate::search::{self, Named, Place};
 use crate::ui::{backdrop, card, rows};
@@ -76,8 +77,8 @@ const MOST_SHOWN: usize = 200;
 const SEARCH_AFTER: Duration = Duration::from_millis(120);
 
 impl Palette {
-    pub fn new(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = state(cx);
+    /// A palette for the project at a root, over the pane the user is in.
+    pub fn new(mode: Mode, root: PathBuf, beside: Option<PaneId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let given = match &mode {
             Mode::Text { text, .. } => text.clone(),
             _ => String::new(),
@@ -96,8 +97,8 @@ impl Palette {
             shown: Vec::new(),
             selected: 0,
             scroll: UniformListScrollHandle::new(),
-            root: state.active().map_or_else(paths::user_home, |session| session.root.clone()),
-            beside: state.focused(),
+            root,
+            beside,
             loading: false,
             _load: Task::ready(()),
             _filter: Task::ready(()),
@@ -122,11 +123,16 @@ impl Palette {
             Mode::Themes => self.set_items(items::themes(cx.global::<Config>()), cx),
             Mode::Places { places, .. } => self.set_items(items::places(places, &root), cx),
             Mode::Runs { .. } => {
-                let runs = ask(Request::Runs { cwd: None }, cx);
+                let runs = ask(Request::Runs { cwd: self.folder(cx) }, cx);
                 self.load_from(cx, async move { runs.await.map(|answer| items::runs(&answer)).unwrap_or_default() });
             }
             Mode::Lines | Mode::Text { .. } => {}
         }
+    }
+
+    /// The folder of the pane the user came from.
+    fn folder(&self, cx: &App) -> Option<PathBuf> {
+        state(cx).panes.get(&self.beside?).map(|pane| pane.cwd.clone())
     }
 
     fn load_with(&mut self, cx: &mut Context<Self>, work: impl FnOnce() -> Vec<Item> + Send + 'static) {
@@ -261,13 +267,15 @@ impl Palette {
                 return window.defer(cx, move |window, cx| window.dispatch_action((COMMANDS[index].action)(), cx));
             }
             Act::Theme(name) => return choose_theme(&name, cx),
-            Act::Focus(pane) => Request::Focus { pane },
-            Act::OpenFile(path, line) => Request::open(&path, line, pane),
-            Act::OpenSession(path) => Request::open_session(path),
+            Act::Focus(pane) => return windows::go_to(pane, cx),
+            Act::OpenFile(path, line) => return windows::open(Request::open(&path, line, pane), cx),
+            Act::OpenSession(path) => return windows::open(Request::open_session(path), cx),
             Act::Cast(kind) => {
                 Request::Split { pane, side: Side::Right, open: Open { kind: Some(kind), ..Open::default() } }
             }
-            Act::Run(name) => Request::Run { name, cwd: None, debug: matches!(self.mode, Mode::Runs { debug: true }) },
+            Act::Run(name) => {
+                Request::Run { name, cwd: self.folder(cx), debug: matches!(self.mode, Mode::Runs { debug: true }) }
+            }
         };
         request(wanted, cx);
     }

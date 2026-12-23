@@ -704,8 +704,9 @@ impl Request {
         Self::OpenSession { path, name: None, command: Vec::new() }
     }
 
-    pub fn new_tab(open: Open) -> Self {
-        Self::NewTab { session: None, name: None, pane: None, open }
+    /// Opens a tab in the session of a pane, or in the one the user is in without it.
+    pub fn new_tab(beside: Option<PaneId>, open: Open) -> Self {
+        Self::NewTab { session: None, name: None, pane: beside, open }
     }
 
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.

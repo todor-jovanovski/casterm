@@ -1,7 +1,7 @@
 # Casterm
 
 A native terminal for working with agents.
-Your sessions, tabs and panes live in a daemon, so closing the window ends nothing, and beside the terminals there is what you would otherwise leave them for: an editor, git, a browser, a board, notes, a canvas and a debugger.
+Your sessions, tabs and panes live in a daemon, so closing a window ends nothing, and beside the terminals there is what you would otherwise leave them for: an editor, git, a browser, a board, notes, a canvas and a debugger.
 
 It runs any agent CLI, shows which of them work and which wait for you, and works best with [Castro](https://github.com/todor-jovanovski/castro).
 
@@ -32,7 +32,8 @@ You need Rust and Xcode's command line tools.
 | --- | --- |
 | ⌘K | Find anything: commands, sessions, files |
 | ⌘O and a letter | Cast a pane: `g` git, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
-| ⌘T, ⌘⇧N | New terminal, new agent |
+| ⌘T, ⌘⇧N, ⌘N | New terminal, new agent, new window |
+| ⌘⌥O | Open a folder as a session |
 | ⌘D, ⌘⇧D, ⌘W | Split right, split down, close |
 | ⌘⌥ and arrows | Go to the pane beside |
 | ⌘J | Go to the agent that waits for you |

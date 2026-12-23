@@ -16,6 +16,11 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   Programs, their screens and the layout live in `casterm serve`, so closing the window, quitting or crashing it loses nothing, and a phone sees what the window sees.
   `casterm upgrade` replaces the daemon by executing the new version in the same process: the programs stay its children, and their terminals' descriptors and the socket stay open, so nobody finds it silent and starts a second one.
   After a reboot, each pane comes back over its saved screen, and agents pick up their conversations.
+- **A tab is in one window at a time.**
+  A terminal has one size, and a page or a text that is open twice would be two, so a pane's view is in the window that shows its tab, or showed it last.
+  The next window takes over what only the view had, such as text that could not be saved, and closing a window asks nothing.
+  Going to a tab that another window shows goes to that window, and one that ⌘N opened closes with its tab, as in other terminals.
+  The daemon knows of one user and of no windows: the window the user was in last follows them, and when an agent opens something in another one, the app tells the daemon where the user still is.
 - **A window and a daemon of different builds notice.**
   Both compute the protocol they speak from the types themselves, so nobody minds a version number.
   A window that opens onto an older daemon makes it its own version, and one whose daemon became newer offers to start again.
@@ -90,6 +95,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What a kind of pane shows | its module in `app/src/panes`, which `panes/mod.rs` lists |
 | A command, its chord and its title | a line in `app/src/window/commands.rs`, and what it does in `workspace.rs` or the pane it is for |
 | The menu bar | `app/src/window/menus.rs`, which says what may be in it |
+| Which tab each window shows, and what closing windows and quitting do | `app/src/window/windows.rs` |
 | What a key sends to a program | `app/src/panes/terminal/keys.rs` for what was pressed, `term/src/input.rs` for its bytes |
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |

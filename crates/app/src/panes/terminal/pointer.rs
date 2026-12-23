@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use super::{TerminalView, keys};
 use crate::window::config::Config;
-use crate::window::hub::request;
+use crate::window::windows;
 
 /// Who has a button that is held.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -179,6 +179,7 @@ impl TerminalView {
         if website && (elsewhere || !local && !cx.global::<Config>().window.open_links) {
             return cx.open_url(&link.target);
         }
-        request(Request::Open { target: link.target.clone(), line: None, pane: Some(self.pane), cwd: None }, cx);
+        let target = link.target.clone();
+        windows::open(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
     }
 }

@@ -17,16 +17,21 @@ use futures::channel::oneshot;
 use gpui_kit::*;
 use serde_json::Value;
 
+use super::windows;
 use crate::search::Place;
 
 pub struct Hub {
     pub state: Rc<State>,
+    /// Whether the daemon has said yet what its state is.
+    pub knows_state: bool,
     pub debugger: Rc<DebuggerState>,
     /// What each language server that is not ready does.
     pub servers: BTreeMap<String, ServerState>,
     /// A line to show in a file whose editor may still be opening.
     pub reveal: Option<(PathBuf, u32)>,
     pub connected: bool,
+    /// Where the user went last, and the request that says so, until the daemon has answered it.
+    going: Option<(u64, PaneId)>,
     requests: flume::Sender<Envelope>,
     asked: HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     last_id: u64,
@@ -50,6 +55,11 @@ pub enum HubEvent {
     State,
     /// What else the daemon tells.
     Daemon(Event),
+    /// A program starts under the debugger, or stops at another line.
+    Debugging {
+        starts: bool,
+        at: Option<(PathBuf, u32)>,
+    },
     /// The user is to choose one of some places.
     Choose {
         title: &'static str,
@@ -92,6 +102,18 @@ pub fn ask(request: Request, cx: &mut App) -> impl Future<Output = Result<Value,
     async move { answer.await.unwrap_or_else(|_| Err("the daemon went away".into())) }
 }
 
+/// Goes to a pane, as [`windows::go_to`] does with the window that shows it. The state has it at once, and the daemon
+/// says the same a moment later.
+pub fn focus(pane: PaneId, cx: &mut App) {
+    Hub::of(cx).update(cx, |hub, cx| {
+        hub.going = Some((hub.send(Request::Focus { pane }), pane));
+        if hub.go() {
+            cx.emit(HubEvent::State);
+            cx.notify();
+        }
+    });
+}
+
 /// Tells the user what went wrong.
 pub fn fail(error: impl Display, cx: &mut App) {
     emit(HubEvent::Failed(error.to_string()), cx);
@@ -117,7 +139,7 @@ pub fn tell_agent_near(pane: PaneId, text: String, cx: &mut App) {
     match state(cx).agent_near(pane) {
         Some(agent) => {
             request(Request::Send { pane: agent, text, enter: false }, cx);
-            request(Request::Focus { pane: agent }, cx);
+            windows::go_to(agent, cx);
         }
         None => fail("No agent is open in this session", cx),
     }
@@ -127,7 +149,7 @@ fn emit(event: HubEvent, cx: &mut App) {
     Hub::of(cx).update(cx, |_, cx| cx.emit(event));
 }
 
-enum FromDaemon {
+pub enum FromDaemon {
     Connected,
     Newer,
     Lost,
@@ -137,9 +159,20 @@ enum FromDaemon {
 const RETRY: Duration = Duration::from_millis(150);
 
 impl Hub {
-    /// Connects the window to the daemon.
+    /// Connects the windows to the daemon.
     pub fn start(cx: &mut App) {
-        let hub = cx.new(Self::new);
+        let (requests, to_send) = flume::unbounded();
+        let (replies, received) = flume::unbounded();
+        std::thread::Builder::new()
+            .name("daemon".into())
+            .spawn(move || connect(&to_send, &replies))
+            .expect("a thread for the daemon's connection");
+        Self::listen(requests, received, cx);
+    }
+
+    /// Asks a daemon through one channel, and hears from it through the other.
+    pub fn listen(requests: flume::Sender<Envelope>, received: flume::Receiver<FromDaemon>, cx: &mut App) {
+        let hub = cx.new(|cx| Self::new(requests, received, cx));
         cx.set_global(TheHub(hub));
     }
 
@@ -147,13 +180,7 @@ impl Hub {
         cx.global::<TheHub>().0.clone()
     }
 
-    fn new(cx: &mut Context<Self>) -> Self {
-        let (requests, to_send) = flume::unbounded::<Envelope>();
-        let (replies, received) = flume::unbounded();
-        std::thread::Builder::new()
-            .name("daemon".into())
-            .spawn(move || connect(&to_send, &replies))
-            .expect("a thread for the daemon's connection");
+    fn new(requests: flume::Sender<Envelope>, received: flume::Receiver<FromDaemon>, cx: &mut Context<Self>) -> Self {
         let receiving = cx.spawn(async move |hub, cx| {
             while let Ok(message) = received.recv_async().await {
                 if hub.update(cx, |hub, cx| hub.receive(message, cx)).is_err() {
@@ -163,10 +190,12 @@ impl Hub {
         });
         Self {
             state: Rc::default(),
+            knows_state: false,
             debugger: Rc::default(),
             servers: BTreeMap::new(),
             reveal: None,
             connected: false,
+            going: None,
             requests,
             asked: HashMap::new(),
             last_id: 0,
@@ -188,18 +217,21 @@ impl Hub {
             FromDaemon::Newer => cx.emit(HubEvent::Outdated),
             FromDaemon::Lost => {
                 self.connected = false;
+                self.going = None;
                 // Whoever waits for an answer from a daemon that is gone should not wait for ever.
                 self.asked.clear();
             }
             FromDaemon::Reply(Reply::Event { event }) => self.told(*event, cx),
             // An answer changes nothing here, so nothing is drawn for it.
             FromDaemon::Reply(Reply::Result { id, result }) => {
+                self.going.take_if(|(going, _)| *going == id);
                 if let Some(asked) = self.asked.remove(&id) {
                     let _ = asked.send(Ok(result));
                 }
                 return;
             }
             FromDaemon::Reply(Reply::Error { id, error }) => {
+                self.going.take_if(|(going, _)| *going == id);
                 match self.asked.remove(&id) {
                     Some(asked) => drop(asked.send(Err(error))),
                     None => cx.emit(HubEvent::Failed(error)),
@@ -212,7 +244,14 @@ impl Hub {
 
     fn told(&mut self, event: Event, cx: &mut Context<Self>) {
         match &event {
-            Event::Debugger(state) => self.debugger = Rc::new(state.clone()),
+            Event::Debugger(state) => {
+                let before = std::mem::replace(&mut self.debugger, Rc::new(state.clone()));
+                let starts = state.run.is_some() && state.run != before.run;
+                let at = stopped_at(state).filter(|at| Some(at) != stopped_at(&before).as_ref());
+                if starts || at.is_some() {
+                    cx.emit(HubEvent::Debugging { starts, at });
+                }
+            }
             Event::Reveal { path, line } => self.reveal = Some((path.clone(), *line)),
             Event::LanguageServer { name, status: Some(status), install } => {
                 let state = ServerState { status: status.clone(), install: install.clone() };
@@ -223,11 +262,17 @@ impl Hub {
         }
         cx.emit(match event {
             Event::State(state) => {
-                self.state = Rc::new(state);
+                (self.state, self.knows_state) = (Rc::new(state), true);
+                self.go();
                 HubEvent::State
             }
             event => HubEvent::Daemon(event),
         });
+    }
+
+    /// Puts the user where they went in a state that may be from before that, unless it does not know the pane yet.
+    fn go(&mut self) -> bool {
+        self.going.is_some_and(|(_, pane)| Rc::make_mut(&mut self.state).focus(pane).is_ok())
     }
 
     fn send(&mut self, request: Request) -> u64 {
@@ -235,6 +280,12 @@ impl Hub {
         let _ = self.requests.send(Envelope { id: self.last_id, request });
         self.last_id
     }
+}
+
+/// The line a debugged program is stopped at.
+fn stopped_at(state: &DebuggerState) -> Option<(PathBuf, u32)> {
+    let top = state.frames.first()?;
+    Some((top.path.clone()?, top.line))
 }
 
 /// Keeps a connection to the daemon, starting it when none runs and connecting again when it restarts.

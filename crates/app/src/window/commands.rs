@@ -74,13 +74,15 @@ commands! {
     FindInFiles "find-in-files" "Find in files" None, ["cmd-shift-f"];
     Cast "cast" "Cast a pane: open anything beside this one" None, ["cmd-o"];
 
+    NewWindow "new-window" "New window" None, ["cmd-n"];
     NewTerminal "new-terminal" "New terminal" None, ["cmd-t"];
     NewAgent "new-agent" "New agent" None, ["cmd-shift-n"];
-    OpenFolder "open-folder" "Open folder as a session" None, ["cmd-n"];
+    OpenFolder "open-folder" "Open folder as a session" None, ["cmd-alt-o"];
     SplitRight "split-right" "Split right" None, ["cmd-d"];
     SplitDown "split-down" "Split down" None, ["cmd-shift-d"];
     ClosePane "close-pane" "Close pane" None, ["cmd-w"];
     CloseTab "close-tab" "Close tab" None, ["cmd-shift-w"];
+    CloseWindow "close-window" "Close window, leaving everything running" None, [];
     ZoomPane "zoom-pane" "Zoom pane, or give it its size back" None, ["cmd-shift-enter"];
     BalancePanes "balance-panes" "Give every pane the same space" None, ["cmd-alt-="];
     PaneToTab "pane-to-tab" "Move pane to a tab of its own" None, [];

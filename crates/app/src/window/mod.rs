@@ -1,4 +1,4 @@
-//! The window: sessions on the left, tabs on top, and panes as tiles.
+//! The windows: sessions on the left, tabs on top, and panes as tiles.
 
 mod agents;
 pub mod commands;
@@ -13,6 +13,7 @@ mod tab_bar;
 pub mod text_scale;
 pub mod theme;
 mod tiles;
+pub mod windows;
 mod workspace;
 
 use std::path::PathBuf;
@@ -26,7 +27,6 @@ use self::commands::*;
 use self::config::Config;
 use self::hub::Hub;
 use self::text_scale::TextScale;
-use self::workspace::Workspace;
 
 const FONTS: [&[u8]; 4] = [
     include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf"),
@@ -55,49 +55,19 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
         Hub::start(cx);
         theme::apply(&config, None, cx);
         watch_config(cx);
+        take_app_commands(cx);
         cx.activate(true);
-
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1440.0), px(900.0)), cx)),
-            window_min_size: Some(size(px(640.0), px(400.0))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Casterm".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(14.0), px(15.0))),
-            }),
-            ..WindowOptions::default()
-        };
-        open_window(options, cx, move |window, cx| {
-            let workspace = cx.new(|cx| Workspace::new(folder, window, cx));
-            let closing = workspace.clone();
-            window.on_window_should_close(cx, move |window, cx| {
-                closing.update(cx, |workspace, cx| workspace.quit(window, cx));
-                false
-            });
-            take_app_commands(&workspace, window, cx);
-            workspace
-        })
-        .detach_and_log_err(cx);
+        windows::start(folder, cx);
     });
     Ok(())
 }
 
-/// Registers what the commands about the app itself do, which count while its window is minimized too.
-fn take_app_commands(workspace: &Entity<Workspace>, window: &Window, cx: &mut App) {
-    let (handle, workspace) = (window.window_handle(), workspace.clone());
-    let quit = move |act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>), cx: &mut App| {
-        let workspace = workspace.clone();
-        // Deferred: a key's command comes while the window still handles the key, and cannot be reached.
-        cx.defer(move |cx| {
-            let asked = handle.update(cx, |_, window, cx| workspace.update(cx, |it, cx| act(it, window, cx)));
-            if asked.is_err() {
-                cx.quit();
-            }
-        });
-    };
-    let quit_all = quit.clone();
-    cx.on_action(move |_: &Quit, cx| quit(Workspace::quit, cx));
-    cx.on_action(move |_: &QuitAll, cx| quit_all(Workspace::quit_all, cx));
+/// Registers what the commands about the app itself do, which count while every window is minimized too.
+fn take_app_commands(cx: &mut App) {
+    cx.on_action(|_: &NewWindow, cx| windows::open_another(cx));
+    cx.on_action(|_: &CloseWindow, cx| windows::close_users(cx));
+    cx.on_action(|_: &Quit, cx| windows::quit(cx));
+    cx.on_action(|_: &QuitAll, cx| windows::quit_all(cx));
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());

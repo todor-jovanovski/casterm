@@ -54,6 +54,13 @@ pub struct GitPane {
     _subscriptions: [Subscription; 4],
 }
 
+/// A commit that is still being written.
+#[derive(Default)]
+pub struct Draft {
+    message: String,
+    amend: bool,
+}
+
 /// The commits and what points at them.
 #[derive(Default)]
 struct History {
@@ -83,7 +90,7 @@ const SETTLES: Duration = Duration::from_millis(500);
 const NARROW: Pixels = px(860.0);
 
 impl GitPane {
-    pub fn new(pane: PaneId, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(pane: PaneId, root: PathBuf, draft: Draft, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let this = cx.weak_entity();
         let watch = crate::watch::project(&root, SETTLES, cx, move |cx| {
             let _ = this.update(cx, |this, cx| {
@@ -92,7 +99,8 @@ impl GitPane {
             });
         });
         let message = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(3, 10).placeholder("What this commit does (⌘↩ commits)")
+            let message = TextareaState::new(window, cx).auto_grow(3, 10).default_value(draft.message);
+            message.placeholder("What this commit does (⌘↩ commits)")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let patch = Patch::new(cx);
@@ -121,7 +129,7 @@ impl GitPane {
             selected: None,
             commit: None,
             message,
-            amend: false,
+            amend: draft.amend,
             search,
             busy: None,
             stale: false,
@@ -136,6 +144,12 @@ impl GitPane {
         };
         pane.load(cx);
         pane
+    }
+
+    /// The commit the user has begun to write.
+    pub fn draft(&self, cx: &App) -> Option<Draft> {
+        let message = self.message.read(cx).value().to_string();
+        (!message.is_empty()).then_some(Draft { message, amend: self.amend })
     }
 
     /// Reads what changed, and the history when it moved.

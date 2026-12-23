@@ -14,6 +14,7 @@ use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 use crate::ui::icon_button;
 use crate::window::commands::{BROWSER, Redo, SelectAll, Undo};
 use crate::window::hub::{fail, request};
+use crate::window::windows;
 
 pub struct BrowserPane {
     pane: PaneId,
@@ -160,7 +161,7 @@ impl BrowserPane {
                 self.url = url;
             }
             News::NewWindow(target) => {
-                return request(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
+                return windows::open(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
             }
         }
         let title = if self.title.is_empty() { shown(&self.url) } else { self.title.clone() };

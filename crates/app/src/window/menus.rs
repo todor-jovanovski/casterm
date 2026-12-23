@@ -26,6 +26,7 @@ pub fn show(cx: &App) {
             item(QuitAll),
         ]),
         Menu::new("File").items([
+            item(NewWindow),
             item(NewTerminal),
             item(OpenFolder),
             item(NewAgent),
@@ -33,6 +34,7 @@ pub fn show(cx: &App) {
             item(ClosePane),
             item(CloseTab),
             item(CloseSession),
+            MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
