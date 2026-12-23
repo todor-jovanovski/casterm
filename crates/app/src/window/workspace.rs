@@ -83,6 +83,12 @@ impl Workspace {
                 self.notify_user(*pane, title, body, window, cx);
             }
             HubEvent::Daemon(_) => {}
+            HubEvent::Choose { title, places } => {
+                self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
+            }
+            HubEvent::AskText { title, text, act } => {
+                self.show_palette(Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() }, window, cx);
+            }
         }
     }
 
@@ -309,14 +315,14 @@ impl Workspace {
         on! { root,
             Palette => |this, window, cx| this.show_palette(Mode::Everything, window, cx);
             GoToFile => |this, window, cx| this.show_palette(Mode::Files, window, cx);
-            FindInFiles => |this, window, cx| this.show_palette(Mode::Text, window, cx);
+            FindInFiles => |this, window, cx| this.show_palette(Mode::Lines, window, cx);
             Cast => |this, window, cx| this.show_palette(Mode::Cast, window, cx);
             OpenFolder => |this, window, cx| this.show_palette(Mode::Folders, window, cx);
             Run => |this, window, cx| this.show_palette(Mode::Runs { debug: false }, window, cx);
             DebugRun => |this, window, cx| this.show_palette(Mode::Runs { debug: true }, window, cx);
             ChooseTheme => |this, window, cx| this.show_palette(Mode::Themes, window, cx);
-            RenameTab => |this, window, cx| this.show_palette(Mode::RenameTab, window, cx);
-            RenameSession => |this, window, cx| this.show_palette(Mode::RenameSession, window, cx);
+            RenameTab => |this, window, cx| this.rename_tab(window, cx);
+            RenameSession => |this, window, cx| this.rename_session(window, cx);
 
             NewTerminal => |this, _window, cx| this.request(Request::NewTab {
                 session: None, name: None, pane: this.active_pane(cx), open: Open::default(),
@@ -369,6 +375,28 @@ impl Workspace {
         }
         .on_action(cx.listener(|this, action: &GoToTab, _, cx| this.go_to_tab(action.0, cx)))
         .on_action(cx.listener(|this, action: &GoToSession, _, cx| this.go_to_session(action.0, cx)))
+    }
+
+    pub fn rename_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.hub.read(cx).state.active();
+        let Some(tab) = session.and_then(|session| session.tab(session.active_tab)).cloned() else { return };
+        let hub = self.hub.clone();
+        let title = "The tab's name; empty to name it after its pane".to_owned();
+        super::ask_for_text(title, tab.name.unwrap_or_default(), window, cx, move |name, _, cx| {
+            let request = Request::RenameTab { tab: tab.id, name: Some(name) };
+            hub.update(cx, |hub, cx| hub.request(request, cx));
+        });
+    }
+
+    fn rename_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.hub.read(cx).state.active().cloned() else { return };
+        let hub = self.hub.clone();
+        super::ask_for_text("The session's name".into(), session.name, window, cx, move |name, _, cx| {
+            if !name.is_empty() {
+                let request = Request::RenameSession { session: session.id, name };
+                hub.update(cx, |hub, cx| hub.request(request, cx));
+            }
+        });
     }
 
     fn open_settings(&self, cx: &mut Context<Self>) {

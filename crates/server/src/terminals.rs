@@ -324,6 +324,8 @@ impl Core {
 
     fn set_title(&mut self, id: PaneId, title: String) {
         if let Some(pane) = self.state.panes.get_mut(&id)
+            // A run keeps its own name.
+            && !matches!(&pane.content, PaneContent::Terminal { run: Some(_), .. })
             && !title.is_empty()
             && pane.title != title
         {
@@ -405,11 +407,14 @@ impl Core {
         let at_prompt = foreground == terminal.pty.pid;
 
         if let Some(pane) = self.state.panes.get_mut(&id) {
-            if let Some(folder) = folder.filter(|folder| *folder != pane.cwd) {
+            // A command's own folder is where it starts again; a shell is wherever the user went.
+            let is_shell = matches!(&pane.content, PaneContent::Terminal { command, .. } if command.is_empty());
+            if let Some(folder) = folder.filter(|folder| is_shell && *folder != pane.cwd) {
                 pane.cwd = folder;
                 self.state_changed = true;
             }
-            if terminal.title.is_empty() {
+            let is_run = matches!(&pane.content, PaneContent::Terminal { run: Some(_), .. });
+            if terminal.title.is_empty() && !is_run {
                 let program = arguments.first().map(|program| program.trim_start_matches('-'));
                 let program = program.and_then(|program| program.rsplit('/').next()).unwrap_or("terminal");
                 if pane.title != program {

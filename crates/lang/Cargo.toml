@@ -1,5 +1,6 @@
 [package]
 name = "casterm-lang"
+description = "Language servers, debug adapters and run configurations"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +11,14 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
+casterm-proto.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

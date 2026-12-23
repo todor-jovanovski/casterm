@@ -52,10 +52,8 @@ struct Themes {
 #[derive(Clone, Copy)]
 pub struct Tones {
     pub base: Hsla,
-    pub surface: Hsla,
     pub raised: Hsla,
     pub faint: Hsla,
-    pub accent: Hsla,
 }
 
 impl Global for Tones {}
@@ -123,10 +121,8 @@ impl Palette {
         let color = |hex: &str| Hsla::from(parse(hex));
         cx.set_global(Tones {
             base: color(&self.base),
-            surface: color(&self.surface),
             raised: color(&self.raised),
             faint: color(&self.faint),
-            accent: color(&self.accent),
         });
         let theme: ThemeConfig = match serde_json::from_value(self.kit_theme(config)) {
             Ok(theme) => theme,

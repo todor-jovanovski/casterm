@@ -1,5 +1,6 @@
 //! What a pane shows. Each kind is a view of its own; the window knows only this.
 
+pub mod editor;
 pub mod terminal;
 
 use casterm_proto::{Pane, PaneContent};
@@ -26,6 +27,15 @@ impl PaneView {
                 let view = cx.new(|cx| terminal::TerminalView::new(pane.id, hub.clone(), window, cx));
                 Self::of(view, content, cx)
             }
+            PaneContent::Editor { path } => {
+                let view = cx.new(|cx| editor::EditorPane::new(pane.id, path, hub.clone(), window, cx));
+                let shown = view.clone();
+                Self::of(view, content, cx).showing(move |content, window, cx| {
+                    if let PaneContent::Editor { path } = content {
+                        shown.update(cx, |editor, cx| editor.show(path, window, cx));
+                    }
+                })
+            }
             _ => {
                 let view = cx.new(|cx| Unbuilt { focus: cx.focus_handle() });
                 Self::of(view, content, cx)
@@ -35,6 +45,11 @@ impl PaneView {
 
     fn of<V: Render + Focusable>(view: Entity<V>, content: PaneContent, cx: &App) -> Self {
         Self { focus: view.focus_handle(cx), view: view.into(), show: None, content }
+    }
+
+    fn showing(mut self, show: impl Fn(&PaneContent, &mut Window, &mut App) + 'static) -> Self {
+        self.show = Some(std::rc::Rc::new(show));
+        self
     }
 
     /// Brings the view to what the pane shows now.

@@ -1,10 +1,12 @@
 //! The window's side of the daemon: its state, kept current, and requests with their answers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use casterm_proto::client::{Connection, write_line};
-use casterm_proto::request::{Envelope, Reply};
+use casterm_proto::request::{DebuggerState, Envelope, Reply};
 use casterm_proto::{Event, Request, State, paths};
 use futures::channel::oneshot;
 use gpui_kit::*;
@@ -12,16 +14,43 @@ use serde_json::Value;
 
 type Asked = oneshot::Sender<Result<Value, String>>;
 
+pub type TakesText = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// Takes edits to a file if it has the file open.
+type TakesEdits = Rc<dyn Fn(&Path, &crate::panes::editor::Offered, &mut App)>;
+
 pub struct Hub {
     pub state: State,
+    pub debugger: DebuggerState,
+    /// What each language server that is not ready does.
+    pub servers: BTreeMap<String, ServerState>,
+    pub editors: Vec<TakesEdits>,
     pub connected: bool,
     requests: flume::Sender<Envelope>,
     asked: HashMap<u64, Asked>,
     last_id: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct ServerState {
+    pub status: String,
+    /// The command that installs it, when it is missing.
+    pub install: Option<String>,
+}
+
+/// A line of a file, as a list of them shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub path: PathBuf,
+    pub line: u32,
+    pub text: String,
+}
+
 pub enum HubEvent {
     Daemon(Event),
+    /// The user is to choose one of some places.
+    Choose { title: &'static str, places: Vec<Place> },
+    /// The user is to type a line, which `act` takes.
+    AskText { title: String, text: String, act: TakesText },
     /// A request nobody waited for failed.
     Failed(String),
 }
@@ -52,7 +81,16 @@ impl Hub {
             }
         })
         .detach();
-        Self { state: State::default(), connected: false, requests, asked: HashMap::new(), last_id: 0 }
+        Self {
+            state: State::default(),
+            debugger: DebuggerState::default(),
+            servers: BTreeMap::new(),
+            editors: Vec::new(),
+            connected: false,
+            requests,
+            asked: HashMap::new(),
+            last_id: 0,
+        }
     }
 
     fn receive(&mut self, message: FromDaemon, cx: &mut Context<Self>) {
@@ -64,8 +102,15 @@ impl Hub {
                 self.asked.clear();
             }
             FromDaemon::Reply(Reply::Event { event }) => {
-                if let Event::State(state) = &*event {
-                    self.state = state.clone();
+                match &*event {
+                    Event::State(state) => self.state = state.clone(),
+                    Event::Debugger(state) => self.debugger = state.clone(),
+                    Event::LanguageServer { name, status: Some(status), install } => {
+                        let state = ServerState { status: status.clone(), install: install.clone() };
+                        self.servers.insert(name.clone(), state);
+                    }
+                    Event::LanguageServer { name, status: None, .. } => drop(self.servers.remove(name)),
+                    _ => {}
                 }
                 cx.emit(HubEvent::Daemon(*event));
             }

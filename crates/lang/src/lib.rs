@@ -1,1 +1,13 @@
+//! What an IDE knows about code: language servers, debug adapters and how a project runs.
+//!
+//! The daemon holds these rather than the window, so the user's editor and every agent ask the same servers, see the
+//! same unsaved text and share one debugged program.
 
+mod debugger;
+mod languages;
+pub mod runs;
+mod tools;
+mod wire;
+
+pub use debugger::Debugger;
+pub use languages::{Languages, Notice, ServerRule};

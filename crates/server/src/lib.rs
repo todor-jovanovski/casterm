@@ -2,10 +2,14 @@
 //! windows, the command line, agents and remote devices alike.
 
 mod agents;
+mod code;
 mod config;
+mod environment;
 mod core;
+mod papers;
 mod persist;
 mod pty;
+mod runs;
 mod socket;
 mod terminals;
 mod waits;
@@ -29,6 +33,8 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
+    // While there is one thread, since a variable another thread reads must not change.
+    environment::adopt();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let (messages, received) = flume::bounded::<Message>(QUEUE);
     let listener = {

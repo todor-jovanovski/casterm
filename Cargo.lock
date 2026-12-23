@@ -1030,12 +1030,15 @@ dependencies = [
  "grep",
  "ignore",
  "image",
+ "lsp-types",
  "notify 8.2.2",
+ "ropey",
  "schemars",
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.23.10+spec-1.0.0",
+ "url",
  "wry",
 ]
 
@@ -1045,6 +1048,21 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "tempfile",
+]
+
+[[package]]
+name = "casterm-lang"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "casterm-proto",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
@@ -1077,6 +1095,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "casterm-git",
+ "casterm-lang",
  "casterm-paper",
  "casterm-proto",
  "casterm-term",

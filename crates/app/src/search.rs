@@ -9,13 +9,7 @@ use grep::searcher::SearcherBuilder;
 use grep::searcher::sinks::Lossy;
 use ignore::{WalkBuilder, WalkState};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Match {
-    pub path: PathBuf,
-    /// From 1.
-    pub line: u32,
-    pub text: String,
-}
+use crate::window::hub::Place;
 
 /// More files or matches than anyone reads.
 const MOST_FILES: usize = 100_000;
@@ -39,7 +33,7 @@ pub fn files(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Lines that match a pattern, or that hold it as it is when it is no pattern. Case counts when the query has capitals.
-pub fn lines(root: &Path, query: &str) -> Vec<Match> {
+pub fn lines(root: &Path, query: &str) -> Vec<Place> {
     let mut matcher = RegexMatcherBuilder::new();
     matcher.case_smart(true);
     let Ok(matcher) = matcher.build(query).or_else(|_| matcher.fixed_strings(true).build(query)) else {
@@ -62,7 +56,7 @@ pub fn lines(root: &Path, query: &str) -> Vec<Match> {
             let sink = Lossy(|line, text| {
                 let mut found = found.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let text = text.trim().chars().take(300).collect();
-                found.push(Match { path: path.to_owned(), line: line as u32, text });
+                found.push(Place { path: path.to_owned(), line: line as u32, text });
                 full.store(found.len() >= MOST_MATCHES, Ordering::Relaxed);
                 Ok(found.len() < MOST_MATCHES)
             });

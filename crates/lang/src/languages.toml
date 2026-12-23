@@ -1,0 +1,239 @@
+# Languages, and the servers that know them. A file is a language's by its ending or its name.
+# `roots` are what marks a project's folder, `install` the command that installs a server into $TOOLS.
+# Several servers for one language all start, and the first that can answers. config.toml adds more under [[servers]].
+
+[languages]
+rust = ["rs"]
+typescript = ["ts", "mts", "cts"]
+typescriptreact = ["tsx"]
+javascript = ["js", "mjs", "cjs"]
+javascriptreact = ["jsx"]
+python = ["py", "pyi"]
+csharp = ["cs", "csx"]
+razor = ["razor", "cshtml"]
+go = ["go"]
+c = ["c", "h"]
+cpp = ["cpp", "cc", "cxx", "hpp", "hh"]
+java = ["java"]
+kotlin = ["kt", "kts"]
+swift = ["swift"]
+ruby = ["rb", "Gemfile", "Rakefile"]
+php = ["php"]
+lua = ["lua"]
+zig = ["zig"]
+html = ["html", "htm"]
+css = ["css"]
+scss = ["scss"]
+less = ["less"]
+json = ["json"]
+jsonc = ["jsonc"]
+yaml = ["yaml", "yml"]
+toml = ["toml"]
+markdown = ["md", "markdown"]
+bash = ["sh", "bash", "zsh"]
+sql = ["sql"]
+dockerfile = ["Dockerfile", "dockerfile"]
+terraform = ["tf", "tfvars"]
+vue = ["vue"]
+svelte = ["svelte"]
+make = ["Makefile", "mk"]
+xml = ["xml", "csproj", "props", "targets", "plist"]
+
+[[servers]]
+name = "rust-analyzer"
+languages = ["rust"]
+command = ["rust-analyzer"]
+roots = ["Cargo.toml"]
+install = "rustup component add rust-analyzer"
+
+[[servers]]
+name = "vtsls"
+languages = ["typescript", "typescriptreact", "javascript", "javascriptreact", "vue"]
+command = ["vtsls", "--stdio"]
+roots = ["tsconfig.json", "jsconfig.json", "package.json"]
+install = "npm install --prefix $TOOLS @vtsls/language-server typescript"
+
+[[servers]]
+name = "basedpyright"
+languages = ["python"]
+command = ["basedpyright-langserver", "--stdio"]
+roots = ["pyproject.toml", "setup.py", "requirements.txt", "pyrightconfig.json"]
+install = "npm install --prefix $TOOLS basedpyright"
+
+[[servers]]
+name = "ruff"
+languages = ["python"]
+command = ["ruff", "server"]
+roots = ["pyproject.toml", "ruff.toml"]
+
+[[servers]]
+name = "roslyn"
+languages = ["csharp", "razor"]
+command = ["roslyn-language-server", "--stdio"]
+roots = ["*.sln", "*.slnx", "*.csproj"]
+install = "dotnet tool install --global roslyn-language-server --prerelease"
+
+[[servers]]
+name = "gopls"
+languages = ["go"]
+command = ["gopls"]
+roots = ["go.work", "go.mod"]
+install = "go install golang.org/x/tools/gopls@latest"
+
+[[servers]]
+name = "clangd"
+languages = ["c", "cpp"]
+command = ["clangd"]
+roots = ["compile_commands.json", "CMakeLists.txt", "Makefile"]
+
+[[servers]]
+name = "sourcekit-lsp"
+languages = ["swift"]
+command = ["sourcekit-lsp"]
+roots = ["Package.swift"]
+
+[[servers]]
+name = "jdtls"
+languages = ["java"]
+command = ["jdtls"]
+roots = ["pom.xml", "build.gradle", "build.gradle.kts"]
+
+[[servers]]
+name = "kotlin-lsp"
+languages = ["kotlin"]
+command = ["kotlin-lsp", "--stdio"]
+roots = ["build.gradle.kts", "build.gradle", "pom.xml"]
+
+[[servers]]
+name = "lua-language-server"
+languages = ["lua"]
+command = ["lua-language-server"]
+roots = [".luarc.json", "init.lua"]
+
+[[servers]]
+name = "zls"
+languages = ["zig"]
+command = ["zls"]
+roots = ["build.zig"]
+
+[[servers]]
+name = "ruby-lsp"
+languages = ["ruby"]
+command = ["ruby-lsp"]
+roots = ["Gemfile"]
+install = "gem install ruby-lsp"
+
+[[servers]]
+name = "intelephense"
+languages = ["php"]
+command = ["intelephense", "--stdio"]
+roots = ["composer.json"]
+install = "npm install --prefix $TOOLS intelephense"
+
+[[servers]]
+name = "svelte"
+languages = ["svelte"]
+command = ["svelteserver", "--stdio"]
+roots = ["package.json"]
+install = "npm install --prefix $TOOLS svelte-language-server"
+
+[[servers]]
+name = "tailwindcss"
+languages = ["html", "css", "typescriptreact", "javascriptreact", "vue", "svelte"]
+command = ["tailwindcss-language-server", "--stdio"]
+roots = ["tailwind.config.js", "tailwind.config.ts"]
+
+[[servers]]
+name = "html"
+languages = ["html"]
+command = ["vscode-html-language-server", "--stdio"]
+roots = ["package.json"]
+install = "npm install --prefix $TOOLS vscode-langservers-extracted"
+
+[[servers]]
+name = "css"
+languages = ["css", "scss", "less"]
+command = ["vscode-css-language-server", "--stdio"]
+roots = ["package.json"]
+install = "npm install --prefix $TOOLS vscode-langservers-extracted"
+
+[[servers]]
+name = "json"
+languages = ["json", "jsonc"]
+command = ["vscode-json-language-server", "--stdio"]
+roots = ["package.json"]
+install = "npm install --prefix $TOOLS vscode-langservers-extracted"
+
+[[servers]]
+name = "yaml"
+languages = ["yaml"]
+command = ["yaml-language-server", "--stdio"]
+roots = [".git"]
+install = "npm install --prefix $TOOLS yaml-language-server"
+
+[[servers]]
+name = "taplo"
+languages = ["toml"]
+command = ["taplo", "lsp", "stdio"]
+roots = ["Cargo.toml", "pyproject.toml"]
+install = "cargo install --locked --root $TOOLS --features lsp taplo-cli"
+
+[[servers]]
+name = "marksman"
+languages = ["markdown"]
+command = ["marksman", "server"]
+roots = [".marksman.toml", ".git"]
+
+[[servers]]
+name = "bash"
+languages = ["bash"]
+command = ["bash-language-server", "start"]
+roots = [".git"]
+install = "npm install --prefix $TOOLS bash-language-server"
+
+[[servers]]
+name = "docker"
+languages = ["dockerfile"]
+command = ["docker-langserver", "--stdio"]
+roots = ["Dockerfile"]
+install = "npm install --prefix $TOOLS dockerfile-language-server-nodejs"
+
+[[servers]]
+name = "terraform"
+languages = ["terraform"]
+command = ["terraform-ls", "serve"]
+roots = [".terraform"]
+
+# Formatters for languages whose server formats badly or not at all. They read the file on standard input; $FILE is
+# its path. One applies where its program is found and, if it names any, one of its files marks the project.
+[[formatters]]
+languages = ["typescript", "typescriptreact", "javascript", "javascriptreact", "json", "jsonc", "css"]
+command = ["biome", "format", "--stdin-file-path=$FILE"]
+marks = ["biome.json", "biome.jsonc"]
+
+[[formatters]]
+languages = [
+  "typescript", "typescriptreact", "javascript", "javascriptreact", "json", "jsonc", "css", "scss", "less", "html",
+  "markdown", "yaml", "vue", "svelte",
+]
+command = ["prettier", "--stdin-filepath", "$FILE"]
+
+[[formatters]]
+languages = ["rust"]
+command = ["rustfmt", "--emit", "stdout", "--edition", "2024"]
+
+[[formatters]]
+languages = ["python"]
+command = ["ruff", "format", "--stdin-filename", "$FILE", "-"]
+
+[[formatters]]
+languages = ["go"]
+command = ["gofmt"]
+
+[[formatters]]
+languages = ["bash"]
+command = ["shfmt", "-filename", "$FILE"]
+
+[[formatters]]
+languages = ["lua"]
+command = ["stylua", "--stdin-filepath", "$FILE", "-"]

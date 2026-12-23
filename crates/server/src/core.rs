@@ -2,9 +2,11 @@
 //! in it is locked and every client sees the same order of events. It sleeps until a message or a deadline comes.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use casterm_lang::{Debugger, Languages};
 use casterm_proto::{Event, PaneId, Request, State, paths};
 use casterm_term::{Colors, Rgb};
 use flume::{Receiver, RecvTimeoutError, Sender};
@@ -41,6 +43,14 @@ pub(crate) struct Subscriber {
     pub window: bool,
 }
 
+/// Work that runs elsewhere and ends with an answer.
+pub(crate) type Work = Pin<Box<dyn Future<Output = Result<Value>> + Send>>;
+
+enum Now {
+    Answered(Result<Value>),
+    Later(Work),
+}
+
 pub(crate) struct Core {
     pub state: State,
     pub terminals: HashMap<PaneId, Terminal>,
@@ -50,6 +60,8 @@ pub(crate) struct Core {
     pub messages: Sender<Message>,
     pub runtime: tokio::runtime::Handle,
     pub waits: Vec<Wait>,
+    pub languages: Languages,
+    pub debugger: Debugger,
     subscribers: Vec<Subscriber>,
     asked: HashMap<u64, Answer>,
     last_ask: u64,
@@ -70,6 +82,7 @@ const VIEWER_RETRY: Duration = Duration::from_millis(50);
 
 impl Core {
     pub fn new(messages: Sender<Message>, runtime: tokio::runtime::Handle, config: Config) -> Result<Self> {
+        let (languages, debugger) = crate::code::start(&messages, &runtime, &config)?;
         Ok(Self {
             state: State::default(),
             terminals: HashMap::new(),
@@ -79,6 +92,8 @@ impl Core {
             messages,
             runtime,
             waits: Vec::new(),
+            languages,
+            debugger,
             subscribers: Vec::new(),
             asked: HashMap::new(),
             last_ask: 0,
@@ -236,15 +251,37 @@ impl Core {
             Request::BrowserRead { .. } | Request::BrowserAct { .. } | Request::BrowserEval { .. } => {
                 self.ask_window(request, answer);
             }
-            request => {
-                let result = self.answer(request);
-                let _ = answer.send(result.map_err(|error| format!("{error:#}")));
-            }
+            request => match self.answer(request) {
+                Now::Answered(result) => drop(answer.send(result.map_err(|error| format!("{error:#}")))),
+                Now::Later(work) => {
+                    self.runtime.spawn(async move {
+                        let _ = answer.send(work.await.map_err(|error| format!("{error:#}")));
+                    });
+                }
+            },
         }
     }
 
-    /// The requests answered at once.
-    fn answer(&mut self, request: Request) -> Result<Value> {
+    fn answer(&mut self, request: Request) -> Now {
+        let request = match self.about_code(request) {
+            Ok(work) => return Now::Later(work),
+            Err(request) => request,
+        };
+        Now::Answered(self.answer_now(request))
+    }
+
+    /// Does something on the core's thread, from work that runs elsewhere.
+    pub async fn then<T: Send + 'static>(
+        core: &Sender<Message>,
+        act: impl FnOnce(&mut Core) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (done, result) = oneshot::channel();
+        let message = Message::Then(Box::new(move |core| drop(done.send(act(core)))));
+        core.send_async(message).await.map_err(|_| anyhow!("the daemon is ending"))?;
+        Ok(result.await?)
+    }
+
+    fn answer_now(&mut self, request: Request) -> Result<Value> {
         let done = Ok(Value::Null);
         match request {
             Request::State => return Ok(serde_json::to_value(&self.state)?),
@@ -309,6 +346,13 @@ impl Core {
             Request::NewAgent { agent, prompt, cwd, worktree, background } => {
                 return Ok(json!({ "pane": self.new_agent(agent, prompt, cwd, worktree, background)? }));
             }
+            Request::Shows { pane, content, title } => {
+                let pane = self.state.panes.get_mut(&pane).context("no such pane")?;
+                if (&pane.content, &pane.title) != (&content, &title) {
+                    (pane.content, pane.title) = (content, title);
+                    self.changed();
+                }
+            }
             Request::Colors { colors, dark } => self.set_colors(&colors, dark)?,
             Request::Shutdown => {
                 self.save_screens();
@@ -316,7 +360,7 @@ impl Core {
                 self.terminals.values().for_each(|terminal| terminal.pty.hang_up());
                 self.ended = true;
             }
-            other => bail!("not built yet: {other:?}"),
+            other => return self.about_paper(other),
         }
         done
     }

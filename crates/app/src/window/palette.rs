@@ -14,22 +14,25 @@ use gpui_kit::*;
 
 use super::commands::COMMANDS;
 use super::config::Config;
-use super::hub::Hub;
+use super::hub::{Hub, Place, TakesText};
 use super::theme::{self, ActiveTones};
 use crate::{fuzzy, panes, search};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Mode {
     Everything,
     Files,
-    Text,
+    /// Finds lines in the project's files.
+    Lines,
+    /// Some places to choose from.
+    Places { title: &'static str, places: Vec<Place> },
+    /// Asks for a line of text.
+    Text { title: String, text: String, act: TakesText },
     /// Opens something beside the pane by one letter.
     Cast,
     Folders,
     Runs { debug: bool },
     Themes,
-    RenameTab,
-    RenameSession,
 }
 
 /// What choosing an item does.
@@ -98,13 +101,11 @@ impl Palette {
         let beside = state.focused();
         let session = state.active();
         let root = session.map_or_else(paths::user_home, |session| session.root.clone());
-        let tab = session.and_then(|session| session.tab(session.active_tab));
-        let named = match mode {
-            Mode::RenameTab => tab.and_then(|tab| tab.name.clone()).unwrap_or_default(),
-            Mode::RenameSession => session.map(|session| session.name.clone()).unwrap_or_default(),
+        let given = match &mode {
+            Mode::Text { text, .. } => text.clone(),
             _ => String::new(),
         };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(mode.prompt()).default_value(named));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(mode.prompt()).default_value(given));
         input.update(cx, |input, cx| input.focus(window, cx));
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.typed(window, cx),
@@ -160,9 +161,16 @@ impl Palette {
                     act: Act::Theme(theme.name),
                 }));
             }
-            Mode::Text | Mode::RenameTab | Mode::RenameSession => {}
+            Mode::Places { places, .. } => {
+                items.extend(places.iter().map(|place| self.place_item(place)));
+            }
+            Mode::Lines | Mode::Text { .. } => {}
         }
         self.set_items(items, cx);
+    }
+
+    fn place_item(&self, place: &Place) -> Item {
+        place_item(place, &self.root)
     }
 
     /// The sessions and their panes, the ones that wait for the user first.
@@ -264,7 +272,7 @@ impl Palette {
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.query(cx);
         match self.mode {
-            Mode::Text => self.search_text(query, cx),
+            Mode::Lines => self.search_text(query, cx),
             Mode::Cast => {
                 let cast = CASTS.iter().find(|(letter, ..)| query.eq_ignore_ascii_case(&letter.to_string()));
                 match cast {
@@ -286,18 +294,7 @@ impl Palette {
         self._load = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SEARCH_AFTER).await;
             let search = cx.background_spawn(async move {
-                let found = search::lines(&root, &query).into_iter().map(|found| {
-                    let path = found.path.strip_prefix(&root).unwrap_or(&found.path).display().to_string();
-                    Item {
-                        icon: IconName::TextSearch,
-                        title: found.text.into(),
-                        detail: format!("{path}:{}", found.line).into(),
-                        chord: None,
-                        note: None,
-                        act: Act::OpenFile(found.path, Some(found.line)),
-                    }
-                });
-                found.collect::<Vec<_>>()
+                search::lines(&root, &query).iter().map(|found| place_item(found, &root)).collect::<Vec<_>>()
             });
             let items = search.await;
             let _ = this.update(cx, |this, cx| {
@@ -375,20 +372,10 @@ impl Palette {
     }
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.query(cx);
-        let state = &self.hub.read(cx).state;
-        let request = match (&self.mode, state.active()) {
-            (Mode::RenameTab, Some(session)) => {
-                Some(Request::RenameTab { tab: session.active_tab, name: Some(query) })
-            }
-            (Mode::RenameSession, Some(session)) if !query.is_empty() => {
-                Some(Request::RenameSession { session: session.id, name: query })
-            }
-            _ => None,
-        };
-        if let Some(request) = request {
-            self.hub.update(cx, |hub, cx| hub.request(request, cx));
-            return cx.emit(DismissEvent);
+        if let Mode::Text { act, .. } = &self.mode {
+            let (act, text) = (act.clone(), self.query(cx));
+            cx.emit(DismissEvent);
+            return window.defer(cx, move |window, cx| act(text, window, cx));
         }
         if let Some(item) = self.shown.get(self.selected).and_then(|index| self.items.get(*index)) {
             self.act(item.act.clone(), window, cx);
@@ -413,7 +400,7 @@ impl Palette {
             Act::Cast(kind) => {
                 Request::Split { pane, side: Side::Right, open: Open { kind: Some(kind), ..Open::default() } }
             }
-            Act::Run(name) => Request::Run { name, cwd: None, debug: self.mode == Mode::Runs { debug: true } },
+            Act::Run(name) => Request::Run { name, cwd: None, debug: matches!(self.mode, Mode::Runs { debug: true }) },
         };
         self.hub.update(cx, |hub, cx| hub.request(request, cx));
     }
@@ -450,19 +437,20 @@ impl Palette {
 }
 
 impl Mode {
-    fn prompt(&self) -> &'static str {
-        match self {
+    fn prompt(&self) -> SharedString {
+        let words = match self {
             Self::Everything => "Find a command, a session or a file",
             Self::Files => "Go to file",
-            Self::Text => "Find in files, as text or a pattern",
+            Self::Lines => "Find in files, as text or a pattern",
+            Self::Places { title, .. } => title,
+            Self::Text { title, .. } => title,
             Self::Cast => "Open beside this pane: press a letter",
             Self::Folders => "Open a folder as a session: a project's name, or a path",
             Self::Runs { debug: false } => "Run",
             Self::Runs { debug: true } => "Debug",
             Self::Themes => "Choose a theme",
-            Self::RenameTab => "The tab's name; empty to name it after its pane",
-            Self::RenameSession => "The session's name",
-        }
+        };
+        words.to_owned().into()
     }
 }
 
@@ -470,11 +458,11 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.shown.len();
         let height = ROW * count.min(ROWS) as f32;
-        let renames = matches!(self.mode, Mode::RenameTab | Mode::RenameSession);
-        let nothing = (count == 0 && !renames).then(|| {
+        let asks = matches!(self.mode, Mode::Text { .. });
+        let nothing = (count == 0 && !asks).then(|| {
             let words = match (self.loading, &self.mode) {
                 (true, _) => "Looking…",
-                (false, Mode::Text) if self.query(cx).chars().count() < 2 => "Type what to find",
+                (false, Mode::Lines) if self.query(cx).chars().count() < 2 => "Type what to find",
                 (false, Mode::Runs { .. }) => "Nothing to run was found in this project",
                 _ => "Nothing matches",
             };
@@ -516,7 +504,7 @@ impl Render for Palette {
                     .child(
                         div().px_3().py_2().child(Input::new(&self.input).large().appearance(false)),
                     )
-                    .when(!renames, |panel| panel.child(div().h(px(1.0)).bg(cx.theme().border)))
+                    .when(!asks, |panel| panel.child(div().h(px(1.0)).bg(cx.theme().border)))
                     .children(nothing)
                     .when(count > 0, |panel| panel.child(div().py_2().child(list.h(height).track_scroll(&self.scroll)))),
             )
@@ -532,6 +520,18 @@ fn commands(window: &Window) -> impl Iterator<Item = Item> + '_ {
         note: None,
         act: Act::Command(index),
     })
+}
+
+fn place_item(place: &Place, root: &std::path::Path) -> Item {
+    let path = place.path.strip_prefix(root).unwrap_or(&place.path).display();
+    Item {
+        icon: IconName::TextSearch,
+        title: place.text.clone().into(),
+        detail: format!("{path}:{}", place.line).into(),
+        chord: None,
+        note: None,
+        act: Act::OpenFile(place.path.clone(), Some(place.line)),
+    }
 }
 
 fn folder_item(folder: &std::path::Path) -> Item {

@@ -1,8 +1,9 @@
 //! The line under the panes: the checkout, language servers, and what is running.
 
-use casterm_proto::PaneContent;
+use casterm_proto::request::Open;
+use casterm_proto::{PaneContent, Request};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex};
 use gpui_kit::*;
 
 use super::workspace::Workspace;
@@ -22,6 +23,9 @@ impl Workspace {
             };
             panes.iter().filter(|id| is_run(id)).count()
         });
+        let servers: Vec<_> = hub.servers.iter().map(|(name, server)| (name.clone(), server.clone())).collect();
+        let debugged = hub.debugger.run.clone().map(|run| (run, hub.debugger.stopped.clone()));
+        let connected = hub.connected;
         let item = |icon: IconName, text: String| {
             h_flex().gap_1().child(Icon::new(icon).xsmall()).child(div().truncate().child(text))
         };
@@ -37,6 +41,31 @@ impl Workspace {
             .children(folder.map(|folder| item(IconName::Folder, folder)))
             .child(div().flex_1())
             .children((runs > 0).then(|| item(IconName::Play, format!("{runs} running"))))
-            .children((!hub.connected).then(|| item(IconName::CloudOff, "Connecting to the daemon".into())))
+            .children(debugged.map(|(run, stopped)| {
+                let color = if stopped.is_some() { cx.theme().warning } else { cx.theme().success };
+                item(IconName::Bug, format!("{run}: {}", stopped.unwrap_or("running".into()))).text_color(color)
+            }))
+            .children(servers.into_iter().map(|(name, server)| {
+                let words = format!("{name}: {}", server.status);
+                let id = SharedString::from(format!("server-{name}"));
+                let Some(install) = server.install else {
+                    return item(IconName::LoaderCircle, words).id(id).max_w(px(360.0)).into_any_element();
+                };
+                Button::new(id)
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Download))
+                    .label(format!("Install {name}"))
+                    .tooltip(install.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Where the user sees what it does.
+                        let command = vec!["sh".into(), "-c".into(), install.clone()];
+                        let open = Open { command, ..Open::default() };
+                        this.request(Request::NewTab { session: None, name: None, pane: None, open }, cx);
+                        this.hub.update(cx, |hub, _| hub.servers.remove(&name));
+                    }))
+                    .into_any_element()
+            }))
+            .children((!connected).then(|| item(IconName::CloudOff, "Connecting to the daemon".into())))
     }
 }

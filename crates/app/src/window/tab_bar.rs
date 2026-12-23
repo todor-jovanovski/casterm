@@ -157,7 +157,7 @@ impl Workspace {
                 move |this, event: &ClickEvent, window, cx| {
                     this.request(Request::Focus { pane }, cx);
                     if event.click_count() == 2 {
-                        this.show_palette(super::palette::Mode::RenameTab, window, cx);
+                        this.rename_tab(window, cx);
                     }
                     cx.stop_propagation();
                 }

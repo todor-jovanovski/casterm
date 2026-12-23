@@ -49,6 +49,7 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
         cx.set_global(TextScale::default());
         cx.set_global(config.clone());
         let hub = cx.new(Hub::new);
+        cx.set_global(AskThroughHub(hub.clone()));
         theme::apply(&config, None, &hub, cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         watch_config(&hub, cx);
@@ -101,3 +102,21 @@ fn watch_config(hub: &Entity<Hub>, cx: &mut App) {
 pub fn interface_size(cx: &App) -> Pixels {
     cx.theme().font_size
 }
+
+/// Asks the user for a line of text over the window, and does something with it.
+pub fn ask_for_text(
+    title: String,
+    text: String,
+    window: &mut Window,
+    cx: &mut App,
+    act: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    let (hub, act) = (cx.global::<AskThroughHub>().0.clone(), std::rc::Rc::new(act));
+    window.defer(cx, move |_, cx| {
+        hub.update(cx, |_, cx| cx.emit(hub::HubEvent::AskText { title, text, act }));
+    });
+}
+
+struct AskThroughHub(Entity<Hub>);
+
+impl Global for AskThroughHub {}

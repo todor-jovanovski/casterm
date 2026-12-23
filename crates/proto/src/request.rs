@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AgentState, PaneId, SessionId, Side, State, TabId};
+use crate::{AgentState, PaneContent, PaneId, SessionId, Side, State, TabId};
 
 /// What a new pane shows.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
@@ -350,6 +350,12 @@ pub enum Request {
         saved: bool,
     },
 
+    /// A file's text as its project formats it, or nothing when it is formatted already.
+    #[command(skip)]
+    Format {
+        path: PathBuf,
+    },
+
     /// The project's run configurations, and which are running.
     Runs {
         #[arg(long)]
@@ -535,6 +541,13 @@ pub enum Request {
     /// Ends the daemon and every program in it.
     Shutdown,
 
+    /// What a pane shows now, from the window that draws it, such as another file or page.
+    #[command(skip)]
+    Shows {
+        pane: PaneId,
+        content: PaneContent,
+        title: String,
+    },
     /// The window's colors, which programs ask their terminal for: foreground, background, cursor and the 16 ANSI ones.
     #[command(skip)]
     Colors {
@@ -616,8 +629,9 @@ pub enum Event {
     Reveal { path: PathBuf, line: u32 },
     /// A language server's diagnostics for a file, as LSP describes them.
     Diagnostics { path: PathBuf, diagnostics: Value },
-    /// What a language server does, such as indexing; `None` once it is ready.
-    LanguageServer { name: String, status: Option<String> },
+    /// What a language server does, such as indexing; `None` once it is ready. One that is missing comes with the command
+    /// that installs it.
+    LanguageServer { name: String, status: Option<String>, install: Option<String> },
     Debugger(DebuggerState),
     /// A request only a window can answer, with [`Request::Answer`].
     Ask { id: u64, request: Request },
