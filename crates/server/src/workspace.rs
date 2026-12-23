@@ -232,19 +232,28 @@ impl Core {
         panes.into_iter().find(|id| *id != pane && self.state.panes[id].content.kind() == kind)
     }
 
-    pub(crate) fn new_agent(&mut self, agent: NewAgent) -> Result<PaneId> {
+    pub(crate) fn new_agent(&self, agent: NewAgent) -> impl Future<Output = Result<PaneId>> + Send + use<> {
         let NewAgent { agent, prompt, cwd, worktree, background } = agent;
         let agent = agent.unwrap_or_else(|| self.config.agent.clone());
-        let mut command: Vec<String> = agent.split_whitespace().map(Into::into).collect();
-        ensure!(!command.is_empty(), "which agent?");
-        command.extend(prompt);
-        let mut cwd = self.folder(cwd, None);
-        let mut session = None;
-        if let Some(branch) = worktree {
-            cwd = casterm_git::add_worktree(&cwd, &branch)?;
-            session = Some(self.add_session(cwd.clone(), Some(branch)));
+        let (core, folder) = (self.messages.clone(), self.folder(cwd, None));
+        async move {
+            let mut command: Vec<String> = agent.split_whitespace().map(Into::into).collect();
+            ensure!(!command.is_empty(), "which agent?");
+            command.extend(prompt);
+            let Some(branch) = worktree else {
+                let open = Open { cwd: Some(folder), command, background, ..Open::default() };
+                return Self::then(&core, |core| core.new_tab(None, None, None, open)).await?;
+            };
+            // A checkout of a large project takes a while, which no terminal should wait for.
+            let checkout = move || anyhow::Ok((casterm_git::add_worktree(&folder, &branch)?, branch));
+            let (cwd, branch) = tokio::task::spawn_blocking(checkout).await??;
+            let open = Open { cwd: Some(cwd.clone()), command, background, ..Open::default() };
+            let start = |core: &mut Self| {
+                let session = core.add_session(cwd, Some(branch));
+                core.new_tab(Some(session), None, None, open)
+            };
+            Self::then(&core, start).await?
         }
-        self.new_tab(session, None, None, Open { cwd: Some(cwd), command, background, ..Open::default() })
     }
 
     pub(crate) fn check_branch(&mut self, pane: PaneId) {

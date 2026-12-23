@@ -108,7 +108,10 @@ impl Core {
                 self.notify(pane, title, body);
                 DONE
             }
-            Request::NewAgent(agent) => opened(self.new_agent(agent)),
+            Request::NewAgent(agent) => {
+                let started = self.new_agent(agent);
+                later(async move { Ok(json!({ "pane": started.await? })) })
+            }
 
             Request::Definition { symbol, patience } => {
                 later(async move { languages.definition(&symbol, patience.time()).await })
