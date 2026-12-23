@@ -4,33 +4,27 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::{Result, anyhow};
+use casterm_lang::uri;
 use casterm_proto::Request;
 use gpui_kit::component::input::{
     CodeActionProvider, CompletionProvider, DefinitionProvider, EditorState, HoverProvider, RopeExt,
 };
 use gpui_kit::*;
 use lsp_types::{
-    CodeAction, CodeActionOrCommand, CompletionContext, CompletionResponse, GotoDefinitionResponse, Hover,
-    LocationLink, Uri,
+    CodeAction, CodeActionOrCommand, CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit,
+    GotoDefinitionResponse, Hover, LocationLink, Range, TextEdit,
 };
 use ropey::Rope;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::search;
 use crate::window::hub::{ask, request};
 
 /// The language servers of one file.
 #[derive(Clone)]
 pub struct Intelligence {
     pub path: PathBuf,
-}
-
-fn uri(path: &std::path::Path) -> String {
-    url::Url::from_file_path(path).map(String::from).unwrap_or_default()
-}
-
-pub fn path_of(uri: &Uri) -> Option<PathBuf> {
-    url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()
 }
 
 impl Intelligence {
@@ -42,6 +36,9 @@ impl Intelligence {
         lsp.hover_provider = Some(provider.clone());
         lsp.definition_provider = Some(provider.clone());
         lsp.code_action_providers = vec![provider];
+        lsp.set_completion_highlighter(Rc::new(|typed, item| {
+            search::letters_of(&typed[typed.trim_end_matches(is_of_word).len()..], &item.label)
+        }));
     }
 
     /// Hands the daemon the text the next questions are about.
@@ -73,20 +70,51 @@ impl CompletionProvider for Intelligence {
         &self,
         text: &Rope,
         offset: usize,
-        trigger: CompletionContext,
+        _: CompletionContext,
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         self.tell(text, false, cx);
+        let line = text.slice(text.line_start_offset(text.offset_to_point(offset).row)..offset).to_string();
+        let word = &line[line.trim_end_matches(is_of_word).len()..];
+        let place = Range::new(text.offset_to_position(offset - word.len()), text.offset_to_position(offset));
         let mut params = self.at(text, offset);
-        params["context"] = json!(trigger);
-        let answer = self.ask("textDocument/completion", params, cx);
-        cx.spawn(async move |_| Ok(answer.await?.unwrap_or(CompletionResponse::Array(Vec::new()))))
+        // What the editor calls the trigger is all that was typed since the menu opened.
+        params["context"] = match line.chars().next_back().filter(|_| word.is_empty()) {
+            Some(typed) => json!({ "triggerKind": 2, "triggerCharacter": typed }),
+            None => json!({ "triggerKind": 1 }),
+        };
+        let answer = self.ask::<CompletionResponse>("textDocument/completion", params, cx);
+        let word = word.to_owned();
+        cx.spawn(async move |_| {
+            let items = match answer.await? {
+                Some(CompletionResponse::Array(items)) => items,
+                Some(CompletionResponse::List(list)) => list.items,
+                None => Vec::new(),
+            };
+            Ok(CompletionResponse::Array(fitting(items, &word, place)))
+        })
     }
 
     fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
         new_text.chars().next_back().is_some_and(|last| last.is_alphanumeric() || "_.:>\"'/@<".contains(last))
     }
+}
+
+fn is_of_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The completions that a word may become, of all that a server says are possible at a place, the best first.
+fn fitting(mut items: Vec<CompletionItem>, word: &str, place: Range) -> Vec<CompletionItem> {
+    for item in &mut items {
+        // One that does not say what it replaces is for the word.
+        let new_text = item.insert_text.as_ref().unwrap_or(&item.label).clone();
+        item.text_edit.get_or_insert(CompletionTextEdit::Edit(TextEdit { range: place, new_text }));
+    }
+    items.sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
+    let names = items.iter().map(|item| item.filter_text.as_ref().unwrap_or(&item.label).as_str());
+    search::completing(word, names).into_iter().map(|index| items[index].clone()).collect()
 }
 
 impl HoverProvider for Intelligence {

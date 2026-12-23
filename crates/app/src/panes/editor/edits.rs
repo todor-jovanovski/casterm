@@ -7,13 +7,13 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+use casterm_lang::path_of;
 use gpui_kit::component::input::{EditorState, RopeExt};
 use gpui_kit::*;
 use lsp_types::{DocumentChangeOperation, DocumentChanges, OneOf, Position, TextEdit, WorkspaceEdit};
 use ropey::Rope;
 
 use super::EditorPane;
-use super::intelligence::path_of;
 
 /// Every editor pane, for edits to the files they hold.
 #[derive(Clone, Default)]
@@ -56,7 +56,7 @@ pub fn ranges(text: &Rope, edits: Vec<TextEdit>) -> Vec<(Range<usize>, String)> 
 fn by_file(edit: &WorkspaceEdit) -> BTreeMap<PathBuf, Vec<TextEdit>> {
     let mut files: BTreeMap<PathBuf, Vec<TextEdit>> = BTreeMap::new();
     for (uri, edits) in edit.changes.iter().flatten() {
-        if let Some(path) = path_of(uri) {
+        if let Some(path) = path_of(uri.as_str()) {
             files.entry(path).or_default().extend(edits.clone());
         }
     }
@@ -76,7 +76,7 @@ fn by_file(edit: &WorkspaceEdit) -> BTreeMap<PathBuf, Vec<TextEdit>> {
             OneOf::Left(edit) => edit,
             OneOf::Right(annotated) => annotated.text_edit,
         });
-        if let Some(path) = path_of(&document.text_document.uri) {
+        if let Some(path) = path_of(document.text_document.uri.as_str()) {
             files.entry(path).or_default().extend(edits);
         }
     }

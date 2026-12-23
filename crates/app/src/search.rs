@@ -2,6 +2,7 @@
 //! letters.
 
 use std::cmp::Reverse;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -10,7 +11,7 @@ use grep::regex::RegexMatcherBuilder;
 use grep::searcher::SearcherBuilder;
 use grep::searcher::sinks::Lossy;
 use ignore::{WalkBuilder, WalkState};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 /// A line of a file, as a list of them shows it.
@@ -112,9 +113,42 @@ pub fn matching<'a>(query: &str, things: impl Iterator<Item = Named<'a>>) -> Vec
     found.into_iter().map(|(.., index)| index).collect()
 }
 
+/// What a word that someone began to type may become: a name that has its letters in order.
+fn beginning(word: &str) -> Pattern {
+    Pattern::new(word, CaseMatching::Ignore, Normalization::Smart, AtomKind::Fuzzy)
+}
+
+/// Which of some names a word may become, the best first, and those as good as each other in the order they came.
+pub fn completing<'a>(word: &str, names: impl Iterator<Item = &'a str>) -> Vec<usize> {
+    let (mut matcher, pattern, mut letters) = (Matcher::new(Config::DEFAULT), beginning(word), Vec::new());
+    let score = |(index, name)| Some((pattern.score(Utf32Str::new(name, &mut letters), &mut matcher)?, index));
+    let mut found: Vec<(u32, usize)> = names.enumerate().filter_map(score).collect();
+    found.sort_by_key(|(score, _)| Reverse(*score));
+    found.into_iter().map(|(_, index)| index).collect()
+}
+
+/// The letters of a name that make a word possible, by their bytes.
+pub fn letters_of(word: &str, name: &str) -> Vec<Range<usize>> {
+    let (mut letters, mut indices) = (Vec::new(), Vec::new());
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    beginning(word).indices(Utf32Str::new(name, &mut letters), &mut matcher, &mut indices);
+    let letter = |index: u32| name.char_indices().nth(index as usize).map(|(at, c)| at..at + c.len_utf8());
+    indices.into_iter().filter_map(letter).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_becomes_the_names_that_have_its_letters() {
+        let names = ["AbortController", "Aggregate", "greeting", "greet", "getRecord"];
+        let found =
+            |word: &str| completing(word, names.into_iter()).into_iter().map(|it| names[it]).collect::<Vec<_>>();
+        assert_eq!(found("gre"), ["greeting", "greet", "getRecord", "Aggregate"]);
+        assert_eq!(found(""), names);
+        assert_eq!(letters_of("gr", "getRecord"), [0..1, 3..4]);
+    }
 
     fn order<'a>(query: &str, paths: &[&'a str]) -> Vec<&'a str> {
         let named = paths.iter().map(|path| {

@@ -263,7 +263,16 @@ impl TextFile {
     }
 
     pub fn show_problems(&mut self, problems: &serde_json::Value, cx: &mut App) {
-        let problems: Vec<lsp_types::Diagnostic> = serde_json::from_value(problems.clone()).unwrap_or_default();
+        let mut problems: Vec<lsp_types::Diagnostic> = serde_json::from_value(problems.clone()).unwrap_or_default();
+        for lsp_types::Range { start, end } in problems.iter_mut().map(|problem| &mut problem.range) {
+            // Something that is missing has no characters to mark, but one beside it.
+            if start == end {
+                start.character = start.character.saturating_sub(1);
+                end.character = end.character.max(1);
+            }
+        }
+        // The editor finds them by where they are, and servers give them in any order.
+        problems.sort_by_key(|problem| (problem.range.start, problem.range.end));
         let count = |severity| problems.iter().filter(|it| it.severity == Some(severity)).count();
         self.problems = (count(lsp_types::DiagnosticSeverity::ERROR), count(lsp_types::DiagnosticSeverity::WARNING));
         self.editor.update(cx, |editor, cx| {

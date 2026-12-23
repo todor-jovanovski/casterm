@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use casterm_lang::Language;
+use casterm_lang::{Language, path_of};
 use casterm_proto::Request;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::*;
@@ -12,7 +12,6 @@ use lsp_types::{DocumentSymbol, DocumentSymbolResponse, GotoDefinitionResponse, 
 use serde_json::json;
 
 use super::edits;
-use super::intelligence::path_of;
 use super::{EditorPane, file::TextFile};
 use crate::search::Place;
 use crate::window::commands::*;
@@ -222,7 +221,7 @@ fn comment_toggled(lines: &[(usize, String)], comment: &str) -> Vec<(Range<usize
 fn places(locations: Vec<Location>) -> Vec<Place> {
     let mut texts: HashMap<PathBuf, String> = HashMap::new();
     let place = |location: Location| {
-        let (path, line) = (path_of(&location.uri)?, location.range.start.line);
+        let (path, line) = (path_of(location.uri.as_str())?, location.range.start.line);
         let read = || std::fs::read_to_string(&path).unwrap_or_default();
         let text = texts.entry(path.clone()).or_insert_with(read).lines().nth(line as usize);
         Some(Place { text: text.unwrap_or_default().trim().to_owned(), path, line: line + 1 })
