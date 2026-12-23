@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use casterm_lang::{Language, path_of};
 use casterm_proto::Request;
+use gpui_kit::component::highlighter::DiagnosticSeverity;
 use gpui_kit::component::input::RopeExt;
 use gpui_kit::*;
 use lsp_types::{DocumentSymbol, DocumentSymbolResponse, GotoDefinitionResponse, Location, WorkspaceEdit};
@@ -151,20 +152,24 @@ impl EditorPane {
         });
     }
 
-    /// Puts what is selected, or the line, with its place into the nearest agent's prompt, and goes there.
+    /// Puts what is selected, or else what is wrong with the line, or else its place into the nearest agent's prompt, and
+    /// goes there.
     pub fn send_to_agent(&mut self, _: &SendToAgent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.text() else { return };
         let (last, selected) = text.place(cx);
         let path = &text.intelligence.path;
         let root = casterm_git::checkout(path).unwrap_or_default();
-        let path = path.strip_prefix(root).unwrap_or(path).display();
-        let words = if selected.trim().is_empty() {
-            format!("{path}:{last} ")
-        } else {
+        let path = path.strip_prefix(root).unwrap_or(path).display().to_string();
+        let problems = text.problems_at(last, &path, cx);
+        let (words, code) = if !selected.trim().is_empty() {
             let first = last.saturating_sub(selected.trim_end().lines().count() as u32 - 1).max(1);
-            format!("{path}:{first}-{last}\n```\n{}\n```\n", selected.trim_end())
+            (format!("{path}:{first}-{last}"), selected.trim_end().to_owned())
+        } else if !problems.is_empty() {
+            (problems.join("\n"), text.rope(cx).slice_line(last as usize - 1).to_string())
+        } else {
+            return tell_agent_near(self.pane, format!("{path}:{last} "), cx);
         };
-        tell_agent_near(self.pane, words, cx);
+        tell_agent_near(self.pane, format!("{words}\n```\n{code}\n```\n"), cx);
     }
 }
 
@@ -172,6 +177,24 @@ impl TextFile {
     /// What a language server is asked about: the cursor's place.
     fn at_cursor(&self, cx: &App) -> serde_json::Value {
         self.intelligence.at(&self.rope(cx), self.editor.read(cx).cursor())
+    }
+
+    /// The errors and warnings on a line, as compilers write them.
+    fn problems_at(&self, line: u32, path: &str, cx: &App) -> Vec<String> {
+        let editor = self.editor.read(cx);
+        let problems = editor.diagnostics().into_iter().flat_map(|all| all.iter()).filter_map(|problem| {
+            let severity = match problem.severity {
+                DiagnosticSeverity::Error => "error",
+                DiagnosticSeverity::Warning => "warning",
+                _ => return None,
+            };
+            let Range { start, end } = problem.diagnostic.range;
+            let code = problem.code.as_ref().map(|code| format!(" ({code})")).unwrap_or_default();
+            let said =
+                format!("{path}:{}:{}: {severity}: {}{code}", start.line + 1, start.character + 1, problem.message);
+            (start.line + 1..=end.line + 1).contains(&line).then_some(said)
+        });
+        problems.collect()
     }
 
     pub fn word_at_cursor(&self, cx: &App) -> String {

@@ -64,7 +64,9 @@ impl Core {
         self.runtime.spawn(async move {
             tokio::select! {
                 decision = decided => {
-                    let _ = answer.send(decision.map_err(|_| "the edit was closed without an answer".into()));
+                    let text = "The user closed the edit without a word on it.";
+                    let closed = json!({ "accepted": false, "closed": true, "reason": "", "text": text });
+                    let _ = answer.send(Ok(decision.unwrap_or(closed)));
                 }
                 () = answer.closed() => drop(Self::then(&core, move |core| core.end_proposal(pane)).await),
             }
@@ -84,13 +86,13 @@ impl Core {
 
     /// Closes an edit's pane, from which the user goes back to where it came from.
     fn end_proposal(&mut self, pane: PaneId) -> Option<Proposal> {
-        let proposal = self.proposals.remove(&pane);
+        let proposal = self.proposals.remove(&pane)?;
         let was_in_it = self.state.focused() == Some(pane);
         self.close_pane(pane);
-        if let Some(beside) = proposal.as_ref().and_then(|proposal| proposal.beside).filter(|_| was_in_it) {
+        if let Some(beside) = proposal.beside.filter(|_| was_in_it) {
             let _ = self.state.focus(beside);
         }
-        proposal
+        Some(proposal)
     }
 
     /// Keeps what the user reverted in a review for its agent, or forgets what they undid.

@@ -344,7 +344,7 @@ pub enum Request {
         #[serde(default)]
         pane: Option<PaneId>,
     },
-    /// Shows the user an edit before it is made, and answers once they accept or reject it.
+    /// Shows the user an edit before it is made, and answers once they accept, reject or close it.
     Propose {
         /// The file the edit is to, which may not be there yet.
         path: PathBuf,
