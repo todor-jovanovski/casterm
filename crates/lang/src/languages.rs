@@ -144,15 +144,27 @@ impl Languages {
         crate::text::read(&bytes).map(|(text, _)| text).with_context(|| format!("{} is no text file", path.display()))
     }
 
-    /// Takes an editor's text for a file, or that it closed the file. What is asked from here on is about this text.
-    pub fn hold(&self, path: &Path, text: Option<String>) {
-        match text {
-            Some(text) => lock(&self.0.held).insert(path.to_owned(), text.into()),
-            None => lock(&self.0.held).remove(path),
-        };
+    /// Takes an editor's text for a file. What is asked from here on is about this text.
+    pub fn hold(&self, path: &Path, text: String) {
+        lock(&self.0.held).insert(path.to_owned(), text.into());
     }
 
-    /// Tells the servers of a file about the text an editor holds, or that none does any more.
+    /// Takes note that no editor holds a file any more, or any file at all without one, which is then about the disk
+    /// again. No server is started to hear it.
+    pub fn release(&self, path: Option<&Path>) {
+        let mut held = lock(&self.0.held);
+        let released: Vec<PathBuf> = match path {
+            Some(path) => held.remove_entry(path).map(|(path, _)| path).into_iter().collect(),
+            None => held.drain().map(|(path, _)| path).collect(),
+        };
+        drop(held);
+        let running: Vec<Arc<Server>> = lock(&self.0.running).values().cloned().collect();
+        for server in running {
+            released.iter().for_each(|path| server.close(path));
+        }
+    }
+
+    /// Tells the servers of a file about the text an editor holds.
     pub async fn tell(&self, path: &Path, saved: bool) {
         for server in self.servers(path).await.unwrap_or_default() {
             server.started().await;

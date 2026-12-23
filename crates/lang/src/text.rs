@@ -1,7 +1,10 @@
-//! Files as text. In Casterm a text's lines end with `\n` alone; how a file keeps its text otherwise is its form, which
-//! it is written back in.
+//! Files as text, and what differs between two texts. In Casterm a text's lines end with `\n` alone; how a file keeps its
+//! text otherwise is its form, which it is written back in.
+
+use std::ops::Range;
 
 use encoding_rs::WINDOWS_1252;
+use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Form {
@@ -83,9 +86,108 @@ impl Form {
     }
 }
 
+/// The lines that differ between two texts, in the one and in the other.
+pub fn differences(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut found: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    for run in capture_diff_slices(Algorithm::Patience, old, new) {
+        if matches!(run, DiffOp::Equal { .. }) {
+            continue;
+        }
+        let (old, new) = (run.old_range(), run.new_range());
+        match found.last_mut() {
+            Some(last) if last.0.end == old.start && last.1.end == new.start => {
+                (last.0.end, last.1.end) = (old.end, new.end);
+            }
+            _ => found.push((old, new)),
+        }
+    }
+    found
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').collect()
+}
+
+/// The changes that make one text of another, as ranges of its bytes, each as small as it can be.
+pub fn changes(old: &str, new: &str) -> Vec<(Range<usize>, String)> {
+    let (old_lines, new_lines) = (lines(old), lines(new));
+    let starts = |lines: &[&str]| {
+        let ends = lines.iter().scan(0, |end, line| {
+            *end += line.len();
+            Some(*end)
+        });
+        std::iter::once(0).chain(ends).collect::<Vec<usize>>()
+    };
+    let (old_starts, new_starts) = (starts(&old_lines), starts(&new_lines));
+    let change = |(from, to): (Range<usize>, Range<usize>)| {
+        let (start, end) = (old_starts[from.start], old_starts[from.end]);
+        let (was, is) = (&old[start..end], &new[new_starts[to.start]..new_starts[to.end]]);
+        let same = |(a, b): &(char, char)| a == b;
+        let before: usize = was.chars().zip(is.chars()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+        let (was, is) = (&was[before..], &is[before..]);
+        let after: usize = was.chars().rev().zip(is.chars().rev()).take_while(same).map(|(c, _)| c.len_utf8()).sum();
+        (start + before..end - after, is[..is.len() - after].to_owned())
+    };
+    differences(&old_lines, &new_lines).into_iter().map(change).collect()
+}
+
+/// What two people made of one text, together, or `None` where both changed the same lines.
+pub fn merge(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let (base, ours, theirs) = (lines(base), lines(ours), lines(theirs));
+    let changes = |new: &[&str]| {
+        let differences = differences(&base, new).into_iter();
+        differences.map(|(from, to)| (from.start, from.end, new[to].concat())).collect::<Vec<_>>()
+    };
+    let mut all = [changes(&ours), changes(&theirs)].concat();
+    all.sort();
+    // What both did alike is done once.
+    all.dedup();
+    let (mut text, mut done) = (String::new(), 0);
+    for (index, (start, end, lines)) in all.iter().enumerate() {
+        let alike = index.checked_sub(1).is_some_and(|before| all[before].0 == *start && all[before].1 == *start);
+        // Two that put lines in the same place may mean either order.
+        if *start < done || alike && start == end {
+            return None;
+        }
+        text.extend(base[done..*start].iter().copied());
+        text.push_str(lines);
+        done = *end;
+    }
+    text.extend(base[done..].iter().copied());
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changes_between_two_texts_are_small_and_make_one_of_the_other() {
+        let made = |old: &str, new: &str| {
+            let changes = changes(old, new);
+            let mut text = old.to_owned();
+            changes.iter().rev().for_each(|(range, new)| text.replace_range(range.clone(), new));
+            assert_eq!(text, new);
+            changes
+        };
+        let changes = made("one\ntwo é\nthree\nfour\n", "zero\none\ntwo è\nthree\nfour!\n");
+        assert_eq!(changes, [(0..0, "zero\n".into()), (8..10, "è".into()), (21..21, "!".into())]);
+        assert_eq!(made("a\n", "a\nb"), [(2..2, "b".into())]);
+        assert_eq!(made("", "a"), [(0..0, "a".into())]);
+        assert_eq!(made("a\n", "a\n"), []);
+    }
+
+    #[test]
+    fn two_people_change_a_text_together_unless_they_change_the_same_lines() {
+        let base = "1\n2\n3\n4\n";
+        assert_eq!(merge(base, "one\n2\n3\n4\n", "1\n2\n3\nfour\n5\n").unwrap(), "one\n2\n3\nfour\n5\n");
+        assert_eq!(merge(base, "1\ntwo\n3\n4\n", "1\n2\nthree\n4\n").unwrap(), "1\ntwo\nthree\n4\n");
+        assert_eq!(merge(base, "1\ntwo\n3\n4\n", "1\ntwo\n3\n").unwrap(), "1\ntwo\n3\n");
+        assert_eq!(merge(base, "1\ntwo\n3\n4\n", "1\nzwei\n3\n4\n"), None);
+        assert_eq!(merge(base, "1\na\n2\n3\n4\n", "1\nb\n2\n3\n4\n"), None);
+        assert_eq!(merge(base, "1\na\n2\n3\n4\n", "1\n3\n4\n").unwrap(), "1\na\n3\n4\n");
+        assert_eq!(merge(base, "1\n2x\n3\n4\n", "1\n"), None);
+    }
 
     #[test]
     fn a_file_is_written_as_it_was_read_and_changes_keep_its_form() {

@@ -126,7 +126,11 @@ impl Core {
                 later(async move { languages.diagnostics(&paths, patience.time()).await })
             }
             Request::Lsp { path, lsp, params } => later(async move { languages.ask(&path, &lsp, params).await }),
-            Request::LspText { path, text, saved } => {
+            Request::LspText { path, text: None, .. } => {
+                languages.release(Some(&path));
+                DONE
+            }
+            Request::LspText { path, text: Some(text), saved } => {
                 // Here and not in the work, so that what is asked next is about this text.
                 languages.hold(&path, text);
                 later(async move {

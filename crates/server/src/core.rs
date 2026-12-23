@@ -152,7 +152,15 @@ impl Core {
                 self.subscribers.push(subscriber);
                 self.tell_locations();
             }
-            Message::Unsubscribe(id) => self.subscribers.retain(|subscriber| subscriber.id != id),
+            Message::Unsubscribe(id) => {
+                self.subscribers.retain(|subscriber| subscriber.id != id);
+                if !self.subscribers.iter().any(|subscriber| subscriber.window) {
+                    // What only a window knows went with the last one.
+                    self.languages.release(None);
+                    self.locations = Locations::default();
+                    self.tell_locations();
+                }
+            }
             Message::View(pane, viewer, answer) => {
                 let input = self.terminals.get_mut(&pane).map(|terminal| {
                     terminal.add_viewer(viewer);
