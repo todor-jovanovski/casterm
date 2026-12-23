@@ -192,6 +192,7 @@ impl TerminalView {
         }
         self.cursor_on = true;
         if focused {
+            self.take_size_back();
             self.blink(cx);
         }
         cx.notify();
@@ -230,6 +231,15 @@ impl TerminalView {
             cell: (device(metrics.cell.width), device(metrics.cell.height)),
         };
         if self.wanted.replace(wanted) != Some(wanted) {
+            let _ = self.stream.to_program.send(Message::Size(wanted));
+        }
+    }
+
+    /// Gives the program the size it has here again, after a phone gave it its own.
+    fn take_size_back(&self) {
+        let has = self.engine.as_ref().map(Engine::size);
+        let taken = |wanted: &Grid| has.is_some_and(|has| (has.cols, has.rows) != (wanted.cols, wanted.rows));
+        if let Some(wanted) = self.wanted.filter(taken) {
             let _ = self.stream.to_program.send(Message::Size(wanted));
         }
     }

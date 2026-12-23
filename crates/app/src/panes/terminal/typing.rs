@@ -21,6 +21,7 @@ impl TerminalView {
             engine.clear_selection();
         }
         self.cursor_on = true;
+        self.take_size_back();
         self.send(bytes);
         cx.notify();
     }
