@@ -162,9 +162,12 @@ impl Workspace {
     fn state_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = &self.hub.read(cx).state;
         if let Some(folder) = self.folder.take() {
-            self.request(Request::OpenSession { path: folder, name: None }, cx);
+            self.request(Request::OpenSession { path: folder, name: None, command: Vec::new() }, cx);
         } else if state.sessions.is_empty() {
-            self.request(Request::OpenSession { path: casterm_proto::paths::user_home(), name: None }, cx);
+            self.request(
+                Request::OpenSession { path: casterm_proto::paths::user_home(), name: None, command: Vec::new() },
+                cx,
+            );
         }
         let state = &self.hub.read(cx).state;
         self.views.retain(|id, _| state.panes.contains_key(id));

@@ -107,6 +107,10 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         name: Option<String>,
+        /// Runs this in a tab of the session, in place of the shell a new one opens with.
+        #[arg(last = true)]
+        #[serde(default)]
+        command: Vec<String>,
     },
     CloseSession {
         session: SessionId,

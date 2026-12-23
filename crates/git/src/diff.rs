@@ -145,6 +145,8 @@ mod tests {
         git(&["config", "user.email", "a@b.c"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "commit.gpgsign", "false"]);
+        // The user's own hooks have no say in a repository made for a test.
+        git(&["config", "core.hooksPath", "/dev/null"]);
         let repo = Repo { root: folder.path().to_owned() };
         (folder, repo)
     }

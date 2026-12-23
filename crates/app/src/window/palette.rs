@@ -407,7 +407,7 @@ impl Palette {
             Act::OpenFile(path, line) => {
                 Request::Open { target: path.to_string_lossy().into_owned(), line, pane, cwd: None }
             }
-            Act::OpenSession(path) => Request::OpenSession { path, name: None },
+            Act::OpenSession(path) => Request::OpenSession { path, name: None, command: Vec::new() },
             Act::Cast(kind) => {
                 Request::Split { pane, side: Side::Right, open: Open { kind: Some(kind), ..Open::default() } }
             }

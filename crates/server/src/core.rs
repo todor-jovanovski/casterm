@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use casterm_lang::{Debugger, Languages};
+use casterm_proto::request::Open;
 use casterm_proto::{Event, PaneId, Request, State, paths};
 use casterm_term::{Colors, Rgb};
 use flume::{Receiver, RecvTimeoutError, Sender};
@@ -298,7 +299,10 @@ impl Core {
         let done = Ok(Value::Null);
         match request {
             Request::State => return Ok(serde_json::to_value(&self.state)?),
-            Request::OpenSession { path, name } => return Ok(json!({ "session": self.open_session(&path, name)? })),
+            Request::OpenSession { path, name, command } => {
+                let open = Open { command, ..Open::default() };
+                return Ok(json!({ "session": self.open_session(&path, name, open)? }));
+            }
             Request::CloseSession { session } => self.close_session(session)?,
             Request::RenameSession { session, name } => {
                 self.state.session_mut(session).context("no such session")?.name = name;

@@ -10,16 +10,20 @@ use crate::core::Core;
 use crate::terminals::shell_words;
 
 impl Core {
-    pub(crate) fn open_session(&mut self, path: &Path, name: Option<String>) -> Result<SessionId> {
+    /// Opens a folder as a session, or goes to it, and runs a command in a tab of it when one is given.
+    pub(crate) fn open_session(&mut self, path: &Path, name: Option<String>, open: Open) -> Result<SessionId> {
         let root = path.canonicalize().with_context(|| format!("no folder {}", path.display()))?;
         ensure!(root.is_dir(), "{} is no folder", root.display());
-        if let Some(open) = self.state.sessions.iter().find(|session| session.root == root) {
-            let id = open.id;
+        if let Some(existing) = self.state.sessions.iter().find(|session| session.root == root) {
+            let id = existing.id;
             self.go_to_session(id);
+            if !open.command.is_empty() {
+                self.new_tab(Some(id), None, None, Open { cwd: Some(root), ..open })?;
+            }
             return Ok(id);
         }
         let id = self.add_session(root.clone(), name);
-        self.new_tab(Some(id), None, None, Open { cwd: Some(root), ..Open::default() })?;
+        self.new_tab(Some(id), None, None, Open { cwd: Some(root), ..open })?;
         Ok(id)
     }
 
@@ -314,11 +318,9 @@ impl Core {
         let path = || target.map(|target| cwd.join(paths::expand(target)));
         let folder = casterm_paper::Folder::of(cwd);
         Ok(match kind {
-            Kind::Terminal => PaneContent::Terminal {
-                command: open.command.clone(),
-                run: open.run.clone(),
-                env: open.env.clone(),
-            },
+            Kind::Terminal => {
+                PaneContent::Terminal { command: open.command.clone(), run: open.run.clone(), env: open.env.clone() }
+            }
             Kind::Editor => PaneContent::Editor { path: path().context("an editor needs a file")? },
             Kind::Files => PaneContent::Files,
             Kind::Git => PaneContent::Git,
@@ -339,7 +341,7 @@ impl Core {
         cwd: Option<PathBuf>,
     ) -> Result<PaneId> {
         let cwd = self.folder(cwd, pane);
-        let (target, named_line) = split_line(target, &cwd);
+        let (target, named_line) = file_link(target).unwrap_or_else(|| split_line(target, &cwd));
         let line = line.or(named_line);
         let open = Open { target: Some(target.clone()), cwd: Some(cwd.clone()), ..Open::default() };
         let content = self.content(&open, &cwd)?;
@@ -471,6 +473,23 @@ fn address(target: &str) -> String {
     if is_address(target) { target.to_owned() } else { format!("http://{target}") }
 }
 
+/// The file and line of a link programs print for files: `file://`, or Castro's `castro:`, with a `#L12` at its end.
+fn file_link(target: &str) -> Option<(String, Option<u32>)> {
+    let link = target.strip_prefix("castro:").or_else(|| target.strip_prefix("file:"))?;
+    let path = link.strip_prefix("//").map_or(link, |rest| &rest[rest.find('/').unwrap_or(0)..]);
+    let (path, fragment) = path.split_once('#').unwrap_or((path, ""));
+    let digits: String = fragment.trim_start_matches(['L', 'l']).chars().take_while(char::is_ascii_digit).collect();
+    let mut bytes = Vec::new();
+    let mut rest = path.as_bytes();
+    while let Some((byte, after)) = rest.split_first() {
+        let escaped = (*byte == b'%').then(|| after.get(..2)).flatten();
+        let escaped = escaped.and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        bytes.push(escaped.unwrap_or(*byte));
+        rest = if escaped.is_some() { &after[2..] } else { after };
+    }
+    Some((String::from_utf8_lossy(&bytes).into_owned(), digits.parse().ok()))
+}
+
 /// Splits `path:line` or `path:line:column`, unless a file has that very name.
 fn split_line(target: &str, cwd: &Path) -> (String, Option<u32>) {
     if is_address(target) || cwd.join(paths::expand(target)).exists() {
@@ -498,5 +517,8 @@ mod tests {
         assert_eq!(kind_of("src/main.rs", cwd), Kind::Editor);
         assert_eq!(split_line("src/main.rs:12:4", cwd), ("src/main.rs".into(), Some(12)));
         assert_eq!(split_line("localhost:5173", cwd), ("localhost:5173".into(), None));
+        assert_eq!(file_link("castro:///a%20b/c.ts#L12C5"), Some(("/a b/c.ts".into(), Some(12))));
+        assert_eq!(file_link("file://mac.local/a/b.rs"), Some(("/a/b.rs".into(), None)));
+        assert_eq!(file_link("https://a.io"), None);
     }
 }
