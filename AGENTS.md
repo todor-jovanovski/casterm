@@ -2,7 +2,7 @@
 
 Casterm is a native terminal app for working with agents: sessions, tabs and panes that outlive the window, an editor, git, a browser, a board, notes, a canvas, running and debugging, and remote control.
 It runs any agent CLI, and it is made to work best with [Castro](https://github.com/todor-jovanovski/castro), the agent workflow.
-Read [docs/architecture.md](docs/architecture.md) before changing how the parts fit together.
+[docs/architecture.md](docs/architecture.md) says where to change what, and why the parts are as they are.
 
 ## How we work
 
@@ -11,6 +11,7 @@ Read [docs/architecture.md](docs/architecture.md) before changing how the parts 
 - Research a consequential choice before making it, in the source and with measurements, and write down why in `docs/architecture.md`.
 - Test what is easy to get wrong and hard to see: parsing, protocols, layout and merging. Do not test what a look at the window shows, and do not wait on CI.
 - Look at the window after changing it: `script/drive` runs it unseen on a throwaway home and takes screenshots.
+  An unseen window is never active, so what waits for the focus to leave something does not happen in it.
 
 ## Code
 
@@ -26,4 +27,4 @@ Read [docs/architecture.md](docs/architecture.md) before changing how the parts 
 - `script/setup` fetches Zig, which builds the terminal engine; run it once.
 - `cargo run` opens the window on your own sessions; `CASTERM_HOME=/tmp/x cargo run` on throwaway ones.
 - `cargo test --workspace` and `cargo clippy --workspace` before a commit.
-- `casterm upgrade` replaces the running daemon with the one just built, without ending a program.
+- `./target/debug/casterm upgrade` makes the build the running daemon, without ending a program.

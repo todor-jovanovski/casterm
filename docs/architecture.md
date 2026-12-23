@@ -14,8 +14,11 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 
 - **The daemon owns the work, windows only show it.**
   Programs, their screens and the layout live in `casterm serve`, so closing the window, quitting or crashing it loses nothing, and a phone sees what the window sees.
-  `casterm upgrade` replaces the daemon by executing the new version in the same process: the programs stay its children and their terminals' descriptors stay open.
+  `casterm upgrade` replaces the daemon by executing the new version in the same process: the programs stay its children, and their terminals' descriptors and the socket stay open, so nobody finds it silent and starts a second one.
   After a reboot, each pane comes back over its saved screen, and agents pick up their conversations.
+- **A window and a daemon of different builds notice.**
+  Both compute the protocol they speak from the types themselves, so nobody minds a version number.
+  A window that opens onto an older daemon makes it its own version, and one whose daemon became newer offers to start again.
 - **One engine on both sides.**
   The daemon and the window both run `libghostty-vt` on the same bytes, resizes included, so their screens cannot differ, and attaching sends a snapshot rather than a replay.
   It was chosen over `alacritty_terminal` for a third of the memory per screen, snapshots, kitty graphics and keyboard, and OSC 7501, by which agents say what they are doing.
@@ -27,6 +30,7 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 - **One enum is the API.**
   `Request` in `crates/proto` is the socket's messages, the command line's commands and the MCP tools; its doc comments are their help.
   A new capability is a variant and its handler.
+  Agents carry the tools through every session, so their schemas are cut down to what an agent needs, and a test keeps them small.
 - **The core is one thread.**
   It takes messages in order and sleeps until a message or a deadline, so nothing in it is locked and nothing polls.
 - **Boards, notes and canvases are plain files** in formats others know: Obsidian's Kanban, Markdown and Excalidraw.
@@ -47,7 +51,26 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 | `server` | The daemon |
 | `app` | The window, the command line and the MCP server |
 
+Each file starts with what it is, so `head -1` of a folder's files is its table of contents.
+
+## Where to change what
+
+| To change | Go to |
+| --- | --- |
+| What Casterm can be asked: socket, command line and MCP | `proto/src/request.rs`, handled in `server/src/requests.rs` |
+| How sessions, tabs and panes move | `proto/src/arrange.rs`; opening and closing them with their programs, `server/src/workspace.rs` |
+| What a kind of pane shows | its module in `app/src/panes`, which `panes/mod.rs` lists |
+| A command, its chord and its title | a line in `app/src/window/commands.rs`, and what it does in `workspace.rs` or the pane it is for |
+| What the palette finds | `app/src/window/palette/items.rs` |
+| How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |
+| A language, its server, formatter or debugger | `lang/src/languages.toml` |
+| What a project can run | `lang/src/runs.rs` |
+| Which agents are known, and how | `server/src/agents/rules.toml` |
+| What a terminal understands | `term`; what it looks like and how it takes keys and the mouse, `app/src/panes/terminal` |
+| What outlives a restart | `server/src/persist.rs` |
+| The page on phones | `server/web`, served by `server/src/remote.rs` |
+
 ## How agents are read
 
 An agent that reports itself, with OSC 7501 or `casterm report`, is believed.
-For any other, the daemon looks after each burst of output at the terminal's foreground process, its title and its last lines, with the rules in `crates/server/src/agents.toml`, which `config.toml` can extend.
+For any other, the daemon looks after each burst of output at the terminal's foreground process, its title and its last lines, with the rules in `crates/server/src/agents/rules.toml`, which `config.toml` can extend.
