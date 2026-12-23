@@ -27,6 +27,7 @@ pub struct BoardPane {
     adding: Option<(usize, Entity<InputState>, Subscription)>,
     focus: FocusHandle,
     _watch: Task<()>,
+    _quits: Subscription,
 }
 
 /// A card that is being written.
@@ -61,6 +62,10 @@ impl BoardPane {
             adding: None,
             focus: cx.focus_handle(),
             _watch: watch,
+            _quits: cx.on_app_quit(|this, cx| {
+                this.finish(cx);
+                async {}
+            }),
         };
         pane.load(cx);
         pane
@@ -122,7 +127,7 @@ impl BoardPane {
     }
 
     /// Keeps what was written, on a card or for a new one.
-    fn finish(&mut self, cx: &mut Context<Self>) {
+    pub fn finish(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if let Some((column, input, _)) = self.adding.take() {
             let text = input.read(cx).value().trim().to_owned();

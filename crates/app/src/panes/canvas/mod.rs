@@ -43,6 +43,7 @@ pub struct CanvasPane {
     fitted: bool,
     focus: FocusHandle,
     _watch: Task<()>,
+    _quits: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +128,10 @@ impl CanvasPane {
             fitted: false,
             focus: cx.focus_handle(),
             _watch: watch,
+            _quits: cx.on_app_quit(|this, cx| {
+                this.finish_writing(cx);
+                async {}
+            }),
         };
         canvas.sync(cx);
         canvas
@@ -401,7 +406,8 @@ impl CanvasPane {
         cx.notify();
     }
 
-    fn finish_writing(&mut self, cx: &mut Context<Self>) {
+    /// Keeps what was written, in the drawing.
+    pub fn finish_writing(&mut self, cx: &mut Context<Self>) {
         let Some((id, input, _)) = self.writing.take() else { return };
         let words = input.read(cx).value().trim().to_owned();
         if words.is_empty() {
