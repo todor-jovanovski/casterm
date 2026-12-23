@@ -50,9 +50,16 @@ pub struct Place {
 pub enum HubEvent {
     Daemon(Event),
     /// The user is to choose one of some places.
-    Choose { title: &'static str, places: Vec<Place> },
+    Choose {
+        title: &'static str,
+        places: Vec<Place>,
+    },
     /// The user is to type a line, which `act` takes.
-    AskText { title: String, text: String, act: TakesText },
+    AskText {
+        title: String,
+        text: String,
+        act: TakesText,
+    },
     /// A request nobody waited for failed.
     Failed(String),
 }
@@ -172,10 +179,7 @@ fn connect(to_send: &flume::Receiver<Envelope>, replies: &flume::Sender<FromDaem
             scope.spawn(|| {
                 // The reader's end closes `ended`, which stops this too.
                 loop {
-                    let next = flume::Selector::new()
-                        .recv(to_send, Result::ok)
-                        .recv(&end, |_| None)
-                        .wait();
+                    let next = flume::Selector::new().recv(to_send, Result::ok).recv(&end, |_| None).wait();
                     let Some(envelope) = next else { break };
                     if write_line(&mut write, &envelope).is_err() {
                         break;

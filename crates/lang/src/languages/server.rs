@@ -268,7 +268,10 @@ impl Server {
             self.tell("textDocument/didOpen", json!({ "textDocument": document }));
         } else {
             let document = json!({ "uri": uri(path), "version": version });
-            self.tell("textDocument/didChange", json!({ "textDocument": document, "contentChanges": [{ "text": text }] }));
+            self.tell(
+                "textDocument/didChange",
+                json!({ "textDocument": document, "contentChanges": [{ "text": text }] }),
+            );
         }
         drop(documents);
         self.pull_soon(path.to_owned());
@@ -318,9 +321,8 @@ impl Server {
             self.pull(path).await;
         } else if !lock(&self.diagnostics).contains_key(path) {
             let mut diagnosed = self.diagnosed.subscribe();
-            let has = async {
-                while diagnosed.changed().await.is_ok() && !lock(&self.diagnostics).contains_key(path) {}
-            };
+            let has =
+                async { while diagnosed.changed().await.is_ok() && !lock(&self.diagnostics).contains_key(path) {} };
             let _ = tokio::time::timeout(DIAGNOSED_WITHIN, has).await;
         } else {
             // What it knows may be of the text before; it soon says so.

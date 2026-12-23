@@ -119,11 +119,7 @@ pub fn apply(config: &Config, window: Option<&Window>, hub: &Entity<Hub>, cx: &m
 impl Palette {
     fn apply(&self, config: &Config, cx: &mut App) {
         let color = |hex: &str| Hsla::from(parse(hex));
-        cx.set_global(Tones {
-            base: color(&self.base),
-            raised: color(&self.raised),
-            faint: color(&self.faint),
-        });
+        cx.set_global(Tones { base: color(&self.base), raised: color(&self.raised), faint: color(&self.faint) });
         let theme: ThemeConfig = match serde_json::from_value(self.kit_theme(config)) {
             Ok(theme) => theme,
             Err(error) => return eprintln!("the theme {} is broken: {error}", self.name),

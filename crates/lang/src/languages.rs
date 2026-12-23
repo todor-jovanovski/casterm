@@ -55,11 +55,20 @@ struct Formatter {
 /// What servers say without being asked.
 #[derive(Clone, Debug)]
 pub enum Notice {
-    Diagnostics { path: PathBuf, diagnostics: Value },
+    Diagnostics {
+        path: PathBuf,
+        diagnostics: Value,
+    },
     /// What a server does; `None` once it is ready.
-    Status { name: String, status: Option<String> },
+    Status {
+        name: String,
+        status: Option<String>,
+    },
     /// A server a file needs is not installed; `install` installs it.
-    Missing { name: String, install: Option<String> },
+    Missing {
+        name: String,
+        install: Option<String>,
+    },
 }
 
 #[derive(Clone)]
@@ -167,7 +176,10 @@ impl Languages {
                     found.push(server);
                 }
                 Err(error) => {
-                    let _ = self.0.notices.send(Notice::Status { name: rule.name.clone(), status: Some(format!("{error:#}")) });
+                    let _ = self
+                        .0
+                        .notices
+                        .send(Notice::Status { name: rule.name.clone(), status: Some(format!("{error:#}")) });
                 }
             }
         }
@@ -181,10 +193,8 @@ impl Languages {
         let mut missing = lock(&self.0.missing);
         if !missing.contains(&rule.name) && rule.install.is_some() {
             missing.push(rule.name.clone());
-            let install = rule
-                .install
-                .as_ref()
-                .map(|command| command.replace("$TOOLS", &tools::installed().to_string_lossy()));
+            let install =
+                rule.install.as_ref().map(|command| command.replace("$TOOLS", &tools::installed().to_string_lossy()));
             let _ = self.0.notices.send(Notice::Missing { name: rule.name.clone(), install });
         }
     }
@@ -283,7 +293,8 @@ async fn run_formatter(program: &Path, arguments: &[String], path: &Path, text: 
     let mut stdin = child.stdin.take().context("no way to write to the formatter")?;
     let text = text.to_owned();
     tokio::spawn(async move { stdin.write_all(text.as_bytes()).await });
-    let output = tokio::time::timeout(FORMAT_WITHIN, child.wait_with_output()).await.context("the formatter hangs")??;
+    let output =
+        tokio::time::timeout(FORMAT_WITHIN, child.wait_with_output()).await.context("the formatter hangs")??;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }

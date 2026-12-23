@@ -138,28 +138,31 @@ impl Workspace {
             .when(!active, |it| it.hover(|it| it.bg(cx.tones().raised.opacity(0.6))))
             .child(match urgency {
                 Some(state) => self.state_mark(state, cx),
-                None if failed => {
-                    Icon::new(icon).xsmall().text_color(state_color(casterm_proto::AgentState::Failed, cx)).into_any_element()
-                }
+                None if failed => Icon::new(icon)
+                    .xsmall()
+                    .text_color(state_color(casterm_proto::AgentState::Failed, cx))
+                    .into_any_element(),
                 None => Icon::new(icon).xsmall().into_any_element(),
             })
             .child(div().truncate().child(title.clone()))
-            .children((panes.len() > 1).then(|| {
-                div().flex_none().text_xs().text_color(cx.tones().faint).child(panes.len().to_string())
-            }))
-            .child(
-                div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
-                    Button::new(("close-tab", id)).ghost().xsmall().icon(Icon::new(IconName::X)).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.request(Request::CloseTab { tab: id }, cx);
-                        },
-                    )),
-                ),
+            .children(
+                (panes.len() > 1)
+                    .then(|| div().flex_none().text_xs().text_color(cx.tones().faint).child(panes.len().to_string())),
             )
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
-                this.request(Request::CloseTab { tab: id }, cx);
-            }))
+            .child(div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
+                Button::new(("close-tab", id)).ghost().xsmall().icon(Icon::new(IconName::X)).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.request(Request::CloseTab { tab: id }, cx);
+                    },
+                )),
+            ))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    this.request(Request::CloseTab { tab: id }, cx);
+                }),
+            )
             .on_click(cx.listener({
                 let pane = tab.active_pane;
                 move |this, event: &ClickEvent, window, cx| {

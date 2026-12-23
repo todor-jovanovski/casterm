@@ -25,13 +25,22 @@ pub enum Mode {
     /// Finds lines in the project's files.
     Lines,
     /// Some places to choose from.
-    Places { title: &'static str, places: Vec<Place> },
+    Places {
+        title: &'static str,
+        places: Vec<Place>,
+    },
     /// Asks for a line of text.
-    Text { title: String, text: String, act: TakesText },
+    Text {
+        title: String,
+        text: String,
+        act: TakesText,
+    },
     /// Opens something beside the pane by one letter.
     Cast,
     Folders,
-    Runs { debug: bool },
+    Runs {
+        debug: bool,
+    },
     Themes,
 }
 
@@ -319,7 +328,9 @@ impl Palette {
         let entries = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path());
         let mut folders: Vec<PathBuf> = entries
             .filter(|path| path.is_dir())
-            .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with(&start)))
+            .filter(|path| {
+                path.file_name().is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with(&start))
+            })
             .collect();
         folders.sort();
         if typed.is_dir() {
@@ -428,7 +439,7 @@ impl Palette {
                 this.selected = place;
                 this.choose(window, cx);
             }))
-            .child(Icon::new(item.icon.clone()).small().text_color(cx.theme().muted_foreground))
+            .child(Icon::new(item.icon).small().text_color(cx.theme().muted_foreground))
             .child(div().flex_none().max_w(relative(0.7)).truncate().child(item.title.clone()))
             .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(item.detail.clone()))
             .children(item.note.map(|note| div().text_xs().text_color(cx.theme().muted_foreground).child(note)))
@@ -468,9 +479,13 @@ impl Render for Palette {
             };
             div().px_4().py_3().text_color(cx.theme().muted_foreground).child(words)
         });
-        let list = uniform_list("found", count, cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-            range.map(|place| this.render_row(place, cx)).collect::<Vec<_>>()
-        }));
+        let list = uniform_list(
+            "found",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|place| this.render_row(place, cx)).collect::<Vec<_>>()
+            }),
+        );
         div()
             .id("palette")
             .absolute()
@@ -501,12 +516,12 @@ impl Render for Palette {
                     .shadow_xl()
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div().px_3().py_2().child(Input::new(&self.input).large().appearance(false)),
-                    )
+                    .child(div().px_3().py_2().child(Input::new(&self.input).large().appearance(false)))
                     .when(!asks, |panel| panel.child(div().h(px(1.0)).bg(cx.theme().border)))
                     .children(nothing)
-                    .when(count > 0, |panel| panel.child(div().py_2().child(list.h(height).track_scroll(&self.scroll)))),
+                    .when(count > 0, |panel| {
+                        panel.child(div().py_2().child(list.h(height).track_scroll(&self.scroll)))
+                    }),
             )
     }
 }

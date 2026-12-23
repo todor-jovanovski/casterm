@@ -16,29 +16,42 @@ impl GitPane {
     pub(super) fn render_refs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let branches: Vec<_> = self.refs.branches.iter().map(|branch| self.render_branch(branch, false, cx)).collect();
         let remotes: Vec<_> = self.refs.remotes.iter().map(|branch| self.render_branch(branch, true, cx)).collect();
-        let stashes: Vec<_> = self.refs.stashes.iter().map(|stash| {
-            let (name, message) = (stash.name.clone(), stash.message.clone());
-            let this = cx.entity();
-            row(SharedString::from(format!("stash-{name}")), IconName::Archive, message.into(), cx).context_menu(
-                move |menu, _, _| {
-                    let act = |label: &'static str, command: &'static str| {
-                        let (this, name) = (this.clone(), name.clone());
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let name = name.clone();
-                            this.update(cx, |this, cx| {
-                                this.run(label, cx, move |repo| repo.run(&["stash", command, &name]).map(drop));
-                            });
+        let stashes: Vec<_> =
+            self.refs
+                .stashes
+                .iter()
+                .map(|stash| {
+                    let (name, message) = (stash.name.clone(), stash.message.clone());
+                    let this = cx.entity();
+                    row(SharedString::from(format!("stash-{name}")), IconName::Archive, message.into(), cx)
+                        .context_menu(move |menu, _, _| {
+                            let act = |label: &'static str, command: &'static str| {
+                                let (this, name) = (this.clone(), name.clone());
+                                PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    let name = name.clone();
+                                    this.update(cx, |this, cx| {
+                                        this.run(label, cx, move |repo| repo.run(&["stash", command, &name]).map(drop));
+                                    });
+                                })
+                            };
+                            menu.item(act("Apply and drop", "pop"))
+                                .item(act("Apply", "apply"))
+                                .separator()
+                                .item(act("Drop", "drop"))
                         })
-                    };
-                    menu.item(act("Apply and drop", "pop")).item(act("Apply", "apply")).separator().item(act("Drop", "drop"))
-                },
-            )
-        }).collect();
-        let tags: Vec<_> = self.refs.tags.iter().take(TAGS).map(|tag| {
-            let at = tag.clone();
-            row(SharedString::from(format!("tag-{tag}")), IconName::Tag, tag.clone().into(), cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.go_to_ref(&at, cx)))
-        }).collect();
+                })
+                .collect();
+        let tags: Vec<_> = self
+            .refs
+            .tags
+            .iter()
+            .take(TAGS)
+            .map(|tag| {
+                let at = tag.clone();
+                row(SharedString::from(format!("tag-{tag}")), IconName::Tag, tag.clone().into(), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.go_to_ref(&at, cx)))
+            })
+            .collect();
         let section = |title: &'static str, empty: bool| {
             (!empty).then(|| div().px_3().pt_3().pb_1().text_xs().text_color(cx.tones().faint).child(title))
         };
@@ -101,19 +114,24 @@ impl GitPane {
                     let name = name.clone();
                     check_out.update(cx, |this, cx| this.check_out(name, remote, cx));
                 }))
-                .item(run("Merge into the current branch", vec!["merge".into(), "--no-edit".into(), chosen.clone()]).disabled(current))
+                .item(
+                    run("Merge into the current branch", vec!["merge".into(), "--no-edit".into(), chosen.clone()])
+                        .disabled(current),
+                )
                 .item(run("Rebase the current branch onto it", vec!["rebase".into(), chosen.clone()]).disabled(current))
                 .separator()
-                .item(PopupMenuItem::new("Delete").disabled(current || remote).on_click(move |_, window, cx| {
-                    let name = doomed.clone();
-                    delete.update(cx, |this, cx| {
-                        let question = format!("Delete the branch {name}?");
-                        let detail = "Commits that are on no other branch go with it.";
-                        this.run_if_sure(question, detail, "Delete", window, cx, move |repo| {
-                            repo.run(&["branch", "-D", &name]).map(drop)
+                .item(PopupMenuItem::new("Delete").disabled(current || remote).on_click(
+                    move |_, window, cx| {
+                        let name = doomed.clone();
+                        delete.update(cx, |this, cx| {
+                            let question = format!("Delete the branch {name}?");
+                            let detail = "Commits that are on no other branch go with it.";
+                            this.run_if_sure(question, detail, "Delete", window, cx, move |repo| {
+                                repo.run(&["branch", "-D", &name]).map(drop)
+                            });
                         });
-                    });
-                }))
+                    },
+                ))
             })
     }
 
@@ -128,7 +146,9 @@ impl GitPane {
 
     /// Shows the commit a branch or tag is on.
     fn go_to_ref(&mut self, name: &str, cx: &mut Context<Self>) {
-        let on = |it: &String| it == name || it.strip_prefix("tag: ") == Some(name) || it.strip_prefix("HEAD -> ") == Some(name);
+        let on = |it: &String| {
+            it == name || it.strip_prefix("tag: ") == Some(name) || it.strip_prefix("HEAD -> ") == Some(name)
+        };
         if let Some(index) = self.commits.iter().position(|commit| commit.refs.iter().any(on)) {
             self.view = View::History;
             self.show_commit(index, cx);

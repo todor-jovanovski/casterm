@@ -57,7 +57,7 @@ fn project(folder: PathBuf) -> (PathBuf, PathBuf) {
 
 impl Core {
     /// The work a request about code takes, or the request back when it is about something else.
-    pub(crate) fn about_code(&mut self, request: Request) -> Result<Work, Request> {
+    pub(crate) fn about_code(&mut self, request: Request) -> Result<Work, Box<Request>> {
         let (languages, debugger) = (self.languages.clone(), self.debugger.clone());
         let core = self.messages.clone();
         Ok(match request {
@@ -67,7 +67,9 @@ impl Core {
             Request::Usages { symbol } => {
                 Box::pin(async move { Ok(json!({ "text": languages.usages(&symbol).await? })) })
             }
-            Request::Hover { symbol } => Box::pin(async move { Ok(json!({ "text": languages.hover(&symbol).await? })) }),
+            Request::Hover { symbol } => {
+                Box::pin(async move { Ok(json!({ "text": languages.hover(&symbol).await? })) })
+            }
             Request::Diagnostics { paths } => {
                 Box::pin(async move { Ok(json!({ "text": languages.diagnostics(&paths).await? })) })
             }
@@ -106,7 +108,9 @@ impl Core {
             }
             Request::StopRun { name, cwd } => {
                 let (root, _) = project(self.folder(cwd, None));
-                Box::pin(async move { Core::then(&core, move |core| core.stop_run(&name, &root)).await?.map(|()| Value::Null) })
+                Box::pin(async move {
+                    Core::then(&core, move |core| core.stop_run(&name, &root)).await?.map(|()| Value::Null)
+                })
             }
 
             Request::Breakpoint { path, line, condition, log } => Box::pin(async move {
@@ -121,7 +125,7 @@ impl Core {
             Request::Variables { reference } => {
                 Box::pin(async move { Ok(serde_json::to_value(debugger.variables(reference).await?)?) })
             }
-            other => return Err(other),
+            other => return Err(Box::new(other)),
         })
     }
 }

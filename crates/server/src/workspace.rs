@@ -74,6 +74,10 @@ impl Core {
         open: Open,
     ) -> Result<PaneId> {
         let own = beside.and_then(|pane| self.state.place(pane)).map(|(session, _)| session);
+        if open.run.is_some() && name.is_none() {
+            let session = session.or(own).or(self.state.active().map(|session| session.id));
+            return self.open_run(session.context("no session is open")?, open);
+        }
         let active = self.state.active().map(|session| session.id);
         let id = match session.or(own).or(active) {
             Some(id) => id,
@@ -283,6 +287,7 @@ impl Core {
         let cwd = open.cwd.clone().or(near).or(root).unwrap_or_else(paths::user_home);
         let content = self.content(&open, &cwd)?;
         let title = match &content {
+            PaneContent::Terminal { run: Some(run), .. } => run.clone(),
             PaneContent::Terminal { command, .. } => {
                 command.first().map_or_else(|| "terminal".into(), |_| shell_words(command))
             }
@@ -309,7 +314,11 @@ impl Core {
         let path = || target.map(|target| cwd.join(paths::expand(target)));
         let folder = casterm_paper::Folder::of(cwd);
         Ok(match kind {
-            Kind::Terminal => PaneContent::Terminal { command: open.command.clone(), run: None },
+            Kind::Terminal => PaneContent::Terminal {
+                command: open.command.clone(),
+                run: open.run.clone(),
+                env: open.env.clone(),
+            },
             Kind::Editor => PaneContent::Editor { path: path().context("an editor needs a file")? },
             Kind::Files => PaneContent::Files,
             Kind::Git => PaneContent::Git,

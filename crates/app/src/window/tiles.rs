@@ -65,11 +65,14 @@ impl Workspace {
             .p(GAP)
             .pt_0()
             .on_mouse_move(cx.listener(Self::drag_divider))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.resizing.take().is_some() {
-                    cx.notify();
-                }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.render_layout(&layout, tab, &mut Vec::new(), alone, window, cx))
             .into_any_element()
     }
@@ -101,7 +104,8 @@ impl Workspace {
             let child = self.render_layout(child, tab, path, alone, window, cx);
             path.pop();
             // Grown from nothing by their shares, so the dividers' own space does not count.
-            split = split.child(div().flex_grow(*share).flex_shrink(1.0).flex_basis(px(0.0)).min_w_0().min_h_0().child(child));
+            split = split
+                .child(div().flex_grow(*share).flex_shrink(1.0).flex_basis(px(0.0)).min_w_0().min_h_0().child(child));
         }
         split.into_any_element()
     }
@@ -115,8 +119,7 @@ impl Workspace {
         shares: &[f32],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let resizing =
-            Resizing { tab, path: path.to_vec(), index, axis, before: shares[..index].iter().sum() };
+        let resizing = Resizing { tab, path: path.to_vec(), index, axis, before: shares[..index].iter().sum() };
         let id = ElementId::Name(format!("divider-{path:?}-{index}").into());
         let divider = div().id(id).flex_none().group("divider").flex().items_center().justify_center();
         let line = div().rounded_full().group_hover("divider", |line| line.bg(cx.theme().primary));
@@ -208,7 +211,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_header(&self, id: PaneId, active: bool, zoomed: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(
+        &self,
+        id: PaneId,
+        active: bool,
+        zoomed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let pane = self.hub.read(cx).state.panes.get(&id).cloned();
         let title: SharedString = pane.as_ref().map(|pane| pane.title.clone()).unwrap_or_default().into();
         let agent = pane.as_ref().and_then(|pane| pane.agent.clone());
@@ -265,9 +274,12 @@ impl Workspace {
                     )
                     .child(button("close", IconName::X, "Close").on_click(close)),
             )
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                this.hub.update(cx, |hub, cx| hub.request(Request::Focus { pane: id }, cx));
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.hub.update(cx, |hub, cx| hub.request(Request::Focus { pane: id }, cx));
+                }),
+            )
             .on_drag(DraggedPane { id, title: title.clone() }, |dragged, _, _, cx| {
                 cx.new(|_| DragLabel(dragged.title.clone()))
             })

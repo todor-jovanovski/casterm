@@ -276,11 +276,12 @@ impl Engine {
             padding_left: 0,
             screen_height: u32::from(self.size.rows) * self.size.cell.1,
         };
-        let selection = self
-            .drag
-            .set_rectangle(rectangle)?
-            .set_position(x, y)?
-            .apply(&mut self.gesture, &self.terminal, grid, geometry)?;
+        let selection = self.drag.set_rectangle(rectangle)?.set_position(x, y)?.apply(
+            &mut self.gesture,
+            &self.terminal,
+            grid,
+            geometry,
+        )?;
         self.terminal.set_selection(selection)?;
         Ok(())
     }

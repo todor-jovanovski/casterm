@@ -86,7 +86,12 @@ struct Connection {
 
 impl Debugger {
     pub fn new(changed: UnboundedSender<DebuggerState>) -> Self {
-        Self(Arc::new(Inner { session: Mutex::default(), breakpoints: Mutex::default(), state: Mutex::default(), changed }))
+        Self(Arc::new(Inner {
+            session: Mutex::default(),
+            breakpoints: Mutex::default(),
+            state: Mutex::default(),
+            changed,
+        }))
     }
 
     pub fn state(&self) -> DebuggerState {
@@ -171,7 +176,8 @@ impl Debugger {
                 wire::connect(read, write)
             }
             None => {
-                let (stdin, stdout) = child.stdin.take().zip(child.stdout.take()).context("the debugger has no pipes")?;
+                let (stdin, stdout) =
+                    child.stdin.take().zip(child.stdout.take()).context("the debugger has no pipes")?;
                 wire::connect(stdout, stdin)
             }
         };
@@ -447,13 +453,21 @@ impl Debugger {
     }
 
     /// Sets a breakpoint, or takes it away when it is there just so.
-    pub async fn toggle(&self, path: PathBuf, line: u32, condition: Option<String>, log: Option<String>) -> Result<bool> {
+    pub async fn toggle(
+        &self,
+        path: PathBuf,
+        line: u32,
+        condition: Option<String>,
+        log: Option<String>,
+    ) -> Result<bool> {
         let set = {
             let mut breakpoints = lock(&self.0.breakpoints);
             let place = breakpoints.iter().position(|it| it.path == path && it.line == line);
             let wanted = Breakpoint { path: path.clone(), line, condition, log, verified: true };
             match place {
-                Some(place) if breakpoints[place].condition == wanted.condition && breakpoints[place].log == wanted.log => {
+                Some(place)
+                    if breakpoints[place].condition == wanted.condition && breakpoints[place].log == wanted.log =>
+                {
                     breakpoints.remove(place);
                     false
                 }
@@ -496,7 +510,8 @@ impl Debugger {
                 wanted
             })
             .collect();
-        let answer = connection.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted })).await?;
+        let answer =
+            connection.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted })).await?;
         let set = answer["breakpoints"].as_array().cloned().unwrap_or_default();
         for (mine, set) in mine.iter().zip(set) {
             let mut all = lock(&self.0.breakpoints);
@@ -520,7 +535,17 @@ impl Connection {
     async fn locals(&self, frame: i64) -> Vec<Variable> {
         let scopes = self.ask("scopes", json!({ "frameId": frame })).await.unwrap_or_default();
         let mut found = Vec::new();
-        for scope in scopes["scopes"].as_array().into_iter().flatten().filter(|scope| scope["expensive"] != true).take(3) {
+        for scope in scopes["scopes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|scope| {
+                scope["expensive"] != true
+                    && scope["presentationHint"] != "registers"
+                    && !scope["name"].as_str().is_some_and(|name| name.contains("Registers"))
+            })
+            .take(3)
+        {
             found.extend(self.variables(scope["variablesReference"].as_i64().unwrap_or(0)).await.unwrap_or_default());
         }
         found

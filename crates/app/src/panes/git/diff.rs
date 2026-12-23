@@ -36,9 +36,13 @@ impl GitPane {
     pub(super) fn render_diff(&self, staged: Option<bool>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows = self.rows();
         let font = cx.global::<Config>().window.font.clone();
-        let list = uniform_list("diff", rows.len(), cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-            range.map(|index| this.render_diff_row(index, rows[index], staged, cx)).collect::<Vec<_>>()
-        }));
+        let list = uniform_list(
+            "diff",
+            rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|index| this.render_diff_row(index, rows[index], staged, cx)).collect::<Vec<_>>()
+            }),
+        );
         v_flex().size_full().font_family(font).text_size(px(12.5)).child(list.size_full())
     }
 
@@ -66,7 +70,14 @@ impl GitPane {
         }
     }
 
-    fn render_hunk(&self, index: usize, file: usize, hunk: usize, staged: Option<bool>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_hunk(
+        &self,
+        index: usize,
+        file: usize,
+        hunk: usize,
+        staged: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let content = &self.diff[file].hunks[hunk];
         let chosen = self.lines.iter().filter(|(of, _)| *of == hunk).count();
         let what = if chosen > 0 { format!("{chosen} lines") } else { "hunk".into() };
@@ -95,7 +106,14 @@ impl GitPane {
             .into_any_element()
     }
 
-    fn render_line(&self, index: usize, place: (usize, usize), line: &DiffLine, choosable: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_line(
+        &self,
+        index: usize,
+        place: (usize, usize),
+        line: &DiffLine,
+        choosable: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (sign, color) = match line.origin {
             Origin::Added => ("+", Some(cx.theme().success)),
             Origin::Removed => ("-", Some(cx.theme().danger)),

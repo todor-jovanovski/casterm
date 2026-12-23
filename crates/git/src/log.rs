@@ -55,8 +55,13 @@ impl Repo {
     /// The newest commits of every branch, or of one, or only those that match a search.
     pub fn log(&self, limit: usize, of: Option<&str>, search: &str) -> Result<Vec<Commit>> {
         let limit = format!("-{limit}");
-        let mut arguments =
-            vec!["log", "--topo-order", &limit, "--decorate=short", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s"];
+        let mut arguments = vec![
+            "log",
+            "--topo-order",
+            &limit,
+            "--decorate=short",
+            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%D%x1f%s",
+        ];
         let grep = format!("--grep={search}");
         if !search.is_empty() {
             arguments.extend(["--regexp-ignore-case", &grep]);
@@ -73,8 +78,10 @@ impl Repo {
     }
 
     pub fn refs(&self) -> Result<Refs> {
-        let format = "--format=%(refname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(worktreepath)";
-        let output = self.run(&["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes", "refs/tags"])?;
+        let format =
+            "--format=%(refname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(worktreepath)";
+        let output =
+            self.run(&["for-each-ref", "--sort=-committerdate", format, "refs/heads", "refs/remotes", "refs/tags"])?;
         let mut refs = Refs::default();
         for line in output.lines() {
             let mut fields = line.split('\u{1f}');
@@ -108,8 +115,7 @@ impl Repo {
     }
 
     pub fn commit_files(&self, commit: &str) -> Result<Vec<CommitFile>> {
-        let output =
-            self.run(&["show", "--format=", "--name-status", "-z", "-m", "--first-parent", commit])?;
+        let output = self.run(&["show", "--format=", "--name-status", "-z", "-m", "--first-parent", commit])?;
         let mut fields = output.split('\0').filter(|field| !field.is_empty());
         let mut files = Vec::new();
         while let Some(status) = fields.next() {

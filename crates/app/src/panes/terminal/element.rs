@@ -107,7 +107,7 @@ impl Element for TerminalElement {
 
         let focused = focus.is_focused(window) && window.is_window_active();
         let Some(frame) = self.view.update(cx, |view, _| view.frame()) else { return };
-        let mask = ContentMask { bounds: prepared.hitbox.bounds, ..Default::default() };
+        let mask = ContentMask { bounds: prepared.hitbox.bounds };
         window.with_content_mask(Some(mask), |window| {
             for (row, line) in frame.lines.iter().enumerate() {
                 paint_line(prepared, row, line, window, cx);
@@ -176,10 +176,7 @@ fn paint_run(prepared: &Prepared, row: usize, run: &Run, window: &mut Window, cx
             color: underline.color.map(color).or(Some(ink)),
             wavy: underline.wavy,
         }),
-        strikethrough: run
-            .style
-            .strikethrough
-            .then_some(StrikethroughStyle { thickness: px(1.0), color: Some(ink) }),
+        strikethrough: run.style.strikethrough.then_some(StrikethroughStyle { thickness: px(1.0), color: Some(ink) }),
     };
     let Metrics { cell, font_size } = prepared.metrics;
     // A cluster or a wide character keeps the width its font gives it, and a run of cells is held to the grid.
@@ -228,7 +225,8 @@ fn paint_overlays(
     };
     if let Some(link) = link {
         let bounds = cells(prepared, link.cols, link.row.into());
-        let line = Bounds { origin: bounds.bottom_left() - point(px(0.0), px(2.0)), size: size(bounds.size.width, px(1.0)) };
+        let line =
+            Bounds { origin: bounds.bottom_left() - point(px(0.0), px(2.0)), size: size(bounds.size.width, px(1.0)) };
         window.paint_quad(fill(line, gpui_kit::component::ActiveTheme::theme(cx).link));
     }
     let Some(cursor) = frame.cursor else { return };

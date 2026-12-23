@@ -16,12 +16,15 @@ pub struct Link {
     pub cols: Range<u16>,
 }
 
-static ADDRESS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?:https?|file|castro)://[^\s<>"'`│┃]+[^\s<>"'`│┃.,;:!?)\]}]"#).expect("a valid pattern"));
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?:https?|file|castro)://[^\s<>"'`│┃]+[^\s<>"'`│┃.,;:!?)\]}]"#).expect("a valid pattern")
+});
 /// A path has a folder or an extension, so words and versions are not taken for files.
 static PATH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?:~|\.{1,2})?/?(?:[\w@.+\-\[\]()]+/)*[\w@.+\-\[\]()]+(?:\.[A-Za-z][\w]{0,9}|/[\w@.+\-]+)(?::\d+(?::\d+)?)?")
-        .expect("a valid pattern")
+    Regex::new(
+        r"(?:~|\.{1,2})?/?(?:[\w@.+\-\[\]()]+/)*[\w@.+\-\[\]()]+(?:\.[A-Za-z][\w]{0,9}|/[\w@.+\-]+)(?::\d+(?::\d+)?)?",
+    )
+    .expect("a valid pattern")
 });
 
 impl Engine {

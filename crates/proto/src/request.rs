@@ -3,6 +3,7 @@
 //! A variant's doc comment is its help on the command line and its description as an MCP tool, and its fields are the
 //! flags, the JSON parameters and the tool's schema, so a new capability is added here and handled in the daemon.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -35,6 +36,15 @@ pub struct Open {
     #[arg(long)]
     #[serde(default)]
     pub background: bool,
+    /// Makes the terminal a run of this name, which keeps its pane when it ends. A new tab's run opens among the other
+    /// runs instead.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// Variables a terminal's program gets besides the user's.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
@@ -594,10 +604,38 @@ pub enum SnapshotFormat {
 impl Request {
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.
     pub const TOOLS: &'static [&'static str] = &[
-        "state", "new-tab", "split", "close", "focus", "open", "send", "read", "wait", "notify", "new-agent",
-        "definition", "usages", "hover", "diagnostics", "runs", "run", "stop-run", "breakpoint", "debug",
-        "debug-state", "evaluate", "board", "add-card", "move-card", "note", "canvas", "draw", "canvas-image",
-        "browser-read", "browser-act", "browser-eval",
+        "state",
+        "new-tab",
+        "split",
+        "close",
+        "focus",
+        "open",
+        "send",
+        "read",
+        "wait",
+        "notify",
+        "new-agent",
+        "definition",
+        "usages",
+        "hover",
+        "diagnostics",
+        "runs",
+        "run",
+        "stop-run",
+        "breakpoint",
+        "debug",
+        "debug-state",
+        "evaluate",
+        "board",
+        "add-card",
+        "move-card",
+        "note",
+        "canvas",
+        "draw",
+        "canvas-image",
+        "browser-read",
+        "browser-act",
+        "browser-eval",
     ];
 }
 
@@ -622,19 +660,38 @@ pub enum Reply {
 pub enum Event {
     /// The whole state, whenever it changes; it is small, and a client that has it all has nothing to merge.
     State(State),
-    Notification { pane: Option<PaneId>, title: String, body: String },
+    Notification {
+        pane: Option<PaneId>,
+        title: String,
+        body: String,
+    },
     /// Something for the clipboard, from a program (OSC 52).
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
     /// An editor should show a line, from 1.
-    Reveal { path: PathBuf, line: u32 },
+    Reveal {
+        path: PathBuf,
+        line: u32,
+    },
     /// A language server's diagnostics for a file, as LSP describes them.
-    Diagnostics { path: PathBuf, diagnostics: Value },
+    Diagnostics {
+        path: PathBuf,
+        diagnostics: Value,
+    },
     /// What a language server does, such as indexing; `None` once it is ready. One that is missing comes with the command
     /// that installs it.
-    LanguageServer { name: String, status: Option<String>, install: Option<String> },
+    LanguageServer {
+        name: String,
+        status: Option<String>,
+        install: Option<String>,
+    },
     Debugger(DebuggerState),
     /// A request only a window can answer, with [`Request::Answer`].
-    Ask { id: u64, request: Request },
+    Ask {
+        id: u64,
+        request: Request,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

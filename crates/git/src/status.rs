@@ -166,7 +166,8 @@ mod tests {
             2 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0? notes.md\0";
         let status = parse(output);
         assert_eq!((status.branch.as_deref(), status.ahead, status.behind), (Some("main"), 2, 1));
-        let paths: Vec<_> = status.changes.iter().map(|change| (change.path.as_str(), change.from.as_deref())).collect();
+        let paths: Vec<_> =
+            status.changes.iter().map(|change| (change.path.as_str(), change.from.as_deref())).collect();
         assert_eq!(paths, [("new.rs", Some("old.rs")), ("notes.md", None), ("src/a file.rs", None)]);
         assert_eq!(status.changes[2].staged, Some(ChangeKind::Modified));
         assert_eq!(status.changes[2].unstaged, None);

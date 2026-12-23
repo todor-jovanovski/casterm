@@ -138,9 +138,8 @@ fn open(size: Size) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (-1, -1);
     let mut window = winsize(size);
     // SAFETY: the pointers are valid for the call, and the descriptors it returns are owned here.
-    let opened = unsafe {
-        libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut window)
-    };
+    let opened =
+        unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut window) };
     if opened == -1 {
         return Err(io::Error::last_os_error());
     }
@@ -209,8 +208,7 @@ mod system {
         let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
         let size = size_of::<libc::proc_vnodepathinfo>() as i32;
         // SAFETY: the structure is as large as the call is told.
-        let read =
-            unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
+        let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, info.as_mut_ptr().cast(), size) };
         if read != size {
             return None;
         }
@@ -226,7 +224,12 @@ mod system {
 
     pub fn arguments(pid: i32) -> Option<Vec<String>> {
         let line = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-        Some(line.split(|byte| *byte == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into()).collect())
+        Some(
+            line.split(|byte| *byte == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into())
+                .collect(),
+        )
     }
 
     pub fn folder(pid: i32) -> Option<PathBuf> {

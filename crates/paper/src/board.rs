@@ -93,7 +93,8 @@ impl Board {
                 // Obsidian writes a card's line breaks as <br>.
                 column.cards.push(Card { done, text: text.replace("<br>", "\n") });
             } else if let Some(card) = column.cards.last_mut()
-                && let Some(more) = line.strip_prefix('\t').or_else(|| line.strip_prefix("    ")).or_else(|| line.strip_prefix("  "))
+                && let Some(more) =
+                    line.strip_prefix('\t').or_else(|| line.strip_prefix("    ")).or_else(|| line.strip_prefix("  "))
             {
                 card.text.push('\n');
                 card.text.push_str(more);

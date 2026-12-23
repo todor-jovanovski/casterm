@@ -38,15 +38,11 @@ impl Workspace {
         let state = self.hub.read(cx).state.clone();
         let waiting: Vec<PaneId> = state.waiting();
         let waits = (!waiting.is_empty()).then(|| {
-            v_flex()
-                .gap_1()
-                .pb_3()
-                .child(section("Waiting for you", cx))
-                .children(waiting.iter().filter_map(|id| {
-                    let agent = state.panes.get(id)?.agent.clone()?;
-                    let session = state.place(*id).and_then(|(session, _)| state.session(session))?;
-                    Some(self.render_waiting(*id, &agent, &session.name, cx))
-                }))
+            v_flex().gap_1().pb_3().child(section("Waiting for you", cx)).children(waiting.iter().filter_map(|id| {
+                let agent = state.panes.get(id)?.agent.clone()?;
+                let session = state.place(*id).and_then(|(session, _)| state.session(session))?;
+                Some(self.render_waiting(*id, &agent, &session.name, cx))
+            }))
         });
         let sessions = state
             .sessions
@@ -80,16 +76,14 @@ impl Workspace {
                         .children(sessions),
                 ),
             )
-            .child(
-                h_flex().flex_none().justify_between().py_2().children(TOOLS.map(|(kind, icon, name)| {
-                    Button::new(SharedString::from(name))
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(icon))
-                        .tooltip(name)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_tool(kind, cx)))
-                })),
-            )
+            .child(h_flex().flex_none().justify_between().py_2().children(TOOLS.map(|(kind, icon, name)| {
+                Button::new(SharedString::from(name))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .tooltip(name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_tool(kind, cx)))
+            })))
     }
 
     fn render_waiting(
@@ -127,13 +121,7 @@ impl Workspace {
             )
     }
 
-    fn render_session(
-        &self,
-        session: &Session,
-        index: usize,
-        active: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_session(&self, session: &Session, index: usize, active: bool, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.hub.read(cx).state;
         let agents: Vec<(PaneId, String, Agent)> = session
             .panes()
@@ -168,9 +156,12 @@ impl Workspace {
             }))
             .child(self.monogram(&name, active, cx))
             .child(
-                v_flex().flex_1().min_w_0().child(div().truncate().child(name)).children(session.branch.clone().map(
-                    |branch| div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(branch),
-                )),
+                v_flex().flex_1().min_w_0().child(div().truncate().child(name)).children(
+                    session
+                        .branch
+                        .clone()
+                        .map(|branch| div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(branch)),
+                ),
             )
             .children(urgent.filter(|_| !active).map(|state| self.state_mark(state, cx)))
             .context_menu(move |menu, _, _| {

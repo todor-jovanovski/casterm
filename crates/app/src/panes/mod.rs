@@ -16,6 +16,8 @@ use gpui_kit::*;
 
 use crate::window::hub::Hub;
 
+type Shows = std::rc::Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
+
 /// A pane's view, whatever its kind.
 #[derive(Clone)]
 pub struct PaneView {
@@ -24,7 +26,7 @@ pub struct PaneView {
     /// The view again when it is a browser, which agents ask and which is hidden with its tab.
     pub browser: Option<Entity<browser::BrowserPane>>,
     /// Takes over other content of the same kind, such as another file.
-    show: Option<std::rc::Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>>,
+    show: Option<Shows>,
     content: PaneContent,
 }
 

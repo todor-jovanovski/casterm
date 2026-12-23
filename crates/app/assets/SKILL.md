@@ -1,0 +1,48 @@
+---
+name: casterm
+description: Works with the user's terminal app, Casterm - open files, pages and commands in panes beside you, ask the project's language servers, run and debug it, draw on the shared canvas, use the board and notes, and read and act on pages in the browser pane. Use when CASTERM_PANE is set and showing something to the user, running a server or checking a page would help.
+---
+
+# Casterm
+
+You run in a pane of Casterm when `CASTERM_PANE` is set.
+Every command below also works from any shell, answers on standard output, and `casterm help <command>` explains it.
+
+## Show the user something
+
+- `casterm open src/main.rs --line 40` opens a file at a line beside you; it also takes folders, web addresses and `.excalidraw` files.
+- `casterm split --side down -- npm test` runs a command in a pane beside you, and prints the pane's id.
+- `casterm notify "Ready" --body "The migration is done"` tells the user, wherever they are.
+
+## Run things
+
+- `casterm runs` lists what the project can run; `casterm run npm:dev` starts one, or restarts it, in the Runs tab, where it keeps running.
+- `casterm read PANE --lines 50` reads a pane; `casterm wait PANE --until exit` or `--until text --text "Ready"` waits for it.
+- `casterm send PANE "text" --enter` types into a pane.
+- `casterm new-agent --prompt "..." --worktree fix-login --background` starts another agent on a branch of its own.
+
+## Ask about code
+
+- `casterm definition FILE LINE NAME`, `casterm usages FILE LINE NAME`, `casterm hover FILE LINE NAME` ask the language server, which finds what text search misses.
+- `casterm diagnostics FILE...` gives errors and warnings after an edit, sooner than a build.
+
+## Debug
+
+- `casterm breakpoint FILE LINE`, then `casterm run cargo:server --debug`; `casterm debug-state` shows where it stopped and its variables, `casterm evaluate "expression"` more, and `casterm debug over|into|out|continue|stop` goes on.
+- `casterm breakpoint FILE LINE --log "total is {total}"` prints without stopping.
+
+## Draw
+
+- `casterm draw '[{"type":"rectangle","id":"api","x":0,"y":0,"width":180,"height":80,"label":"API"}]'` adds Excalidraw elements to the canvas the user sees. An arrow takes `"start":{"id":"api"},"end":{"id":"db"}`.
+- `casterm canvas` gives what is on it, and `casterm canvas-image` a picture to look at.
+
+## Plan and remember
+
+- `casterm board`, `casterm add-card "Fix the login" --column Doing`, `casterm move-card "Fix the login" Done`.
+- `casterm note "Decisions" "Sessions live in the daemon."` adds to a note.
+
+## Use the page in the browser pane
+
+- `casterm open localhost:5173`, then `casterm browser-read` for its text and its controls by number.
+- `casterm browser-act 3` clicks control 3, and `casterm browser-act 1 --text "shoes" --submit` types into control 1.
+- `casterm browser-eval "document.title"` runs JavaScript.

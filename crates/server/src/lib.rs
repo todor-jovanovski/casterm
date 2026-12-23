@@ -4,8 +4,8 @@
 mod agents;
 mod code;
 mod config;
-mod environment;
 mod core;
+mod environment;
 mod papers;
 mod persist;
 mod pty;

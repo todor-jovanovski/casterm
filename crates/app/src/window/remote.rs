@@ -47,17 +47,20 @@ impl Workspace {
     pub fn render_remote(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let Pairing { url, code } = self.pairing.clone()?;
         let address = url.split('#').next().unwrap_or_default().to_owned();
-        let picture = canvas(|_, _, _| (), move |bounds, (), window, _| {
-            let quiet = 3.0;
-            let cell = bounds.size.width / (code.len() as f32 + 2.0 * quiet);
-            window.paint_quad(fill(bounds, white()).corner_radii(px(10.0)));
-            for (row, cells) in code.iter().enumerate() {
-                for (col, _) in cells.bytes().enumerate().filter(|(_, dark)| *dark == b'1') {
-                    let at = bounds.origin + point(cell * (col as f32 + quiet), cell * (row as f32 + quiet));
-                    window.paint_quad(fill(Bounds::new(at, size(cell + px(0.3), cell + px(0.3))), black()));
+        let picture = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let quiet = 3.0;
+                let cell = bounds.size.width / (code.len() as f32 + 2.0 * quiet);
+                window.paint_quad(fill(bounds, white()).corner_radii(px(10.0)));
+                for (row, cells) in code.iter().enumerate() {
+                    for (col, _) in cells.bytes().enumerate().filter(|(_, dark)| *dark == b'1') {
+                        let at = bounds.origin + point(cell * (col as f32 + quiet), cell * (row as f32 + quiet));
+                        window.paint_quad(fill(Bounds::new(at, size(cell + px(0.3), cell + px(0.3))), black()));
+                    }
                 }
-            }
-        });
+            },
+        );
         Some(
             div()
                 .id("remote")

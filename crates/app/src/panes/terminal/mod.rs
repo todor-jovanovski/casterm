@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 
 use casterm_proto::stream::Frame as Message;
 use casterm_proto::{PaneId, Request, paths};
-use casterm_term::{Button as MouseKey, Colors, Engine, Frame, KeyAction, Link, MouseAction, MouseInput, Rgb, Size as Grid};
+use casterm_term::{
+    Button as MouseKey, Colors, Engine, Frame, KeyAction, Link, MouseAction, MouseInput, Rgb, Size as Grid,
+};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex};
 use gpui_kit::*;
 
@@ -289,7 +291,13 @@ impl TerminalView {
         window.set_cursor_style(CursorStyle::IBeam, hitbox);
     }
 
-    fn mouse_input(&self, action: MouseAction, button: Option<MouseKey>, modifiers: Modifiers, at: Point<Pixels>) -> MouseInput {
+    fn mouse_input(
+        &self,
+        action: MouseAction,
+        button: Option<MouseKey>,
+        modifiers: Modifiers,
+        at: Point<Pixels>,
+    ) -> MouseInput {
         let (x, y) = self.in_grid(at);
         MouseInput { action, button, mods: keys::mods(modifiers), x, y }
     }
@@ -359,11 +367,9 @@ impl TerminalView {
                 let _ = engine.select_drag(input.x.into(), input.y.into(), event.modifiers.alt);
                 cx.notify();
             }
-            held if held.is_some() || hovered => {
-                if engine.wants_mouse() && !event.modifiers.shift {
-                    let bytes = engine.encode_mouse(input).unwrap_or_default();
-                    self.send(bytes);
-                }
+            held if (held.is_some() || hovered) && engine.wants_mouse() && !event.modifiers.shift => {
+                let bytes = engine.encode_mouse(input).unwrap_or_default();
+                self.send(bytes);
             }
             _ => {}
         }
@@ -411,8 +417,7 @@ impl TerminalView {
         if website && (elsewhere || !local && !cx.global::<Config>().window.open_links) {
             return cx.open_url(&link.target);
         }
-        let request =
-            Request::Open { target: link.target.clone(), line: None, pane: Some(self.pane), cwd: None };
+        let request = Request::Open { target: link.target.clone(), line: None, pane: Some(self.pane), cwd: None };
         self.hub.update(cx, |hub, cx| hub.request(request, cx));
     }
 
@@ -579,9 +584,11 @@ impl TerminalView {
             .text_sm()
             .text_color(if code == 0 { cx.theme().muted_foreground } else { cx.theme().danger })
             .child(if code == 0 { "Finished".to_owned() } else { format!("Ended with exit code {code}") })
-            .child(Button::new("restart").xsmall().icon(Icon::new(IconName::RotateCcw)).label("Start again").on_click(cx.listener(
-                move |view, _, _, cx| view.hub.update(cx, |hub, cx| hub.request(Request::Restart { pane }, cx)),
-            )))
+            .child(Button::new("restart").xsmall().icon(Icon::new(IconName::RotateCcw)).label("Start again").on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.hub.update(cx, |hub, cx| hub.request(Request::Restart { pane }, cx))
+                }),
+            ))
     }
 }
 
@@ -609,7 +616,9 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(|view, _: &Paste, _, cx| view.paste_text(cx)))
             .on_action(cx.listener(|view, _: &SelectAll, _, cx| view.with_engine(cx, Engine::select_all)))
-            .on_action(cx.listener(|view, _: &PreviousPrompt, _, cx| view.with_engine(cx, |it| it.scroll_to_prompt(-1))))
+            .on_action(
+                cx.listener(|view, _: &PreviousPrompt, _, cx| view.with_engine(cx, |it| it.scroll_to_prompt(-1))),
+            )
             .on_action(cx.listener(|view, _: &NextPrompt, _, cx| view.with_engine(cx, |it| it.scroll_to_prompt(1))))
             // The shell draws its prompt again after a form feed; the scrollback goes on this side and the daemon's.
             .on_action(cx.listener(|view, _: &Clear, _, cx| {
@@ -661,13 +670,7 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn replace_text_in_range(
-        &mut self,
-        _: Option<Range<usize>>,
-        text: &str,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.composing = None;
         self.typed(text.as_bytes().to_vec(), cx);
     }
@@ -700,12 +703,7 @@ impl EntityInputHandler for TerminalView {
         Some(Bounds { origin, size: cell })
     }
 
-    fn character_index_for_point(
-        &mut self,
-        _: Point<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<usize> {
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
     }
 }

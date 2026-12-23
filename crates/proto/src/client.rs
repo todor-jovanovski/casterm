@@ -51,7 +51,7 @@ impl Connection {
     pub fn ask(&mut self, request: Request) -> Result<Value> {
         let sent = self.send(request)?;
         loop {
-            match self.next()? {
+            match self.read()? {
                 Some(Reply::Result { id, result }) if id == sent => return Ok(result),
                 Some(Reply::Error { id, error }) if id == sent => bail!(error),
                 Some(_) => {}
@@ -60,7 +60,7 @@ impl Connection {
         }
     }
 
-    pub fn next(&mut self) -> Result<Option<Reply>> {
+    pub fn read(&mut self) -> Result<Option<Reply>> {
         let mut line = String::new();
         if self.reader.read_line(&mut line)? == 0 {
             return Ok(None);

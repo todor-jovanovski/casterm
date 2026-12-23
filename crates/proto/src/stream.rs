@@ -13,7 +13,11 @@ pub enum Frame {
     Output(Vec<u8>),
     /// The terminal has this many columns and rows from here on; from a client, a wish for that size. A cell's size is in
     /// device pixels, and 0 from a client that does not know it.
-    Size { cols: u16, rows: u16, cell: (u16, u16) },
+    Size {
+        cols: u16,
+        rows: u16,
+        cell: (u16, u16),
+    },
     Exited(i32),
     /// What the user typed, encoded for the program.
     Input(Vec<u8>),
@@ -29,9 +33,7 @@ impl Frame {
         let (tag, body): (u8, &[u8]) = match self {
             Self::Snapshot(bytes) => (0, bytes),
             Self::Output(bytes) => (1, bytes),
-            Self::Size { cols, rows, cell } => {
-                (2, &[*cols, *rows, cell.0, cell.1].map(u16::to_le_bytes).concat())
-            }
+            Self::Size { cols, rows, cell } => (2, &[*cols, *rows, cell.0, cell.1].map(u16::to_le_bytes).concat()),
             Self::Exited(code) => (3, &code.to_le_bytes()),
             Self::Input(bytes) => (4, bytes),
             Self::Focus(focused) => (5, &[u8::from(*focused)]),

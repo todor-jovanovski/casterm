@@ -128,7 +128,8 @@ impl BoardPane {
     }
 
     fn hand_to_agent(&self, card: &Card, worktree: bool, cx: &mut Context<Self>) {
-        let slug: String = card.title().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let slug: String =
+            card.title().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let slug = slug.split('-').filter(|part| !part.is_empty()).take(6).collect::<Vec<_>>().join("-");
         let request = Request::NewAgent {
             agent: None,
@@ -158,9 +159,13 @@ impl BoardPane {
                     .child(div().font_weight(FontWeight::MEDIUM).child(column.name.clone()))
                     .child(div().text_xs().text_color(cx.tones().faint).child(count.to_string()))
                     .child(div().flex_1())
-                    .child(Button::new(("add", index)).ghost().xsmall().icon(Icon::new(IconName::Plus)).on_click(
-                        cx.listener(move |this, _, window, cx| this.add(index, window, cx)),
-                    )),
+                    .child(
+                        Button::new(("add", index))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Plus))
+                            .on_click(cx.listener(move |this, _, window, cx| this.add(index, window, cx))),
+                    ),
             )
             .child(
                 v_flex()
@@ -204,7 +209,9 @@ impl BoardPane {
                 it.child(div().text_xs().line_clamp(4).text_color(cx.theme().muted_foreground).child(details))
             })
             .on_click(cx.listener(move |this, _, window, cx| this.edit(place, window, cx)))
-            .on_drag(DraggedCard { from: place, title }, |dragged, _, _, cx| cx.new(|_| DragLabel(dragged.title.clone())))
+            .on_drag(DraggedCard { from: place, title }, |dragged, _, _, cx| {
+                cx.new(|_| DragLabel(dragged.title.clone()))
+            })
             .drag_over::<DraggedCard>(|card, _, _, cx| card.border_t_2().border_color(cx.theme().primary))
             .on_drop(cx.listener(move |this, dragged: &DraggedCard, _, cx| {
                 let from = dragged.from;
@@ -251,8 +258,13 @@ impl Focusable for BoardPane {
 
 impl Render for BoardPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let columns: Vec<_> =
-            self.board.columns.iter().enumerate().map(|(index, column)| self.render_column(index, column, cx)).collect();
+        let columns: Vec<_> = self
+            .board
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| self.render_column(index, column, cx))
+            .collect();
         h_flex()
             .id("board")
             .track_focus(&self.focus)

@@ -51,7 +51,12 @@ impl Intelligence {
         self.hub.update(cx, |hub, cx| hub.request(request, cx));
     }
 
-    pub fn ask<T: DeserializeOwned + 'static>(&self, method: &str, params: Value, cx: &mut App) -> Task<Result<Option<T>>> {
+    pub fn ask<T: DeserializeOwned + 'static>(
+        &self,
+        method: &str,
+        params: Value,
+        cx: &mut App,
+    ) -> Task<Result<Option<T>>> {
         let mut params = params;
         params["textDocument"] = json!({ "uri": uri(&self.path) });
         let request = Request::Lsp { path: self.path.clone(), lsp: method.to_owned(), params };
@@ -95,13 +100,7 @@ impl HoverProvider for Intelligence {
 }
 
 impl DefinitionProvider for Intelligence {
-    fn definitions(
-        &self,
-        text: &Rope,
-        offset: usize,
-        _: &mut Window,
-        cx: &mut App,
-    ) -> Task<Result<Vec<LocationLink>>> {
+    fn definitions(&self, text: &Rope, offset: usize, _: &mut Window, cx: &mut App) -> Task<Result<Vec<LocationLink>>> {
         let answer = self.ask("textDocument/definition", self.at(text, offset), cx);
         cx.spawn(async move |_| Ok(answer.await?.map(links).unwrap_or_default()))
     }

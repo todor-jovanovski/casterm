@@ -45,7 +45,8 @@ impl Core {
             Request::CanvasImage { path, cwd } => {
                 let path = path.unwrap_or_else(|| folder(cwd).canvas());
                 let image = canvas::png(&Scene::load(&path)?)?;
-                let file = paths::home().join("canvas-images").join(path.with_extension("png").file_name().context("a file")?);
+                let file =
+                    paths::home().join("canvas-images").join(path.with_extension("png").file_name().context("a file")?);
                 crate::persist::write_atomically(&file, &image)?;
                 Ok(json!({ "image": file }))
             }

@@ -50,12 +50,24 @@ enum Tool {
 
 enum Gesture {
     /// Makes the element with this id larger from where it began.
-    Make { id: String, from: Point<f32> },
-    Move { last: Point<f32> },
-    Resize { id: String },
-    Pan { last: Point<Pixels> },
+    Make {
+        id: String,
+        from: Point<f32>,
+    },
+    Move {
+        last: Point<f32>,
+    },
+    Resize {
+        id: String,
+    },
+    Pan {
+        last: Point<Pixels>,
+    },
     /// Selects what is in a box.
-    Box { from: Point<f32>, to: Point<f32> },
+    Box {
+        from: Point<f32>,
+        to: Point<f32>,
+    },
 }
 
 /// Colors by their Excalidraw names' values, for strokes, with the fill that goes with each.
@@ -226,7 +238,11 @@ impl CanvasPane {
                     shape,
                     x: at.x,
                     y: at.y,
-                    points: if matches!(shape, Shape::Freedraw | Shape::Line | Shape::Arrow) { vec![[0.0, 0.0]] } else { Vec::new() },
+                    points: if matches!(shape, Shape::Freedraw | Shape::Line | Shape::Arrow) {
+                        vec![[0.0, 0.0]]
+                    } else {
+                        Vec::new()
+                    },
                     stroke_color: Some(stroke.into()),
                     background_color: Some(if self.filled { fill } else { "transparent" }.into()),
                     ..Element::default()
@@ -343,7 +359,7 @@ impl CanvasPane {
         let Some(arrow) = self.scene.element(id).filter(|it| it.shape == Shape::Arrow).cloned() else { return };
         let shape_at = |[x, y]: [f32; 2]| {
             let shapes = self.scene.visible().filter(|it| !it.is_line() && it.shape != Shape::Text);
-            shapes.filter(|it| it.is_at(arrow.x + x, arrow.y + y, 8.0)).last().map(|it| it.id.clone())
+            shapes.rev().find(|it| it.is_at(arrow.x + x, arrow.y + y, 8.0)).map(|it| it.id.clone())
         };
         let start = arrow.points.first().and_then(|point| shape_at(*point));
         let end = arrow.points.last().and_then(|point| shape_at(*point)).filter(|end| Some(end) != start.as_ref());
@@ -419,7 +435,9 @@ impl CanvasPane {
         let Some([left, top, right, bottom]) = self.scene.bounds() else { return };
         let (width, height) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
         let margin = 60.0;
-        self.zoom = ((width - margin) / (right - left).max(1.0)).min((height - margin) / (bottom - top).max(1.0)).clamp(0.1, 1.5);
+        self.zoom = ((width - margin) / (right - left).max(1.0))
+            .min((height - margin) / (bottom - top).max(1.0))
+            .clamp(0.1, 1.5);
         self.origin = point(
             f32::midpoint(left, right) - width / self.zoom / 2.0,
             f32::midpoint(top, bottom) - height / self.zoom / 2.0,
@@ -440,7 +458,8 @@ impl CanvasPane {
             }
             ("z", true) => self.step_back(modifiers.shift, cx),
             ("a", true) => {
-                self.selected = self.scene.visible().filter(|it| it.container_id.is_none()).map(|it| it.id.clone()).collect();
+                self.selected =
+                    self.scene.visible().filter(|it| it.container_id.is_none()).map(|it| it.id.clone()).collect();
             }
             ("escape", _) => {
                 self.selected.clear();
@@ -552,12 +571,17 @@ impl CanvasPane {
                         cx.notify();
                     })),
             )
-            .child(Button::new("fit").small().ghost().icon(Icon::new(IconName::Maximize)).tooltip("Show everything (1)").on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.fit();
-                    cx.notify();
-                }),
-            ))
+            .child(
+                Button::new("fit")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(IconName::Maximize))
+                    .tooltip("Show everything (1)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.fit();
+                        cx.notify();
+                    })),
+            )
             .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
             .child(
                 Button::new("send")
@@ -599,7 +623,8 @@ fn ink(color: &str, cx: &App) -> Hsla {
 /// A fill, softened on a dark ground, where Excalidraw's pastels would glare.
 fn wash(color: &str, cx: &App) -> Option<Hsla> {
     let parsed: Hsla = Rgba::try_from(color).ok()?.into();
-    (color != "transparent").then(|| if cx.theme().is_dark() { hsla(parsed.h, parsed.s * 0.55, 0.26, 1.0) } else { parsed })
+    (color != "transparent")
+        .then(|| if cx.theme().is_dark() { hsla(parsed.h, parsed.s * 0.55, 0.26, 1.0) } else { parsed })
 }
 
 impl Focusable for CanvasPane {
@@ -643,13 +668,16 @@ impl Render for CanvasPane {
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
                     .on_scroll(cx.listener(Self::scroll))
                     .child(
-                        canvas(|_, _, _| (), move |bounds, (), window, cx| {
-                            painted.update(cx, |this, cx| {
-                                window.with_content_mask(Some(ContentMask { bounds, ..Default::default() }), |window| {
-                                    this.paint(window, cx);
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, cx| {
+                                painted.update(cx, |this, cx| {
+                                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                        this.paint(window, cx);
+                                    });
                                 });
-                            });
-                        })
+                            },
+                        )
                         .size_full(),
                     ),
             )
@@ -688,7 +716,8 @@ impl CanvasPane {
             return;
         }
         let color = cx.tones().faint.opacity(0.28);
-        let (width, height) = (f32::from(self.bounds.size.width) / self.zoom, f32::from(self.bounds.size.height) / self.zoom);
+        let (width, height) =
+            (f32::from(self.bounds.size.width) / self.zoom, f32::from(self.bounds.size.height) / self.zoom);
         let mut y = (self.origin.y / step).ceil() * step;
         while y < self.origin.y + height {
             let mut x = (self.origin.x / step).ceil() * step;
@@ -703,9 +732,13 @@ impl CanvasPane {
     fn paint_element(&self, element: &Element, window: &mut Window, cx: &mut App) {
         let faded = element.opacity.unwrap_or(100.0) / 100.0;
         let stroke = ink(element.stroke_color.as_deref().unwrap_or("#1e1e1e"), cx).opacity(faded);
-        let fill_color = element.background_color.as_deref().and_then(|color| wash(color, cx)).map(|color| color.opacity(faded));
+        let fill_color =
+            element.background_color.as_deref().and_then(|color| wash(color, cx)).map(|color| color.opacity(faded));
         let width = px(element.stroke_width.unwrap_or(2.0) * self.zoom);
-        let bounds = Bounds::from_corners(self.on_screen(element.x, element.y), self.on_screen(element.right(), element.bottom()));
+        let bounds = Bounds::from_corners(
+            self.on_screen(element.x, element.y),
+            self.on_screen(element.right(), element.bottom()),
+        );
         match element.shape {
             Shape::Rectangle | Shape::Ellipse => {
                 let shorter = bounds.size.width.min(bounds.size.height);
@@ -718,8 +751,19 @@ impl CanvasPane {
                 if element.shape == Shape::Ellipse {
                     return paint_ellipse(bounds, fill_color, stroke, width, window);
                 }
-                let style = if element.stroke_style.as_deref().is_some_and(|it| it != "solid") { BorderStyle::Dashed } else { BorderStyle::Solid };
-                window.paint_quad(quad(bounds, radius, fill_color.unwrap_or(transparent_black()), width, stroke, style));
+                let style = if element.stroke_style.as_deref().is_some_and(|it| it != "solid") {
+                    BorderStyle::Dashed
+                } else {
+                    BorderStyle::Solid
+                };
+                window.paint_quad(quad(
+                    bounds,
+                    radius,
+                    fill_color.unwrap_or(transparent_black()),
+                    width,
+                    stroke,
+                    style,
+                ));
             }
             Shape::Diamond => {
                 let center = bounds.center();
@@ -732,7 +776,8 @@ impl CanvasPane {
                 paint_polygon(&corners, fill_color, stroke, width, window);
             }
             Shape::Arrow | Shape::Line | Shape::Freedraw => {
-                let points: Vec<[f32; 2]> = element.points.iter().map(|[x, y]| [element.x + x, element.y + y]).collect();
+                let points: Vec<[f32; 2]> =
+                    element.points.iter().map(|[x, y]| [element.x + x, element.y + y]).collect();
                 let on_screen: Vec<Point<Pixels>> = points.iter().map(|[x, y]| self.on_screen(*x, *y)).collect();
                 paint_line(&on_screen, element.shape == Shape::Freedraw, stroke, width, window);
                 if element.shape == Shape::Arrow
@@ -769,7 +814,13 @@ impl CanvasPane {
     }
 }
 
-fn paint_polygon(corners: &[Point<Pixels>], fill_color: Option<Hsla>, stroke: Hsla, width: Pixels, window: &mut Window) {
+fn paint_polygon(
+    corners: &[Point<Pixels>],
+    fill_color: Option<Hsla>,
+    stroke: Hsla,
+    width: Pixels,
+    window: &mut Window,
+) {
     let outline = |mut path: PathBuilder| {
         path.move_to(corners[0]);
         corners[1..].iter().for_each(|corner| path.line_to(*corner));

@@ -20,7 +20,8 @@ pub(crate) fn named(runs: Vec<Run>, name: &str) -> Result<Run> {
     if let Some(run) = runs.iter().find(|run| run.name == name) {
         return Ok(run.clone());
     }
-    let close: Vec<&Run> = runs.iter().filter(|run| run.name.split_once(':').is_some_and(|(_, it)| it == name)).collect();
+    let close: Vec<&Run> =
+        runs.iter().filter(|run| run.name.split_once(':').is_some_and(|(_, it)| it == name)).collect();
     match close.as_slice() {
         [run] => Ok((*run).clone()),
         [] => {
@@ -34,7 +35,11 @@ pub(crate) fn named(runs: Vec<Run>, name: &str) -> Result<Run> {
 impl Core {
     /// The pane a run is in, in a session of its project.
     fn run_pane(&self, name: &str, root: &Path) -> Option<PaneId> {
-        let sessions = self.state.sessions.iter().filter(|session| session.root.starts_with(root) || root.starts_with(&session.root));
+        let sessions = self
+            .state
+            .sessions
+            .iter()
+            .filter(|session| session.root.starts_with(root) || root.starts_with(&session.root));
         sessions.flat_map(|session| session.panes()).find(|pane| {
             matches!(&self.state.panes[pane].content, PaneContent::Terminal { run: Some(run), .. } if run == name)
         })
@@ -61,31 +66,28 @@ impl Core {
             self.restart(pane)?;
             return Ok(pane);
         }
-        let mut command: Vec<String> = Vec::new();
-        if !run.env.is_empty() {
-            command.push("env".into());
-            command.extend(run.env.iter().map(|(name, value)| format!("{name}={value}")));
-        }
-        command.extend(["sh".into(), "-c".into(), run.command.clone()]);
-        let open = Open { command, cwd: Some(run.cwd.clone()), background: true, ..Open::default() };
-        let session = self.project_session(root)?;
+        let open = Open {
+            command: vec!["sh".into(), "-c".into(), run.command.clone()],
+            cwd: Some(run.cwd.clone()),
+            run: Some(run.name.clone()),
+            env: run.env.clone(),
+            background: true,
+            ..Open::default()
+        };
+        self.open_run(self.project_session(root)?, open)
+    }
+
+    /// Opens a run among the session's others, in a tab of their own.
+    pub(crate) fn open_run(&mut self, session: SessionId, open: Open) -> Result<PaneId> {
         let others = self
             .state
             .session(session)
             .and_then(|session| session.tabs.iter().find(|tab| tab.name.as_deref() == Some(TAB)))
             .and_then(|tab| tab.layout.panes().last().copied());
-        let pane = match others {
-            Some(beside) => self.split(Some(beside), Side::Right, open)?,
-            None => self.new_tab(Some(session), None, Some(TAB.into()), open)?,
-        };
-        if let Some(pane) = self.state.panes.get_mut(&pane) {
-            pane.title.clone_from(&run.name);
-            if let PaneContent::Terminal { run: named, .. } = &mut pane.content {
-                *named = Some(run.name.clone());
-            }
+        match others {
+            Some(beside) => self.split(Some(beside), Side::Right, open),
+            None => self.new_tab(Some(session), None, Some(TAB.into()), open),
         }
-        self.changed();
-        Ok(pane)
     }
 
     fn project_session(&self, root: &Path) -> Result<SessionId> {
@@ -102,7 +104,8 @@ impl Core {
             tokio::time::sleep(ENDS_WITHIN).await;
             let end = move |core: &mut Core| {
                 let running = core.state.panes.get(&pane).is_some_and(|pane| pane.exited.is_none());
-                if let Some(terminal) = core.terminals.get(&pane).filter(|terminal| running && terminal.pty.pid == pid) {
+                if let Some(terminal) = core.terminals.get(&pane).filter(|terminal| running && terminal.pty.pid == pid)
+                {
                     terminal.pty.hang_up();
                 }
             };

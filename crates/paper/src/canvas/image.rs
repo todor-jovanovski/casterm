@@ -43,9 +43,16 @@ fn draw(element: &Element, svg: &mut String) {
     );
     let _ = match element.shape {
         Shape::Rectangle => {
-            let radius = if element.rest.get("roundness").is_some_and(|it| !it.is_null()) { width.min(*height) * 0.12 } else { 0.0 };
+            let radius = if element.rest.get("roundness").is_some_and(|it| !it.is_null()) {
+                width.min(*height) * 0.12
+            } else {
+                0.0
+            };
             let radius = radius.min(32.0);
-            write!(svg, r#"<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}" fill="{fill}" {look}/>"#)
+            write!(
+                svg,
+                r#"<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}" fill="{fill}" {look}/>"#
+            )
         }
         Shape::Ellipse => {
             let (rx, ry) = (width / 2.0, height / 2.0);
@@ -91,7 +98,10 @@ fn text(element: &Element, color: &str, svg: &mut String) -> std::fmt::Result {
     for (index, line) in element.text.lines().enumerate() {
         let y = element.y + size * (index as f32 * LINE_HEIGHT + 0.95);
         let line = escape(line);
-        write!(svg, r#"<text x="{x}" y="{y}" font-family="Helvetica, Arial, sans-serif" font-size="{size}" text-anchor="{anchor}" fill="{color}">{line}</text>"#)?;
+        write!(
+            svg,
+            r#"<text x="{x}" y="{y}" font-family="Helvetica, Arial, sans-serif" font-size="{size}" text-anchor="{anchor}" fill="{color}">{line}</text>"#
+        )?;
     }
     Ok(())
 }
@@ -126,7 +136,9 @@ mod tests {
     #[test]
     fn a_drawing_becomes_an_image() {
         let mut scene = Scene::default();
-        scene.draw(json!([{ "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 60, "label": "a < b" }])).unwrap();
+        scene
+            .draw(json!([{ "type": "rectangle", "x": 0, "y": 0, "width": 100, "height": 60, "label": "a < b" }]))
+            .unwrap();
         assert!(svg(&scene).contains("a &lt; b"));
         assert!(png(&scene).unwrap().starts_with(b"\x89PNG"));
     }

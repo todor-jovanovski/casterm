@@ -95,7 +95,8 @@ fn hunk_header(line: &str) -> Option<(usize, usize, String)> {
 
 impl FileDiff {
     pub fn counts(&self) -> (usize, usize) {
-        let count = |origin| self.hunks.iter().flat_map(|hunk| &hunk.lines).filter(|line| line.origin == origin).count();
+        let count =
+            |origin| self.hunks.iter().flat_map(|hunk| &hunk.lines).filter(|line| line.origin == origin).count();
         (count(Origin::Added), count(Origin::Removed))
     }
 
@@ -123,10 +124,7 @@ impl FileDiff {
                 body.push_str("\\ No newline at end of file\n");
             }
         }
-        Some(format!(
-            "{}@@ -{},{old_count} +{},{new_count} @@\n{body}",
-            self.header, hunk.old_start, hunk.new_start
-        ))
+        Some(format!("{}@@ -{},{old_count} +{},{new_count} @@\n{body}", self.header, hunk.old_start, hunk.new_start))
     }
 }
 

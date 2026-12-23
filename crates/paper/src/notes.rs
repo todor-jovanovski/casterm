@@ -70,7 +70,13 @@ pub fn create(folder: &Path, name: &str) -> Result<PathBuf> {
 pub fn append(folder: &Path, name: &str, text: &str) -> Result<PathBuf> {
     let path = create(folder, name)?;
     let mut note = std::fs::read_to_string(&path)?;
-    let gap = if note.ends_with("\n\n") || note.is_empty() { "" } else if note.ends_with('\n') { "\n" } else { "\n\n" };
+    let gap = if note.ends_with("\n\n") || note.is_empty() {
+        ""
+    } else if note.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
     note.push_str(gap);
     note.push_str(text.trim_end());
     note.push('\n');

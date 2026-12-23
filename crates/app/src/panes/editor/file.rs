@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use casterm_proto::request::DebuggerState;
 use casterm_proto::Request;
+use casterm_proto::request::DebuggerState;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{
     EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, LineDecorationCollection, RopeExt, TabSize,
@@ -272,8 +272,7 @@ impl TextFile {
     pub fn show_problems(&mut self, problems: &serde_json::Value, cx: &mut App) {
         let problems: Vec<lsp_types::Diagnostic> = serde_json::from_value(problems.clone()).unwrap_or_default();
         let count = |severity| problems.iter().filter(|it| it.severity == Some(severity)).count();
-        self.problems =
-            (count(lsp_types::DiagnosticSeverity::ERROR), count(lsp_types::DiagnosticSeverity::WARNING));
+        self.problems = (count(lsp_types::DiagnosticSeverity::ERROR), count(lsp_types::DiagnosticSeverity::WARNING));
         self.editor.update(cx, |editor, cx| {
             let text = editor.text().clone();
             if let Some(shown) = editor.diagnostics_mut() {
@@ -324,8 +323,7 @@ impl TextFile {
     }
 
     pub fn toggle_breakpoint(&self, line: u32, cx: &mut App) {
-        let request =
-            Request::Breakpoint { path: self.intelligence.path.clone(), line, condition: None, log: None };
+        let request = Request::Breakpoint { path: self.intelligence.path.clone(), line, condition: None, log: None };
         self.intelligence.hub.update(cx, |hub, cx| hub.request(request, cx));
     }
 }

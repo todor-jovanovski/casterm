@@ -43,15 +43,23 @@ impl GitPane {
     }
 
     pub(super) fn render_history(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let list = uniform_list("commits", self.commits.len(), cx.processor(|this, range: Range<usize>, _, cx| {
-            range.map(|index| this.render_commit(index, cx)).collect::<Vec<_>>()
-        }));
+        let list = uniform_list(
+            "commits",
+            self.commits.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range.map(|index| this.render_commit(index, cx)).collect::<Vec<_>>()
+            }),
+        );
         v_flex()
             .size_full()
             .child(
-                div().flex_none().px_2().py_1().border_b_1().border_color(cx.theme().border).child(
-                    Input::new(&self.search).small().appearance(false).cleanable(true),
-                ),
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(Input::new(&self.search).small().appearance(false).cleanable(true)),
             )
             .child(div().flex_1().min_h_0().child(list.size_full().track_scroll(&self.commit_scroll)))
             .children(self.commit.as_ref().map(|shown| self.render_shown(shown, cx)))
@@ -88,7 +96,14 @@ impl GitPane {
             .child(self.render_graph(index, cx))
             .children(refs)
             .child(div().flex_1().truncate().child(commit.subject.clone()))
-            .child(div().flex_none().max_w(px(130.0)).truncate().text_color(cx.theme().muted_foreground).child(commit.author.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(130.0))
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(commit.author.clone()),
+            )
             .child(
                 div()
                     .flex_none()
@@ -102,7 +117,12 @@ impl GitPane {
         self.with_commit_menu(row, commit, cx).into_any_element()
     }
 
-    fn with_commit_menu(&self, row: Stateful<Div>, commit: &Commit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn with_commit_menu(
+        &self,
+        row: Stateful<Div>,
+        commit: &Commit,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (this, hash) = (cx.entity(), commit.hash.clone());
         row.context_menu(move |menu, _, _| {
             let run = |label: &'static str, before: &'static [&'static str]| {
@@ -131,9 +151,14 @@ impl GitPane {
                 let to = to.clone();
                 reset.update(cx, |this, cx| {
                     let detail = "Changes that are not committed are lost, and later commits leave the branch.";
-                    this.run_if_sure("Reset the branch and the files?".into(), detail, "Reset", window, cx, move |repo| {
-                        repo.run(&["reset", "--hard", &to]).map(drop)
-                    });
+                    this.run_if_sure(
+                        "Reset the branch and the files?".into(),
+                        detail,
+                        "Reset",
+                        window,
+                        cx,
+                        move |repo| repo.run(&["reset", "--hard", &to]).map(drop),
+                    );
                 });
             }))
             .separator()
@@ -147,38 +172,43 @@ impl GitPane {
     fn render_graph(&self, index: usize, cx: &App) -> impl IntoElement + use<> {
         let row = self.graph.get(index).cloned().unwrap_or_default();
         let above = index.checked_sub(1).and_then(|above| self.graph.get(above)).cloned().unwrap_or_default();
-        let widest = |row: &GraphRow| row.links.iter().map(|link| link.from.max(link.to)).max().unwrap_or(0).max(row.lane);
+        let widest =
+            |row: &GraphRow| row.links.iter().map(|link| link.from.max(link.to)).max().unwrap_or(0).max(row.lane);
         let lanes = (widest(&row).max(widest(&above)) + 1).min(LANES);
         let theme: Vec<Hsla> = (0..7).map(|color| lane_color(color, cx)).collect();
-        canvas(|_, _, _| (), move |bounds, (), window, _| {
-            let x = |lane: usize| bounds.left() + LANE * (lane as f32 + 0.75);
-            let (top, middle, bottom) = (bounds.top(), bounds.center().y, bounds.bottom());
-            let mut line = |from: Point<Pixels>, to: Point<Pixels>, color: usize| {
-                let mut path = PathBuilder::stroke(px(1.6));
-                path.move_to(from);
-                if from.x == to.x {
-                    path.line_to(to);
-                } else {
-                    let half = (from.y + to.y) / 2.0;
-                    path.cubic_bezier_to(to, point(from.x, half), point(to.x, half));
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                let x = |lane: usize| bounds.left() + LANE * (lane as f32 + 0.75);
+                let (top, middle, bottom) = (bounds.top(), bounds.center().y, bounds.bottom());
+                let mut line = |from: Point<Pixels>, to: Point<Pixels>, color: usize| {
+                    let mut path = PathBuilder::stroke(px(1.6));
+                    path.move_to(from);
+                    if from.x == to.x {
+                        path.line_to(to);
+                    } else {
+                        let half = (from.y + to.y) / 2.0;
+                        path.cubic_bezier_to(to, point(from.x, half), point(to.x, half));
+                    }
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, theme[color % theme.len()]);
+                    }
+                };
+                // Lines bend in the lower half of a row and come straight into the next one.
+                for link in above.links.iter().filter(|link| link.to < LANES) {
+                    line(point(x(link.to), top), point(x(link.to), middle), link.color);
                 }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, theme[color % theme.len()]);
+                for link in row.links.iter().filter(|link| link.from.max(link.to) < LANES) {
+                    line(point(x(link.from), middle), point(x(link.to), bottom), link.color);
                 }
-            };
-            // Lines bend in the lower half of a row and come straight into the next one.
-            for link in above.links.iter().filter(|link| link.to < LANES) {
-                line(point(x(link.to), top), point(x(link.to), middle), link.color);
-            }
-            for link in row.links.iter().filter(|link| link.from.max(link.to) < LANES) {
-                line(point(x(link.from), middle), point(x(link.to), bottom), link.color);
-            }
-            if row.lane < LANES {
-                let radius = px(4.0);
-                let dot = Bounds::new(point(x(row.lane) - radius, middle - radius), size(radius * 2.0, radius * 2.0));
-                window.paint_quad(fill(dot, theme[row.color % theme.len()]).corner_radii(radius));
-            }
-        })
+                if row.lane < LANES {
+                    let radius = px(4.0);
+                    let dot =
+                        Bounds::new(point(x(row.lane) - radius, middle - radius), size(radius * 2.0, radius * 2.0));
+                    window.paint_quad(fill(dot, theme[row.color % theme.len()]).corner_radii(radius));
+                }
+            },
+        )
         .flex_none()
         .w(LANE * (lanes as f32 + 0.6))
         .h_full()
@@ -228,18 +258,14 @@ impl GitPane {
                     .overflow_y_scroll()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        v_flex()
-                            .p_3()
-                            .gap_1()
-                            .child(div().child(shown.message.clone()))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!(
-                                "{} <{}> · {}",
-                                commit.author,
-                                commit.email,
-                                &commit.hash[..commit.hash.len().min(10)]
-                            ))),
-                    )
+                    .child(v_flex().p_3().gap_1().child(div().child(shown.message.clone())).child(
+                        div().text_xs().text_color(cx.theme().muted_foreground).child(format!(
+                            "{} <{}> · {}",
+                            commit.author,
+                            commit.email,
+                            &commit.hash[..commit.hash.len().min(10)]
+                        )),
+                    ))
                     .child(all)
                     .children(files),
             )

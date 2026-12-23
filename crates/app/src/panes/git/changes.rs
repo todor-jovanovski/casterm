@@ -48,11 +48,15 @@ impl GitPane {
     }
 
     fn select(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
-        let untracked = self.status.changes.iter().any(|it| it.path == path && it.unstaged == Some(ChangeKind::Untracked));
+        let untracked =
+            self.status.changes.iter().any(|it| it.path == path && it.unstaged == Some(ChangeKind::Untracked));
         self.selected = Some((path.clone(), staged));
-        self.show_diff(cx, move |repo| {
-            if untracked && !staged { repo.diff_untracked(&path) } else { repo.diff(&path, staged) }
-        });
+        self.show_diff(
+            cx,
+            move |repo| {
+                if untracked && !staged { repo.diff_untracked(&path) } else { repo.diff(&path, staged) }
+            },
+        );
         cx.notify();
     }
 
@@ -117,7 +121,9 @@ impl GitPane {
                                 h_flex()
                                     .gap_2()
                                     .child(Checkbox::new("amend").label("Amend").checked(self.amend).on_click(
-                                        cx.listener(|this, amend: &bool, window, cx| this.set_amend(*amend, window, cx)),
+                                        cx.listener(|this, amend: &bool, window, cx| {
+                                            this.set_amend(*amend, window, cx)
+                                        }),
                                     ))
                                     .child(div().flex_1())
                                     .child(
@@ -135,7 +141,9 @@ impl GitPane {
                                             .primary()
                                             .label(label)
                                             .disabled(!has_message || empty && !self.amend)
-                                            .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| this.commit(false, window, cx)),
+                                            ),
                                     ),
                             ),
                     ),
@@ -169,7 +177,11 @@ impl GitPane {
                     .child(div().flex_1())
                     .children((!rows.is_empty()).then(|| {
                         Button::new(all).ghost().xsmall().label(all).on_click(cx.listener(move |this, _, _, cx| {
-                            this.run(all, cx, move |repo| if staged { repo.unstage(&["."]) } else { repo.stage(&["."]) });
+                            this.run(
+                                all,
+                                cx,
+                                move |repo| if staged { repo.unstage(&["."]) } else { repo.stage(&["."]) },
+                            );
                         }))
                     })),
             )
@@ -203,25 +215,38 @@ impl GitPane {
                     .invisible()
                     .group_hover(group, |buttons| buttons.visible())
                     .when(!staged, |buttons| {
-                        buttons.child(Button::new("discard").ghost().xsmall().icon(Icon::new(IconName::Undo2)).tooltip("Discard").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                let (path, untracked) = (doomed.clone(), kind == ChangeKind::Untracked);
-                                let question = format!("Discard the changes to {path}?");
-                                let detail = "They are not in a commit, so they cannot be brought back.";
-                                this.run_if_sure(question, detail, "Discard", window, cx, move |repo| {
-                                    if untracked { repo.discard(&[], &[&path]) } else { repo.discard(&[&path], &[]) }
-                                });
-                            }),
-                        ))
+                        buttons.child(
+                            Button::new("discard")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Undo2))
+                                .tooltip("Discard")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let (path, untracked) = (doomed.clone(), kind == ChangeKind::Untracked);
+                                    let question = format!("Discard the changes to {path}?");
+                                    let detail = "They are not in a commit, so they cannot be brought back.";
+                                    this.run_if_sure(question, detail, "Discard", window, cx, move |repo| {
+                                        if untracked {
+                                            repo.discard(&[], &[&path])
+                                        } else {
+                                            repo.discard(&[&path], &[])
+                                        }
+                                    });
+                                })),
+                        )
                     })
                     .child(Button::new("move").ghost().xsmall().icon(Icon::new(icon)).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             let path = moved.clone();
-                            this.run("Staging", cx, move |repo| {
-                                if staged { repo.unstage(&[&path]) } else { repo.stage(&[&path]) }
-                            });
+                            this.run(
+                                "Staging",
+                                cx,
+                                move |repo| {
+                                    if staged { repo.unstage(&[&path]) } else { repo.stage(&[&path]) }
+                                },
+                            );
                         },
                     ))),
             )

@@ -191,7 +191,10 @@ impl EditorPane {
         if let Some(error) = failed {
             use gpui_kit::component::WindowExt;
             let words = format!("{} is not saved: {error}", name(&path));
-            window.push_notification((gpui_kit::component::notification::NotificationType::Error, SharedString::from(words)), cx);
+            window.push_notification(
+                (gpui_kit::component::notification::NotificationType::Error, SharedString::from(words)),
+                cx,
+            );
         }
     }
 
@@ -309,8 +312,7 @@ impl EditorPane {
         let asked = text.intelligence.ask::<Vec<Location>>("textDocument/references", params, cx);
         let hub = self.hub.clone();
         cx.spawn_in(window, async move |_, cx| {
-            let places: Vec<Place> =
-                asked.await.ok().flatten().unwrap_or_default().iter().filter_map(place).collect();
+            let places: Vec<Place> = asked.await.ok().flatten().unwrap_or_default().iter().filter_map(place).collect();
             let _ = cx.update(|_, cx| hub.update(cx, |_, cx| cx.emit(HubEvent::Choose { title: "Usages", places })));
         })
         .detach();
@@ -425,8 +427,11 @@ impl EditorPane {
         let Some(text) = self.text() else { return };
         text.editor.update(cx, |editor, cx| {
             let cursor = editor.cursor();
-            let mut starts: Vec<usize> =
-                editor.diagnostics().into_iter().flat_map(|all| all.iter().map(|problem| problem.range.start)).collect();
+            let mut starts: Vec<usize> = editor
+                .diagnostics()
+                .into_iter()
+                .flat_map(|all| all.iter().map(|problem| problem.range.start))
+                .collect();
             starts.sort_unstable();
             if let Some(start) = starts.iter().find(|start| **start > cursor).or(starts.first()).copied() {
                 let position = editor.text().offset_to_position(start);
@@ -444,9 +449,9 @@ impl EditorPane {
         let state = &self.hub.read(cx).state;
         let near = state.place(self.pane).and_then(|(session, tab)| {
             let tab = state.tab(tab)?.layout.panes();
-            tab.into_iter().chain(state.session(session)?.panes()).find(|id| {
-                state.panes.get(id).is_some_and(|pane| pane.agent.is_some())
-            })
+            tab.into_iter()
+                .chain(state.session(session)?.panes())
+                .find(|id| state.panes.get(id).is_some_and(|pane| pane.agent.is_some()))
         });
         let root = state.active().map(|session| session.root.clone()).unwrap_or_default();
         let shown = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
@@ -500,18 +505,22 @@ impl EditorPane {
                         .items_center()
                         .justify_center()
                         .when(dirty, |mark| {
-                            mark.child(div().size(px(7.0)).rounded_full().bg(cx.theme().primary).group_hover("file", |it| it.invisible()))
+                            mark.child(
+                                div()
+                                    .size(px(7.0))
+                                    .rounded_full()
+                                    .bg(cx.theme().primary)
+                                    .group_hover("file", |it| it.invisible()),
+                            )
                         })
-                        .child(
-                            div().absolute().invisible().group_hover("file", |it| it.visible()).child(
-                                Button::new(("close-file", index)).ghost().xsmall().icon(Icon::new(IconName::X)).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close(index, window, cx);
-                                    }),
-                                ),
+                        .child(div().absolute().invisible().group_hover("file", |it| it.visible()).child(
+                            Button::new(("close-file", index)).ghost().xsmall().icon(Icon::new(IconName::X)).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close(index, window, cx);
+                                }),
                             ),
-                        ),
+                        )),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let path = this.files[index].path.clone();
@@ -540,9 +549,12 @@ impl EditorPane {
             .when(markdown, |bar| {
                 let icon = if preview { IconName::Pencil } else { IconName::BookOpen };
                 bar.child(
-                    Button::new("preview").ghost().xsmall().icon(Icon::new(icon)).tooltip("Document or text").on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_preview(&TogglePreview, window, cx)),
-                    ),
+                    Button::new("preview")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(icon))
+                        .tooltip("Document or text")
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(&TogglePreview, window, cx))),
                 )
             })
     }
@@ -551,7 +563,11 @@ impl EditorPane {
         let markdown = self.files.get(self.active).is_some_and(OpenFile::is_markdown);
         if let Some(text) = self.files.get_mut(self.active).and_then(OpenFile::text_mut).filter(|_| markdown) {
             text.preview = !text.preview;
-            if text.preview { self.focus.focus(window, cx) } else { self.focus_text(window, cx) }
+            if text.preview {
+                self.focus.focus(window, cx)
+            } else {
+                self.focus_text(window, cx)
+            }
             cx.notify();
         }
     }
@@ -566,12 +582,14 @@ impl EditorPane {
             .text_sm()
             .child(Icon::new(IconName::TriangleAlert).small().text_color(cx.theme().warning))
             .child(div().flex_1().child("The file changed on disk, and your changes are not saved."))
-            .child(Button::new("theirs").xsmall().label("Take the file's").on_click(cx.listener(|this, _, window, cx| {
-                if let Some(text) = this.files.get_mut(this.active).and_then(OpenFile::text_mut) {
-                    text.take_disk(window, cx);
-                }
-                cx.notify();
-            })))
+            .child(Button::new("theirs").xsmall().label("Take the file's").on_click(cx.listener(
+                |this, _, window, cx| {
+                    if let Some(text) = this.files.get_mut(this.active).and_then(OpenFile::text_mut) {
+                        text.take_disk(window, cx);
+                    }
+                    cx.notify();
+                },
+            )))
             .child(
                 Button::new("mine")
                     .xsmall()
@@ -589,9 +607,13 @@ impl EditorPane {
                 .size_full()
                 .overflow_y_scroll()
                 .child(
-                    div().max_w(px(860.0)).mx_auto().px_8().py_6().text_base().child(
-                        TextView::markdown("markdown", text.value(cx)).selectable(true),
-                    ),
+                    div()
+                        .max_w(px(860.0))
+                        .mx_auto()
+                        .px_8()
+                        .py_6()
+                        .text_base()
+                        .child(TextView::markdown("markdown", text.value(cx)).selectable(true)),
                 )
                 .into_any_element(),
             Content::Text(text) => div()
@@ -707,9 +729,10 @@ fn places(answer: lsp_types::GotoDefinitionResponse) -> Vec<Place> {
     let locations = match answer {
         Scalar(location) => vec![location],
         Array(locations) => locations,
-        Link(links) => {
-            links.into_iter().map(|link| Location { uri: link.target_uri, range: link.target_selection_range }).collect()
-        }
+        Link(links) => links
+            .into_iter()
+            .map(|link| Location { uri: link.target_uri, range: link.target_selection_range })
+            .collect(),
     };
     locations.iter().filter_map(place).collect()
 }

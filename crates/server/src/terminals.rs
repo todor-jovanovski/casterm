@@ -129,7 +129,11 @@ impl Terminal {
         }
         if self.engine.resize(size).is_ok() {
             self.pty.resize(size);
-            self.show(&Frame::Size { cols: size.cols, rows: size.rows, cell: (size.cell.0 as u16, size.cell.1 as u16) });
+            self.show(&Frame::Size {
+                cols: size.cols,
+                rows: size.rows,
+                cell: (size.cell.0 as u16, size.cell.1 as u16),
+            });
         }
     }
 
@@ -213,7 +217,7 @@ impl Core {
 
     fn program(&self, id: PaneId) -> Result<Program> {
         let pane = self.state.panes.get(&id).context("no such pane")?;
-        let PaneContent::Terminal { command, .. } = &pane.content else {
+        let PaneContent::Terminal { command, env, .. } = &pane.content else {
             return Err(anyhow!("pane {id} is no terminal"));
         };
         let shell = self.config.shell();
@@ -241,15 +245,27 @@ impl Core {
             .env("TERM_PROGRAM", "casterm")
             .env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"))
             .env(paths::SOCKET_VAR, paths::socket())
+            .envs(env)
             .env(paths::PANE_VAR, id.to_string());
         // Variables of a terminal the daemon was started from would mislead programs.
-        for variable in ["TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "TERN_PANE", "KITTY_WINDOW_ID", "WEZTERM_PANE", "ITERM_SESSION_ID", "VSCODE_INJECTION"] {
+        for variable in [
+            "TMUX",
+            "TMUX_PANE",
+            "HERDR_ENV",
+            "HERDR_PANE_ID",
+            "HERDR_SOCKET_PATH",
+            "TERN_PANE",
+            "KITTY_WINDOW_ID",
+            "WEZTERM_PANE",
+            "ITERM_SESSION_ID",
+            "VSCODE_INJECTION",
+        ] {
             program.env_remove(variable);
         }
         Ok(Program { command: program, cwd: pane.cwd.clone() })
     }
 
-    pub(crate) fn from_program(&mut self, id: PaneId, run: u64, from: FromProgram) {
+    pub(crate) fn program_said(&mut self, id: PaneId, run: u64, from: FromProgram) {
         if self.terminals.get(&id).is_none_or(|terminal| terminal.run != run) {
             return;
         }
@@ -495,7 +511,7 @@ impl Core {
         terminal.show(&Frame::Exited(code));
         self.settle_waits_on_exit(id, code);
         let Some(pane) = self.state.panes.get_mut(&id) else { return };
-        let PaneContent::Terminal { command, run } = &pane.content else { return };
+        let PaneContent::Terminal { command, run, .. } = &pane.content else { return };
         if command.is_empty() || code == 0 && run.is_none() {
             self.close_pane(id);
         } else {
@@ -511,7 +527,11 @@ impl Core {
 pub(crate) fn shell_words(words: &[String]) -> String {
     let quote = |word: &String| {
         let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c);
-        if !word.is_empty() && word.chars().all(plain) { word.clone() } else { format!("'{}'", word.replace('\'', r"'\''")) }
+        if !word.is_empty() && word.chars().all(plain) {
+            word.clone()
+        } else {
+            format!("'{}'", word.replace('\'', r"'\''"))
+        }
     };
     words.iter().map(quote).collect::<Vec<_>>().join(" ")
 }

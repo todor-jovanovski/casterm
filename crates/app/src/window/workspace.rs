@@ -97,14 +97,19 @@ impl Workspace {
                 self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
             }
             HubEvent::AskText { title, text, act } => {
-                self.show_palette(Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() }, window, cx);
+                self.show_palette(
+                    Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() },
+                    window,
+                    cx,
+                );
             }
         }
     }
 
     /// Answers what the daemon can only ask a window: about the page in a browser pane.
     fn answer(&mut self, id: u64, request: &Request, window: &mut Window, cx: &mut Context<Self>) {
-        let (Request::BrowserRead { pane } | Request::BrowserAct { pane, .. } | Request::BrowserEval { pane, .. }) = request
+        let (Request::BrowserRead { pane } | Request::BrowserAct { pane, .. } | Request::BrowserEval { pane, .. }) =
+            request
         else {
             return;
         };
@@ -164,9 +169,10 @@ impl Workspace {
         let state = &self.hub.read(cx).state;
         self.views.retain(|id, _| state.panes.contains_key(id));
         self.focus_watches.retain(|id, _| state.panes.contains_key(id));
-        let works = state.panes.values().any(|pane| {
-            pane.agent.as_ref().is_some_and(|agent| agent.state == casterm_proto::AgentState::Working)
-        });
+        let works = state
+            .panes
+            .values()
+            .any(|pane| pane.agent.as_ref().is_some_and(|agent| agent.state == casterm_proto::AgentState::Working));
         if works && !self.ticking {
             self.spin(cx);
         }
@@ -222,7 +228,9 @@ impl Workspace {
             return;
         }
         let hub = self.hub.clone();
-        let note = Notification::new().title(SharedString::from(title.to_owned())).message(SharedString::from(body.to_owned()));
+        let note = Notification::new()
+            .title(SharedString::from(title.to_owned()))
+            .message(SharedString::from(body.to_owned()));
         window.push_notification(
             note.on_click(move |_, _, cx| {
                 if let Some(pane) = pane {
@@ -261,7 +269,8 @@ impl Workspace {
     pub fn show_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let hub = self.hub.clone();
         let palette = cx.new(|cx| palette::Palette::new(mode, hub, window, cx));
-        cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| this.close_palette(window, cx)).detach();
+        cx.subscribe_in(&palette, window, |this, _, _: &DismissEvent, window, cx| this.close_palette(window, cx))
+            .detach();
         self.palette = Some(palette);
         cx.notify();
     }

@@ -4,7 +4,9 @@
 /// How well a query matches a text, or `None` when it does not. Case only counts when the query has capitals.
 pub fn score(query: &str, text: &str) -> Option<i32> {
     let exact = query.chars().any(char::is_uppercase);
-    let same = |a: char, b: char| if exact { a == b } else { a.eq_ignore_ascii_case(&b) || a.to_lowercase().eq(b.to_lowercase()) };
+    let same = |a: char, b: char| {
+        if exact { a == b } else { a.eq_ignore_ascii_case(&b) || a.to_lowercase().eq(b.to_lowercase()) }
+    };
     let letters: Vec<char> = text.chars().collect();
     let wanted: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
     // From the end, so that a file's name counts before its folders.

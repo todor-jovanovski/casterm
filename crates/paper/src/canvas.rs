@@ -127,7 +127,11 @@ impl Element {
             let ([ax, ay], [bx, by]) = (pair[0], pair[1]);
             let (ax, ay, bx, by) = (ax + self.x, ay + self.y, bx + self.x, by + self.y);
             let length = (bx - ax).powi(2) + (by - ay).powi(2);
-            let along = if length == 0.0 { 0.0 } else { (((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / length).clamp(0.0, 1.0) };
+            let along = if length == 0.0 {
+                0.0
+            } else {
+                (((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / length).clamp(0.0, 1.0)
+            };
             ((ax + along * (bx - ax) - x).powi(2) + (ay + along * (by - ay) - y).powi(2)).sqrt() <= reach
         })
     }
@@ -201,7 +205,9 @@ impl Scene {
     pub fn load(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(text) if text.trim().is_empty() => Ok(Self::default()),
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} is no Excalidraw file", path.display())),
+            Ok(text) => {
+                serde_json::from_str(&text).with_context(|| format!("{} is no Excalidraw file", path.display()))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
         }
@@ -271,9 +277,7 @@ impl Scene {
     pub fn erase(&mut self, ids: &[String]) {
         let all = ids.iter().any(|id| id == "*");
         let erased = |id: &String| all || ids.contains(id);
-        self.elements.retain(|element| {
-            !erased(&element.id) && !element.container_id.as_ref().is_some_and(erased)
-        });
+        self.elements.retain(|element| !erased(&element.id) && !element.container_id.as_ref().is_some_and(erased));
     }
 
     /// Writes a text in the middle of a shape, or on a line.
@@ -287,7 +291,11 @@ impl Scene {
             shape: Shape::Text,
             text,
             font_size: label.get("fontSize").and_then(Value::as_f64).map(|size| size as f32),
-            stroke_color: label.get("strokeColor").and_then(Value::as_str).map(Into::into).or(shape.stroke_color.clone()),
+            stroke_color: label
+                .get("strokeColor")
+                .and_then(Value::as_str)
+                .map(Into::into)
+                .or(shape.stroke_color.clone()),
             container_id: Some(id.to_owned()),
             ..Element::default()
         };
@@ -372,9 +380,9 @@ impl Scene {
 
     /// The box around everything drawn.
     pub fn bounds(&self) -> Option<[f32; 4]> {
-        self.visible().map(Element::bounds).reduce(|a, b| {
-            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
-        })
+        self.visible()
+            .map(Element::bounds)
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
     }
 }
 
@@ -425,7 +433,8 @@ mod tests {
 
     #[test]
     fn fields_casterm_does_not_know_stay() {
-        let text = r#"{"type":"excalidraw","elements":[{"id":"x","type":"image","fileId":"f","x":1}],"files":{"f":{}}}"#;
+        let text =
+            r#"{"type":"excalidraw","elements":[{"id":"x","type":"image","fileId":"f","x":1}],"files":{"f":{}}}"#;
         let scene: Scene = serde_json::from_str(text).unwrap();
         let again = serde_json::to_value(&scene).unwrap();
         assert_eq!(again["elements"][0]["fileId"], "f");

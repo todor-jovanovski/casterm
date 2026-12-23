@@ -79,9 +79,9 @@ impl Core {
                 let started = wait.worked || state.wants_user() || wait.began.elapsed() > AGENT_STARTS_WITHIN;
                 (started && state != AgentState::Working).then(|| json!({ "state": state }))
             }
-            Until::Quiet => {
-                terminal.is_none_or(|terminal| terminal.last_output.elapsed() >= QUIET).then(|| json!({ "quiet": true }))
-            }
+            Until::Quiet => terminal
+                .is_none_or(|terminal| terminal.last_output.elapsed() >= QUIET)
+                .then(|| json!({ "quiet": true })),
             Until::Text => {
                 let text = wait.text.as_deref().unwrap_or_default();
                 terminal.is_some_and(|terminal| terminal.screen().contains(text)).then(|| json!({ "found": text }))

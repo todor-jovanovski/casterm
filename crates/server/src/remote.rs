@@ -71,7 +71,8 @@ fn describe(url: Option<&str>) -> Value {
     let Some(url) = url else { return json!({ "on": false }) };
     let code = QrCode::new(url).map(|code| {
         let width = code.width();
-        let row = |row: &[Color]| row.iter().map(|color| if *color == Color::Dark { '1' } else { '0' }).collect::<String>();
+        let row =
+            |row: &[Color]| row.iter().map(|color| if *color == Color::Dark { '1' } else { '0' }).collect::<String>();
         code.to_colors().chunks(width).map(row).collect::<Vec<_>>()
     });
     json!({ "on": true, "url": url, "code": code.unwrap_or_default() })
@@ -79,14 +80,19 @@ fn describe(url: Option<&str>) -> Value {
 
 async fn start(core: Sender<Message>, bind: Option<String>) -> Result<Remote> {
     let address: SocketAddr = match &bind {
-        Some(bind) => bind.parse().or_else(|_| bind.parse::<IpAddr>().map(|ip| (ip, PORT).into())).with_context(|| format!("{bind} is no address"))?,
+        Some(bind) => bind
+            .parse()
+            .or_else(|_| bind.parse::<IpAddr>().map(|ip| (ip, PORT).into()))
+            .with_context(|| format!("{bind} is no address"))?,
         None => (own_address(), PORT).into(),
     };
-    let listener = tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
+    let listener =
+        tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
     let key = key()?;
     let url = format!("http://{}/#{key}", listener.local_addr()?);
     let shared = Shared { core, key: key.into() };
-    let asset = |kind: &'static str, text: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], text) });
+    let asset =
+        |kind: &'static str, text: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], text) });
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("../web/index.html")) }))
         .route("/xterm.js", asset("text/javascript", include_str!("../web/xterm.js")))
@@ -112,8 +118,12 @@ fn own_address() -> IpAddr {
         socket.connect(target).ok()?;
         socket.local_addr().ok().map(|address| address.ip())
     };
-    let tailscale = |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]));
-    toward("100.100.100.100:53").filter(tailscale).or_else(|| toward("1.1.1.1:53")).unwrap_or(Ipv4Addr::LOCALHOST.into())
+    let tailscale =
+        |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]));
+    toward("100.100.100.100:53")
+        .filter(tailscale)
+        .or_else(|| toward("1.1.1.1:53"))
+        .unwrap_or(Ipv4Addr::LOCALHOST.into())
 }
 
 /// The key every link holds, made the first time and kept, so a phone stays paired.
@@ -130,7 +140,10 @@ fn key() -> Result<String> {
     std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     let key: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     let mut options = std::fs::OpenOptions::new();
-    std::io::Write::write_all(&mut options.write(true).create(true).truncate(true).mode(0o600).open(&file)?, key.as_bytes())?;
+    std::io::Write::write_all(
+        &mut options.write(true).create(true).truncate(true).mode(0o600).open(&file)?,
+        key.as_bytes(),
+    )?;
     Ok(key)
 }
 
@@ -155,7 +168,8 @@ fn accept<F: Future<Output = ()> + Send + 'static>(
     }
     upgrade
         .on_upgrade(|mut socket| async move {
-            let _ = socket.send(WsMessage::Close(Some(CloseFrame { code: WRONG_KEY, reason: "wrong key".into() }))).await;
+            let _ =
+                socket.send(WsMessage::Close(Some(CloseFrame { code: WRONG_KEY, reason: "wrong key".into() }))).await;
         })
         .into_response()
 }

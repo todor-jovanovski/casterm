@@ -12,7 +12,10 @@ pub enum Effect {
     /// The shell's folder (OSC 7).
     Cwd(String),
     Bell,
-    Notification { title: String, body: String },
+    Notification {
+        title: String,
+        body: String,
+    },
     /// Text for the clipboard (OSC 52).
     Clipboard(String),
     /// What the program says it is doing (OSC 7501); `None` as it takes that back.
@@ -153,8 +156,7 @@ impl OnClipboardWrite for Collector {
 
 impl OnDesktopNotification for Collector {
     fn on_desktop_notification<'t>(&mut self, _: &'t Terminal<'_>, notification: DesktopNotification<'t>) {
-        self.effects
-            .push(Effect::Notification { title: text(notification.title()), body: text(notification.body()) });
+        self.effects.push(Effect::Notification { title: text(notification.title()), body: text(notification.body()) });
     }
 }
 

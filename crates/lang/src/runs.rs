@@ -62,7 +62,8 @@ pub fn find(root: &Path, added: &Path) -> Vec<Run> {
     collect(root, DEPTH, &mut folders);
     for folder in folders {
         let inside = folder.strip_prefix(root).unwrap_or(&folder).to_string_lossy().into_owned();
-        let place = Place { root, folder: &folder, prefix: if inside.is_empty() { inside } else { format!("{inside}/") } };
+        let place =
+            Place { root, folder: &folder, prefix: if inside.is_empty() { inside } else { format!("{inside}/") } };
         runs.extend(place.npm());
         runs.extend(place.cargo());
         runs.extend(place.dotnet());
@@ -196,7 +197,10 @@ impl Place<'_> {
                     build: Some(format!("cargo build -p {package} --bin {bin}")),
                     config: json!({ "request": "launch", "program": program, "cwd": self.root }),
                 };
-                Run { name: format!("cargo:{bin}"), ..self.run("cargo", "", format!("cargo run -p {package} --bin {bin}"), Some(debug)) }
+                Run {
+                    name: format!("cargo:{bin}"),
+                    ..self.run("cargo", "", format!("cargo run -p {package} --bin {bin}"), Some(debug))
+                }
             })
             .collect()
     }
@@ -209,7 +213,8 @@ impl Place<'_> {
         if !runs {
             return Vec::new();
         }
-        let framework = Regex::new(r"<TargetFrameworks?>([^<;]+)").ok().and_then(|it| Some(it.captures(&text)?[1].to_owned()));
+        let framework =
+            Regex::new(r"<TargetFrameworks?>([^<;]+)").ok().and_then(|it| Some(it.captures(&text)?[1].to_owned()));
         let launch = |env: Value| Launch {
             adapter: "coreclr",
             build: Some("dotnet build".into()),
@@ -220,7 +225,8 @@ impl Place<'_> {
         };
         let settings = self.read("Properties/launchSettings.json");
         // The file may start with a byte order mark, which JSON does not know.
-        let settings = settings.and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok());
+        let settings =
+            settings.and_then(|text| serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).ok());
         let profiles = settings.and_then(|settings| settings["profiles"].as_object().cloned()).unwrap_or_default();
         let mut found: Vec<Run> = profiles
             .iter()
@@ -238,13 +244,17 @@ impl Place<'_> {
             })
             .collect();
         if found.is_empty() {
-            found.push(Run { name: format!("dotnet:{name}"), ..self.run("", "", "dotnet run".into(), Some(launch(json!({})))) });
+            found.push(Run {
+                name: format!("dotnet:{name}"),
+                ..self.run("", "", "dotnet run".into(), Some(launch(json!({}))))
+            });
         }
         found
     }
 
     fn go(&self) -> Vec<Run> {
-        let module = self.folder.ancestors().take_while(|it| it.starts_with(self.root)).find(|it| it.join("go.mod").exists());
+        let module =
+            self.folder.ancestors().take_while(|it| it.starts_with(self.root)).find(|it| it.join("go.mod").exists());
         let main = self.read("main.go").is_some_and(|text| text.contains("package main"));
         let Some(module) = module.filter(|_| main) else { return Vec::new() };
         let name = self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -280,9 +290,14 @@ impl Place<'_> {
         let mut found = Vec::new();
         for (file, tool) in tools {
             let Some(text) = self.read(file) else { continue };
-            let pattern = if tool == "make" { r"(?m)^([A-Za-z0-9][\w./-]*)\s*:(?:[^=]|$)" } else { r"(?m)^@?([a-z][\w-]*)[^:=\n]*:(?:[^=]|$)" };
+            let pattern = if tool == "make" {
+                r"(?m)^([A-Za-z0-9][\w./-]*)\s*:(?:[^=]|$)"
+            } else {
+                r"(?m)^@?([a-z][\w-]*)[^:=\n]*:(?:[^=]|$)"
+            };
             let Ok(pattern) = Regex::new(pattern) else { continue };
-            let names = pattern.captures_iter(&text).map(|found| found[1].to_owned()).filter(|name| !name.contains('.'));
+            let names =
+                pattern.captures_iter(&text).map(|found| found[1].to_owned()).filter(|name| !name.contains('.'));
             found.extend(names.map(|name| self.run(tool, &name, format!("{tool} {name}"), None)));
         }
         found

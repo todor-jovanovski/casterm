@@ -73,7 +73,12 @@ impl FilesPane {
         let status = cx.background_spawn(async move {
             let repo = Repo::at(&root).ok()?;
             let changes = repo.status().ok()?.changes;
-            Some(changes.into_iter().filter_map(|it| Some((repo.root.join(&it.path), it.unstaged.or(it.staged)?))).collect())
+            Some(
+                changes
+                    .into_iter()
+                    .filter_map(|it| Some((repo.root.join(&it.path), it.unstaged.or(it.staged)?)))
+                    .collect(),
+            )
         });
         self._status = cx.spawn(async move |this, cx| {
             let changed: HashMap<PathBuf, ChangeKind> = status.await.unwrap_or_default();
@@ -167,7 +172,8 @@ impl FilesPane {
             (true, false) => IconName::Folder,
             _ => IconName::File,
         };
-        let (hub, folder) = (self.hub.clone(), if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() });
+        let (hub, folder) =
+            (self.hub.clone(), if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() });
         let copied = path.clone();
         h_flex()
             .id(index)
@@ -211,9 +217,13 @@ impl Focusable for FilesPane {
 
 impl Render for FilesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = uniform_list("files", self.rows.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-            range.map(|index| this.render_row(index, cx)).collect::<Vec<_>>()
-        }));
+        let list = uniform_list(
+            "files",
+            self.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|index| this.render_row(index, cx)).collect::<Vec<_>>()
+            }),
+        );
         v_flex()
             .size_full()
             .track_focus(&self.focus)

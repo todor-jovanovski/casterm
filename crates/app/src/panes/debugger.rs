@@ -115,9 +115,12 @@ impl DebuggerPane {
                 .child(div().flex_none().w(px(14.0)).children((reference > 0).then(|| Icon::new(icon).xsmall())))
                 .child(div().flex_none().text_color(cx.theme().info).child(variable.name.clone()))
                 .child(div().truncate().child(variable.value.clone()))
-                .children(variable.kind.clone().map(|kind| {
-                    div().flex_none().text_xs().text_color(cx.tones().faint).child(kind)
-                }))
+                .children(
+                    variable
+                        .kind
+                        .clone()
+                        .map(|kind| div().flex_none().text_xs().text_color(cx.tones().faint).child(kind)),
+                )
                 .into_any_element(),
         );
         if let Some(Some(members)) = open.filter(|_| depth < DEEPEST && reference > 0) {
@@ -158,7 +161,8 @@ impl DebuggerPane {
 
     fn render_frames(&self, state: &DebuggerState, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let row = |(index, frame): (usize, &casterm_proto::request::Frame)| {
-            let file = frame.path.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+            let file =
+                frame.path.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
             let place = file.map(|file| format!("{file}:{}", frame.line)).unwrap_or_default();
             let (path, line, pane) = (frame.path.clone(), frame.line, self.pane);
             h_flex()
@@ -228,9 +232,12 @@ impl Render for DebuggerPane {
                     .child(output),
             )
             .child(
-                div().flex_none().p_1().border_t_1().border_color(cx.theme().border).child(
-                    Input::new(&self.input).small().appearance(false),
-                ),
+                div()
+                    .flex_none()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(Input::new(&self.input).small().appearance(false)),
             )
     }
 }

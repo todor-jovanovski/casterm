@@ -32,8 +32,8 @@ impl Stream {
 fn run(pane: PaneId, deliver: &flume::Sender<Frame>, typed: &flume::Receiver<Frame>) {
     let mut size = None;
     while !deliver.is_disconnected() && !typed.is_disconnected() {
-        let attached = Connection::open(&paths::socket())
-            .and_then(|connection| connection.attach(pane, SnapshotFormat::Native));
+        let attached =
+            Connection::open(&paths::socket()).and_then(|connection| connection.attach(pane, SnapshotFormat::Native));
         let Ok((mut read, mut write)) = attached else {
             std::thread::sleep(RETRY);
             continue;

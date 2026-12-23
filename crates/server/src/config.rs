@@ -34,7 +34,14 @@ pub struct Remote {
 impl Default for Config {
     fn default() -> Self {
         let agent = if on_path("castro") { "castro" } else { "claude" };
-        Self { shell: None, scrollback: 10_000, agent: agent.into(), agents: Vec::new(), servers: Vec::new(), remote: Remote::default() }
+        Self {
+            shell: None,
+            scrollback: 10_000,
+            agent: agent.into(),
+            agents: Vec::new(),
+            servers: Vec::new(),
+            remote: Remote::default(),
+        }
     }
 }
 

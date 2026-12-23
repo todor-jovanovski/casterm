@@ -78,16 +78,16 @@ impl NotesPane {
     fn show(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let text = std::fs::read_to_string(path).unwrap_or_default();
         let shown = text.clone();
-        let editor = cx.new(|cx| {
-            EditorState::new(window, cx).language("markdown").line_number(false).default_value(shown)
-        });
+        let editor =
+            cx.new(|cx| EditorState::new(window, cx).language("markdown").line_number(false).default_value(shown));
         editor.update(cx, |editor, cx| editor.set_soft_wrap(true, window, cx));
         let typed = cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.save_soon(cx);
             }
         });
-        self.open = Some(OpenNote { path: path.to_owned(), editor, saved: text, _typed: typed, _save: Task::ready(()) });
+        self.open =
+            Some(OpenNote { path: path.to_owned(), editor, saved: text, _typed: typed, _save: Task::ready(()) });
         cx.notify();
     }
 
@@ -111,7 +111,9 @@ impl NotesPane {
         let this = cx.entity();
         crate::window::ask_for_text("The note's name".into(), String::new(), window, cx, move |name, window, cx| {
             this.update(cx, |this, cx| {
-                if let Some(path) = Some(name).filter(|name| !name.is_empty()).and_then(|name| notes::create(&this.folder, &name).ok()) {
+                if let Some(path) =
+                    Some(name).filter(|name| !name.is_empty()).and_then(|name| notes::create(&this.folder, &name).ok())
+                {
                     this.refresh(window, cx);
                     this.show(&path, window, cx);
                 }
@@ -149,9 +151,20 @@ impl Render for NotesPane {
             if self.preview {
                 let text = open.editor.read(cx).text().to_string();
                 let document = TextView::markdown("note", text).selectable(true);
-                return div().id("document").size_full().overflow_y_scroll().px_8().py_5().child(document).into_any_element();
+                return div()
+                    .id("document")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .px_8()
+                    .py_5()
+                    .child(document)
+                    .into_any_element();
             }
-            div().size_full().p_3().child(Editor::new(&open.editor).h_full().appearance(false).bordered(false)).into_any_element()
+            div()
+                .size_full()
+                .p_3()
+                .child(Editor::new(&open.editor).h_full().appearance(false).bordered(false))
+                .into_any_element()
         });
         let icon = if self.preview { IconName::Pencil } else { IconName::BookOpen };
         h_flex()
@@ -174,17 +187,29 @@ impl Render for NotesPane {
                         h_flex()
                             .p_2()
                             .justify_between()
-                            .child(Button::new("new-note").ghost().small().icon(Icon::new(IconName::Plus)).label("New note").on_click(
-                                cx.listener(|this, _, window, cx| this.new_note(window, cx)),
-                            ))
-                            .child(Button::new("preview").ghost().small().icon(Icon::new(icon)).tooltip("Document or text").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.preview = !this.preview;
-                                    cx.notify();
-                                }),
-                            )),
+                            .child(
+                                Button::new("new-note")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Plus))
+                                    .label("New note")
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_note(window, cx))),
+                            )
+                            .child(
+                                Button::new("preview")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(icon))
+                                    .tooltip("Document or text")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.preview = !this.preview;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-                    .child(v_flex().id("notes").flex_1().min_h_0().overflow_y_scroll().px_1().gap(px(2.0)).children(list)),
+                    .child(
+                        v_flex().id("notes").flex_1().min_h_0().overflow_y_scroll().px_1().gap(px(2.0)).children(list),
+                    ),
             )
             .child(div().flex_1().min_w_0().h_full().children(text))
             .when(self.open.is_none(), |pane| {

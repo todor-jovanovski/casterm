@@ -209,14 +209,16 @@ impl GitPane {
             Button::new(name).ghost().small().icon(Icon::new(icon)).label(label)
         };
         let tab = |name: &'static str, view: View, label: String| {
-            Button::new(name).small().map(|it| if self.view == view { it.secondary() } else { it.ghost() }).label(label).on_click(
-                cx.listener(move |this, _, _, cx| {
+            Button::new(name)
+                .small()
+                .map(|it| if self.view == view { it.secondary() } else { it.ghost() })
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.view = view;
                     this.diff.clear();
                     this.keep_selection(cx);
                     cx.notify();
-                }),
-            )
+                }))
         };
         h_flex()
             .flex_none()
@@ -228,27 +230,40 @@ impl GitPane {
             .child(tab("changes", View::Changes, format!("Changes{}", count(self.status.changes.len()))))
             .child(tab("history", View::History, "History".into()))
             .child(div().flex_1())
-            .children(self.busy.clone().map(|doing| {
-                div().px_2().text_xs().text_color(cx.theme().muted_foreground).child(doing)
-            }))
+            .children(
+                self.busy
+                    .clone()
+                    .map(|doing| div().px_2().text_xs().text_color(cx.theme().muted_foreground).child(doing)),
+            )
             .child(button("fetch", IconName::RefreshCw, "Fetch".into()).on_click(cx.listener(|this, _, _, cx| {
                 this.run("Fetching", cx, |repo| repo.run(&["fetch", "--all", "--prune"]).map(drop));
             })))
-            .child(button("pull", IconName::ArrowDownToLine, format!("Pull{}", count(self.status.behind))).on_click(
-                cx.listener(|this, _, _, cx| this.run("Pulling", cx, |repo| repo.run(&["pull"]).map(drop))),
-            ))
-            .child(button("push", IconName::ArrowUpFromLine, format!("Push{}", count(self.status.ahead))).on_click(
-                cx.listener(|this, _, _, cx| this.run("Pushing", cx, |repo| repo.push(false))),
-            ))
+            .child(
+                button("pull", IconName::ArrowDownToLine, format!("Pull{}", count(self.status.behind))).on_click(
+                    cx.listener(|this, _, _, cx| this.run("Pulling", cx, |repo| repo.run(&["pull"]).map(drop))),
+                ),
+            )
+            .child(
+                button("push", IconName::ArrowUpFromLine, format!("Push{}", count(self.status.ahead)))
+                    .on_click(cx.listener(|this, _, _, cx| this.run("Pushing", cx, |repo| repo.push(false)))),
+            )
             .child(button("stash", IconName::Archive, "Stash".into()).on_click(cx.listener(|_, _, window, cx| {
                 let this = cx.entity();
-                crate::window::ask_for_text("What the stash holds".into(), String::new(), window, cx, move |message, _, cx| {
-                    this.update(cx, |this, cx| this.run("Stashing", cx, move |repo| repo.stash(&message)));
-                });
+                crate::window::ask_for_text(
+                    "What the stash holds".into(),
+                    String::new(),
+                    window,
+                    cx,
+                    move |message, _, cx| {
+                        this.update(cx, |this, cx| this.run("Stashing", cx, move |repo| repo.stash(&message)));
+                    },
+                );
             })))
-            .child(button("branch", IconName::GitBranchPlus, "Branch".into()).on_click(cx.listener(|this, _, window, cx| {
-                this.new_branch("HEAD".into(), window, cx);
-            })))
+            .child(button("branch", IconName::GitBranchPlus, "Branch".into()).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.new_branch("HEAD".into(), window, cx);
+                },
+            )))
     }
 
     fn new_branch(&mut self, at: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,7 +281,8 @@ impl GitPane {
     /// What git is in the middle of, with the ways out of it.
     fn render_operation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let operation = self.status.operation?;
-        let conflicts = self.status.changes.iter().filter(|it| it.unstaged == Some(casterm_git::ChangeKind::Conflicted)).count();
+        let conflicts =
+            self.status.changes.iter().filter(|it| it.unstaged == Some(casterm_git::ChangeKind::Conflicted)).count();
         let words = match conflicts {
             0 => format!("{operation:?}: ready to go on"),
             count => format!("{operation:?}: {count} conflicted, to be settled in the editor and staged"),

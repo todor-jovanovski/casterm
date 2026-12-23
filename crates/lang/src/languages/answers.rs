@@ -30,9 +30,14 @@ pub fn places(answer: &Value, text: impl Fn(&Path) -> Result<String>) -> String 
         .iter()
         .filter_map(|place| {
             let uri = place["targetUri"].as_str().or(place["uri"].as_str())?;
-            let range = if place["targetSelectionRange"].is_object() { &place["targetSelectionRange"] } else { &place["range"] };
+            let range = if place["targetSelectionRange"].is_object() {
+                &place["targetSelectionRange"]
+            } else {
+                &place["range"]
+            };
             let (path, line) = (path_of(uri)?, range["start"]["line"].as_u64()?);
-            let shown = text(&path).ok().and_then(|text| text.lines().nth(line as usize).map(|line| line.trim().to_owned()));
+            let shown =
+                text(&path).ok().and_then(|text| text.lines().nth(line as usize).map(|line| line.trim().to_owned()));
             Some((path, line + 1, shown.unwrap_or_default()))
         })
         .collect();
@@ -127,9 +132,7 @@ mod tests {
 
     #[test]
     fn edits_apply_from_the_end_so_none_moves_another() {
-        let edit = |line: u64, from: u64, to: u64, new: &str| {
-            json!({ "range": { "start": { "line": line, "character": from }, "end": { "line": line, "character": to } }, "newText": new })
-        };
+        let edit = |line: u64, from: u64, to: u64, new: &str| json!({ "range": { "start": { "line": line, "character": from }, "end": { "line": line, "character": to } }, "newText": new });
         let edits = json!([edit(0, 0, 1, "xyz"), edit(1, 1, 2, ""), edit(9, 0, 0, "end\n")]);
         assert_eq!(apply_edits("a b\ncde\n", &edits).unwrap(), "xyz b\nce\nend\n");
         assert_eq!(apply_edits("a", &json!([])), None);

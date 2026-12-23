@@ -73,7 +73,8 @@ impl BrowserPane {
             }
         })
         .detach();
-        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search, or an address").default_value(shown(&url)));
+        let address =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search, or an address").default_value(shown(&url)));
         let entered = cx.subscribe_in(&address, window, |this, input, event, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_owned();
@@ -81,8 +82,17 @@ impl BrowserPane {
             }
         });
         let focus = cx.focus_handle();
-        let mut browser =
-            Self { pane, hub, page, address, url: String::new(), title: String::new(), loading: false, focus, _address: entered };
+        let mut browser = Self {
+            pane,
+            hub,
+            page,
+            address,
+            url: String::new(),
+            title: String::new(),
+            loading: false,
+            focus,
+            _address: entered,
+        };
         browser.go(&url, cx);
         if url == "about:blank" {
             browser.address.update(cx, |address, cx| address.focus(window, cx));
@@ -127,7 +137,8 @@ impl BrowserPane {
             }
         }
         let title = if self.title.is_empty() { shown(&self.url) } else { self.title.clone() };
-        let request = Request::Shows { pane: self.pane, content: PaneContent::Browser { url: self.url.clone() }, title };
+        let request =
+            Request::Shows { pane: self.pane, content: PaneContent::Browser { url: self.url.clone() }, title };
         self.hub.update(cx, |hub, cx| hub.request(request, cx));
         cx.notify();
     }
@@ -172,7 +183,8 @@ impl BrowserPane {
                 cx.spawn(async move |this, cx| {
                     acting.await?;
                     cx.background_executor().timer(SETTLES).await;
-                    let read = this.update(cx, |this, cx| this.evaluate(READ, cx)).map_err(|error| error.to_string())?;
+                    let read =
+                        this.update(cx, |this, cx| this.evaluate(READ, cx)).map_err(|error| error.to_string())?;
                     read.await
                 })
             }
@@ -221,7 +233,11 @@ fn act_script(reference: u32, text: Option<&str>, submit: bool) -> String {
 
 /// An address as people read it.
 fn shown(url: &str) -> String {
-    if url == "about:blank" { String::new() } else { url.trim_start_matches("https://").trim_end_matches('/').to_owned() }
+    if url == "about:blank" {
+        String::new()
+    } else {
+        url.trim_start_matches("https://").trim_end_matches('/').to_owned()
+    }
 }
 
 /// What someone typed, as an address or as a search for it.
@@ -270,9 +286,11 @@ impl Render for BrowserPane {
                     .child(button("back", IconName::ArrowLeft, "Back").on_click(cx.listener(|this, _, _, cx| {
                         this.with_page(cx, |page| drop(page.back()));
                     })))
-                    .child(button("forward", IconName::ArrowRight, "Forward").on_click(cx.listener(|this, _, _, cx| {
-                        this.with_page(cx, |page| drop(page.forward()));
-                    })))
+                    .child(button("forward", IconName::ArrowRight, "Forward").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.with_page(cx, |page| drop(page.forward()));
+                        },
+                    )))
                     .child(button("reload", reload, "Reload").on_click(cx.listener(|this, _, _, cx| {
                         this.with_page(cx, |page| drop(page.raw().reload()));
                     })))
@@ -280,9 +298,10 @@ impl Render for BrowserPane {
                     .child(button("inspect", IconName::Code, "Inspect").on_click(cx.listener(|this, _, _, cx| {
                         this.with_page(cx, |page| page.raw().open_devtools());
                     })))
-                    .child(button("outside", IconName::ExternalLink, "Open in the system's browser").on_click(cx.listener(
-                        |this, _, _, cx| cx.open_url(&this.url),
-                    ))),
+                    .child(
+                        button("outside", IconName::ExternalLink, "Open in the system's browser")
+                            .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url))),
+                    ),
             )
             .child(div().flex_1().min_h_0().children(self.page.clone()))
     }

@@ -1,0 +1,55 @@
+# Casterm
+
+A native terminal for working with agents.
+Your sessions, tabs and panes live in a daemon, so closing the window ends nothing, and beside the terminals there is what you would otherwise leave them for: an editor, git, a browser, a board, notes, a canvas and a debugger.
+
+It runs any agent CLI, shows which of them work and which wait for you, and works best with [Castro](https://github.com/todor-jovanovski/castro).
+
+## What it does
+
+- **Terminals** on Ghostty's engine: kitty graphics and keyboard, 24-bit color, links to files and pages, search, and marks between prompts.
+- **Sessions that stay.** Programs keep running without a window, through upgrades, and come back over their screens after a reboot, with agents picking up their conversations.
+- **Agents at a glance.** Claude Code, Codex, Castro, omp, pi, OpenCode, Gemini and more: what each does, and one key (⌘J) to the one that waits for you.
+- **An editor** with language servers for 25 languages, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
+- **Git** like a desktop client: stage by file, hunk or line, and the history as a graph.
+- **A browser** agents can read and click in, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.
+- **Run and debug** what the project says it can run: npm, Cargo, .NET, Go, Python, Make, just and Compose.
+- **Your phone** as a remote: read, answer and start agents.
+
+## Install
+
+You need Rust and Xcode's command line tools.
+
+```sh
+./script/setup             # once: fetches Zig for the terminal engine
+./script/bundle --install  # builds Casterm.app, installs it and the casterm command
+```
+
+## Keys
+
+| Keys | |
+| --- | --- |
+| ⌘K | Find anything: commands, sessions, files |
+| ⌘O and a letter | Cast a pane: `g` git, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
+| ⌘T, ⌘⇧N | New terminal, new agent |
+| ⌘D, ⌘⇧D, ⌘W | Split right, split down, close |
+| ⌘⌥ and arrows | Go to the pane beside |
+| ⌘J | Go to the agent that waits for you |
+| ⌘P, ⌘⇧F | Go to file, find in files |
+| ⌘B, ⌥F7, ⇧F6 | Go to definition, usages, rename |
+| ⌘↩ | Send the selection to the agent |
+| ⌘R, ⌘⇧R, F7 to F9 | Run, debug, and step |
+
+Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.
+Panes, tabs and sessions move by dragging.
+
+## For agents
+
+Every command of the window is a command of `casterm`, and a tool of its MCP server.
+
+- `casterm skill --install` teaches agents that read skills, such as Claude Code and Castro.
+- `casterm mcp` is the MCP server, for those that take tools that way: `claude mcp add casterm -- casterm mcp`.
+
+## Working on it
+
+See [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md).

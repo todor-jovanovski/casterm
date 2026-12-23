@@ -159,7 +159,7 @@ impl Core {
                 }
             }
             Message::Focus(pane, viewer, focused) => self.pane_focused(pane, viewer, focused),
-            Message::Program(pane, run, from) => self.from_program(pane, run, from),
+            Message::Program(pane, run, from) => self.program_said(pane, run, from),
             Message::Then(then) => then(self),
         }
     }
@@ -222,7 +222,8 @@ impl Core {
         self.last_ask += 1;
         let id = self.last_ask;
         let event = Event::Ask { id, request };
-        let asked = self.subscribers.iter().rev().any(|window| window.window && window.events.send(event.clone()).is_ok());
+        let asked =
+            self.subscribers.iter().rev().any(|window| window.window && window.events.send(event.clone()).is_ok());
         if asked {
             self.asked.insert(id, answer);
         } else {
@@ -245,11 +246,13 @@ impl Core {
                 let messages = self.messages.clone();
                 self.runtime.spawn(async move {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    let _ = messages.send_async(Message::Then(Box::new(|core| {
-                        if let Err(error) = core.upgrade() {
-                            core.notify(None, "Casterm is not upgraded".into(), format!("{error:#}"));
-                        }
-                    }))).await;
+                    let _ = messages
+                        .send_async(Message::Then(Box::new(|core| {
+                            if let Err(error) = core.upgrade() {
+                                core.notify(None, "Casterm is not upgraded".into(), format!("{error:#}"));
+                            }
+                        })))
+                        .await;
                 });
             }
             Request::BrowserRead { .. } | Request::BrowserAct { .. } | Request::BrowserEval { .. } => {
@@ -275,7 +278,7 @@ impl Core {
         };
         let request = match self.about_code(request) {
             Ok(work) => return Now::Later(work),
-            Err(request) => request,
+            Err(request) => *request,
         };
         Now::Answered(self.answer_now(request))
     }

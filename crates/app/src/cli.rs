@@ -30,6 +30,12 @@ enum Command {
     },
     /// Speaks the Model Context Protocol on standard input and output, for agents that take their tools that way.
     Mcp,
+    /// Prints what agents should know about Casterm.
+    Skill {
+        /// Puts it where agents look for skills instead.
+        #[arg(long)]
+        install: bool,
+    },
     #[command(flatten)]
     Request(Box<Request>),
 }
@@ -39,9 +45,27 @@ pub fn run() -> Result<()> {
     match cli.command {
         Some(Command::Serve { handover }) => casterm_server::serve(handover),
         Some(Command::Mcp) => crate::mcp::serve(),
+        Some(Command::Skill { install }) => skill(install),
         Some(Command::Request(request)) => ask(*request),
         None => crate::window::open(cli.folder.map(|folder| folder.canonicalize().unwrap_or(folder))),
     }
+}
+
+const SKILL: &str = include_str!("../assets/SKILL.md");
+
+fn skill(install: bool) -> Result<()> {
+    if !install {
+        println!("{SKILL}");
+        return Ok(());
+    }
+    // Claude Code's own place, and the one other agents share.
+    for place in [".claude/skills", ".agents/skills"] {
+        let folder = paths::user_home().join(place).join("casterm");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(folder.join("SKILL.md"), SKILL)?;
+        println!("{}", paths::short(&folder.join("SKILL.md")));
+    }
+    Ok(())
 }
 
 fn ask(request: Request) -> Result<()> {
@@ -88,7 +112,9 @@ fn print(answer: &Value) -> Result<()> {
     match answer {
         Value::Null => {}
         Value::String(text) => writeln!(out, "{text}")?,
-        Value::Object(fields) if fields.len() == 1 && fields.values().all(|value| !value.is_object() && !value.is_array()) => {
+        Value::Object(fields)
+            if fields.len() == 1 && fields.values().all(|value| !value.is_object() && !value.is_array()) =>
+        {
             let value = fields.values().next().unwrap_or(&Value::Null);
             match value.as_str() {
                 Some(text) => writeln!(out, "{text}")?,

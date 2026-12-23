@@ -90,20 +90,33 @@ pub enum PaneContent {
         /// The run configuration it runs, which names it and restarts it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<String>,
+        /// Variables its program gets besides the user's.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        env: BTreeMap<String, String>,
     },
-    Editor { path: PathBuf },
+    Editor {
+        path: PathBuf,
+    },
     Files,
     Git,
-    Browser { url: String },
-    Board { path: PathBuf },
-    Notes { path: PathBuf },
-    Canvas { path: PathBuf },
+    Browser {
+        url: String,
+    },
+    Board {
+        path: PathBuf,
+    },
+    Notes {
+        path: PathBuf,
+    },
+    Canvas {
+        path: PathBuf,
+    },
     Debug,
 }
 
 impl PaneContent {
     pub fn shell() -> Self {
-        Self::Terminal { command: Vec::new(), run: None }
+        Self::Terminal { command: Vec::new(), run: None, env: BTreeMap::new() }
     }
 
     pub fn is_terminal(&self) -> bool {
