@@ -1,6 +1,10 @@
 //! What a pane shows. Each kind is a view of its own; the window knows only this.
 
+pub mod board;
+pub mod debugger;
 pub mod editor;
+pub mod files;
+pub mod notes;
 pub mod terminal;
 
 use casterm_proto::{Pane, PaneContent};
@@ -35,6 +39,23 @@ impl PaneView {
                         shown.update(cx, |editor, cx| editor.show(path, window, cx));
                     }
                 })
+            }
+            PaneContent::Files => {
+                let root = casterm_git::checkout(&pane.cwd).unwrap_or_else(|| pane.cwd.clone());
+                let view = cx.new(|cx| files::FilesPane::new(pane.id, root, hub.clone(), cx));
+                Self::of(view, content, cx)
+            }
+            PaneContent::Notes { path } => {
+                let view = cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx));
+                Self::of(view, content, cx)
+            }
+            PaneContent::Board { path } => {
+                let view = cx.new(|cx| board::BoardPane::new(path.clone(), hub.clone(), cx));
+                Self::of(view, content, cx)
+            }
+            PaneContent::Debug => {
+                let view = cx.new(|cx| debugger::DebuggerPane::new(pane.id, hub.clone(), window, cx));
+                Self::of(view, content, cx)
             }
             _ => {
                 let view = cx.new(|cx| Unbuilt { focus: cx.focus_handle() });

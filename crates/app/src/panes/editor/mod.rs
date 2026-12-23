@@ -96,6 +96,10 @@ impl EditorPane {
             }
         }
         self.tell_shown(cx);
+        if let Some((_, line)) = self.hub.update(cx, |hub, _| hub.reveal.take_if(|(wanted, _)| wanted == path)) {
+            self.with_text(path, cx, |text, cx| text.reveal(line, window, cx));
+            self.remember(cx);
+        }
         if self.focus.contains_focused(window, cx) {
             self.focus_text(window, cx);
         }
@@ -128,11 +132,9 @@ impl EditorPane {
     fn told(&mut self, _: &Entity<Hub>, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         let HubEvent::Daemon(event) = event else { return };
         match event {
-            Event::Reveal { path, line } if self.files.iter().any(|file| file.path == *path) => {
+            Event::Reveal { path, .. } if self.files.iter().any(|file| file.path == *path) => {
                 self.remember(cx);
                 self.show(path, window, cx);
-                self.with_text(path, cx, |text, cx| text.reveal(*line, window, cx));
-                self.remember(cx);
             }
             Event::Diagnostics { path, diagnostics } => {
                 self.with_text(path, cx, |text, cx| text.show_problems(diagnostics, cx));

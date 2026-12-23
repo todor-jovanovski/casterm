@@ -9,7 +9,7 @@ mod status_bar;
 mod tab_bar;
 pub mod text_scale;
 pub mod theme;
-mod tiles;
+pub mod tiles;
 mod workspace;
 
 use std::path::PathBuf;

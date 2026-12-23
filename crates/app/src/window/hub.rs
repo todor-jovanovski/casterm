@@ -24,6 +24,8 @@ pub struct Hub {
     /// What each language server that is not ready does.
     pub servers: BTreeMap<String, ServerState>,
     pub editors: Vec<TakesEdits>,
+    /// A line to show in a file whose editor may still be opening.
+    pub reveal: Option<(PathBuf, u32)>,
     pub connected: bool,
     requests: flume::Sender<Envelope>,
     asked: HashMap<u64, Asked>,
@@ -86,6 +88,7 @@ impl Hub {
             debugger: DebuggerState::default(),
             servers: BTreeMap::new(),
             editors: Vec::new(),
+            reveal: None,
             connected: false,
             requests,
             asked: HashMap::new(),
@@ -105,6 +108,7 @@ impl Hub {
                 match &*event {
                     Event::State(state) => self.state = state.clone(),
                     Event::Debugger(state) => self.debugger = state.clone(),
+                    Event::Reveal { path, line } => self.reveal = Some((path.clone(), *line)),
                     Event::LanguageServer { name, status: Some(status), install } => {
                         let state = ServerState { status: status.clone(), install: install.clone() };
                         self.servers.insert(name.clone(), state);

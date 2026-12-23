@@ -33,6 +33,9 @@ pub struct Workspace {
     pub tick: usize,
     ticking: bool,
     focus_watches: HashMap<PaneId, Subscription>,
+    /// What the debugger ran and where it stopped, as last told.
+    debugged: Option<String>,
+    stopped_at: Option<(PathBuf, u32)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,6 +65,8 @@ impl Workspace {
             tick: 0,
             ticking: false,
             focus_watches: HashMap::new(),
+            debugged: None,
+            stopped_at: None,
             _subscriptions: subscriptions,
         }
     }
@@ -82,12 +87,34 @@ impl Workspace {
             HubEvent::Daemon(Event::Notification { pane, title, body }) => {
                 self.notify_user(*pane, title, body, window, cx);
             }
+            HubEvent::Daemon(Event::Debugger(state)) => self.debugger_changed(state, cx),
             HubEvent::Daemon(_) => {}
             HubEvent::Choose { title, places } => {
                 self.show_palette(Mode::Places { title, places: places.clone() }, window, cx);
             }
             HubEvent::AskText { title, text, act } => {
                 self.show_palette(Mode::Text { title: title.clone(), text: text.clone(), act: act.clone() }, window, cx);
+            }
+        }
+    }
+
+    /// Shows the debugger as a program starts under it, and the line where it stops.
+    fn debugger_changed(&mut self, debugger: &casterm_proto::request::DebuggerState, cx: &mut Context<Self>) {
+        let state = &self.hub.read(cx).state;
+        let shown = state.active().is_some_and(|session| {
+            session.panes().iter().any(|id| state.panes[id].content == casterm_proto::PaneContent::Debug)
+        });
+        if debugger.run.is_some() && self.debugged != debugger.run && !shown {
+            let open = Open { kind: Some(Kind::Debug), background: true, ..Open::default() };
+            self.request(Request::Split { pane: state.focused(), side: Side::Down, open }, cx);
+        }
+        self.debugged.clone_from(&debugger.run);
+        let stopped = debugger.frames.first().and_then(|frame| Some((frame.path.clone()?, frame.line)));
+        if stopped != self.stopped_at {
+            self.stopped_at = stopped.clone();
+            if let Some((path, line)) = stopped {
+                let target = path.to_string_lossy().into_owned();
+                self.request(Request::Open { target, line: Some(line), pane: self.active_pane(cx), cwd: None }, cx);
             }
         }
     }
