@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::debugger::DebuggerState;
 use crate::{PaneId, Request, State};
@@ -15,6 +15,22 @@ pub struct Envelope {
     pub id: u64,
     #[serde(flatten)]
     pub request: Request,
+}
+
+impl Envelope {
+    /// Reads a request. One that takes no parameters may come with empty ones, as many clients always send some, and one
+    /// that needs none may come without.
+    pub fn read(line: &str) -> serde_json::Result<Self> {
+        serde_json::from_str(line).or_else(|error| {
+            let mut message: Map<String, Value> = serde_json::from_str(line)?;
+            match message.remove("params") {
+                None => drop(message.insert("params".into(), json!({}))),
+                Some(Value::Object(params)) if params.is_empty() => {}
+                Some(_) => return Err(error),
+            }
+            serde_json::from_value(message.into()).map_err(|_| error)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,10 +99,16 @@ mod tests {
     #[test]
     fn a_request_is_one_json_line_with_a_method_and_its_parameters() {
         let line = r#"{"id":7,"method":"split","params":{"side":"down","command":["htop"]}}"#;
-        let envelope: Envelope = serde_json::from_str(line).unwrap();
+        let envelope = Envelope::read(line).unwrap();
         let Request::Split { side, open, .. } = envelope.request else { panic!("a split") };
         assert_eq!((side, open.command), (Side::Down, vec!["htop".to_owned()]));
-        assert!(serde_json::from_str::<Envelope>(r#"{"id":1,"method":"state"}"#).is_ok());
+        for line in
+            [r#"{"id":1,"method":"state"}"#, r#"{"id":1,"method":"state","params":{}}"#, r#"{"id":1,"method":"runs"}"#]
+        {
+            assert!(Envelope::read(line).is_ok(), "{line}");
+        }
+        let wrong = Envelope::read(r#"{"id":1,"method":"focus"}"#).unwrap_err();
+        assert!(wrong.to_string().contains("params"), "{wrong}");
     }
 
     #[test]

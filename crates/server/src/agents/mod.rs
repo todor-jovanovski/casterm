@@ -85,14 +85,17 @@ impl Core {
         self.changed();
     }
 
-    /// Keeps a pane's folder and title in step with its program's.
+    /// Keeps a shell's pane in step with where the user went and what runs there. A command keeps the folder it starts
+    /// again in, and the name it was asked for by.
     fn follow_program(&mut self, id: PaneId, running: &Running) {
         let (Some(terminal), Some(pane)) = (self.terminals.get(&id), self.state.panes.get_mut(&id)) else { return };
-        // A command's own folder is where it starts again; a shell is wherever the user went.
-        if let Some(folder) = running.folder.as_ref().filter(|_| pane.content.is_shell()) {
+        if !pane.content.is_shell() {
+            return;
+        }
+        if let Some(folder) = &running.folder {
             pane.cwd.clone_from(folder);
         }
-        if terminal.title.is_empty() && pane.content.run().is_none() {
+        if terminal.title.is_empty() {
             running.name().clone_into(&mut pane.title);
         }
     }

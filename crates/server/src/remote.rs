@@ -214,7 +214,7 @@ async fn serve_control(mut socket: WebSocket, core: Sender<Message>) {
                     let allowed = |request: &Request| {
                         !matches!(request, Request::Attach { .. } | Request::Shutdown | Request::Upgrade { .. })
                     };
-                    if let Ok(envelope) = serde_json::from_str::<Envelope>(&text)
+                    if let Ok(envelope) = Envelope::read(&text)
                         && allowed(&envelope.request)
                         && client.take(envelope).await.is_err()
                     {

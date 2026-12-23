@@ -4,6 +4,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result};
 use casterm_proto::client::Connection;
+use casterm_proto::event::Envelope;
 use casterm_proto::{Request, paths};
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -125,7 +126,8 @@ fn ask(params: &Value, tools: &[Value]) -> Result<Value> {
         arguments.entry("pane").or_insert(json!(own));
     }
     let method = name.replace('_', "-");
-    let request: Request = serde_json::from_value(json!({ "method": method, "params": arguments }))?;
+    let asked = json!({ "id": 0, "method": method, "params": arguments });
+    let request = Envelope::read(&asked.to_string())?.request;
     Connection::open_or_start(&paths::socket())?.ask(crate::cli::in_this_folder(request)?)
 }
 

@@ -120,7 +120,7 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
                     break;
                 }
                 let request = std::mem::take(&mut line);
-                let envelope = match serde_json::from_str::<Envelope>(&request) {
+                let envelope = match Envelope::read(&request) {
                     Ok(envelope) => envelope,
                     Err(error) => {
                         let id = serde_json::from_str::<Value>(&request).ok().and_then(|it| it["id"].as_u64());
