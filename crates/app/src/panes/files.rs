@@ -183,7 +183,7 @@ impl FilesPane {
             .gap_1p5()
             .choice(chosen, cx)
             .text_color(color)
-            .child(Icon::new(icon).xsmall().text_color(if row.folder { cx.theme().primary } else { cx.tones().faint }))
+            .child(Icon::new(icon).xsmall().text_color(if row.folder { cx.theme().primary } else { cx.tones().ink.faint }))
             .child(div().flex_1().truncate().child(name))
             .children(change.map(|change| div().text_xs().child(change.letter())))
             .on_click(cx.listener(move |this, _, window, cx| {

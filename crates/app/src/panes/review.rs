@@ -263,7 +263,7 @@ impl ReviewPane {
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .text_color(cx.tones().faint)
+                    .text_color(cx.tones().ink.faint)
                     .children((!left_out.is_empty()).then(|| format!("Too large to show: {left_out}"))),
             )
             .child(
@@ -330,7 +330,7 @@ impl ReviewPane {
                 let (index, this) = (index as usize, marked.clone());
                 let is_gone = gone.contains(&index);
                 let icon = if is_gone { IconName::Check } else { IconName::Undo2 };
-                let color = if is_gone { cx.tones().faint } else { cx.theme().primary };
+                let color = if is_gone { cx.tones().ink.faint } else { cx.theme().primary };
                 icon_button("revert", icon, marker.label().clone())
                     .text_color(color)
                     .disabled(is_gone)

@@ -15,7 +15,7 @@ pub fn color(state: AgentState, cx: &App) -> Hsla {
         AgentState::Failed => cx.theme().danger,
         AgentState::Done => cx.theme().success,
         AgentState::Working => cx.theme().info,
-        AgentState::Idle => cx.tones().faint,
+        AgentState::Idle => cx.tones().ink.faint,
     }
 }
 

@@ -177,7 +177,7 @@ impl BoardPane {
                     .px_1()
                     .gap_2()
                     .child(div().font_weight(FontWeight::MEDIUM).child(column.name.clone()))
-                    .child(div().text_xs().text_color(cx.tones().faint).child(count.to_string()))
+                    .child(div().text_xs().text_color(cx.tones().ink.faint).child(count.to_string()))
                     .child(div().flex_1())
                     .child(
                         icon_button("add", IconName::Plus, "Add a card")
@@ -219,7 +219,7 @@ impl BoardPane {
             .border_1()
             .border_color(cx.theme().border)
             .cursor_pointer()
-            .hover(|it| it.border_color(cx.tones().faint))
+            .hover(|it| it.border_color(cx.tones().ink.faint))
             .when(card.done, |it| it.text_color(cx.theme().muted_foreground))
             .child(div().when(card.done, |it| it.line_through()).child(TextView::markdown("title", title.clone())))
             .when(!details.is_empty(), |it| {

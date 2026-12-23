@@ -120,7 +120,7 @@ impl DebuggerPane {
                     variable
                         .kind
                         .clone()
-                        .map(|kind| div().flex_none().text_xs().text_color(cx.tones().faint).child(kind)),
+                        .map(|kind| div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(kind)),
                 )
                 .into_any_element(),
         );
@@ -173,7 +173,7 @@ fn render_frame(index: usize, frame: &Frame, pane: PaneId, cx: &App) -> impl Int
         .choice(None, cx)
         .when(index == 0, |row| row.text_color(cx.theme().warning))
         .child(div().truncate().child(frame.name.clone()))
-        .child(div().flex_none().text_xs().text_color(cx.tones().faint).child(place))
+        .child(div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(place))
         .on_click(move |_, _, cx| {
             if let Some(path) = &path {
                 windows::open(Request::open(path, Some(line), Some(pane)), cx);

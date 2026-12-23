@@ -1,5 +1,72 @@
-# Each theme is a palette, from which Casterm makes the window's, the editor's and the terminal's colors.
-# config.toml adds more under [[themes]], in the same form; one with a name from here replaces it.
+# Each theme is a palette, from which Casterm makes the window's, the editor's and the terminal's colors, and how light
+# and shade look. config.toml adds more under [[themes]], in the same form; one with a name from here replaces it.
+#
+# Dusk and Day name what light and shade look like themselves, under [themes.light]: surfaces from above to below, words
+# as what is read, what goes with it and labels, and for what an agent does its light and that color as words have it.
+
+[[themes]]
+name = "dusk"
+mode = "dark"
+base = "#121626"
+surface = "#1d2132"
+raised = "#343344"
+border = "#303240"
+text = "#e8e0da"
+muted = "#bcaab2"
+faint = "#9a8a94"
+accent = "#ffd3b2"
+red = "#ff9398"
+green = "#90e7b6"
+yellow = "#fcd08b"
+blue = "#9bbbf5"
+magenta = "#e9a7e3"
+cyan = "#a4dff2"
+keyword = "#c8aef8"
+number = "#ffc48a"
+
+[themes.light]
+ground = ["#121626", "#1e182a"]
+shade = ["#1d2132", "#1d1f30"]
+lit = ["#4c3d41", "#312f42"]
+island = ["#332f3d", "#262636"]
+ink = ["#f6efe8", "#d2c4bd", "#c4b1b0"]
+cool = ["#bfc3d4", "#999db2", "#878ca3"]
+asks = ["#ffb160", "#ffb160"]
+works = ["#b4d5f8", "#b4d5f8"]
+done = ["#92eac4", "#92eac4"]
+failed = ["#ff9492", "#ff9492"]
+
+[[themes]]
+name = "day"
+mode = "light"
+base = "#d8deef"
+surface = "#fffefa"
+raised = "#fffdfa"
+border = "#c4cde5"
+text = "#373547"
+muted = "#6e6c7e"
+faint = "#807e8f"
+accent = "#3d3953"
+red = "#c82d40"
+green = "#007041"
+yellow = "#a46311"
+blue = "#3a5ec0"
+magenta = "#a53d9f"
+cyan = "#006d90"
+keyword = "#7242ba"
+number = "#b2511e"
+
+[themes.light]
+ground = ["#c4cde5", "#dfcfe2"]
+shade = ["#d8deef", "#dedeee"]
+lit = ["#fffefa", "#fef8f2"]
+island = ["#ffffff", "#fcf8f3"]
+ink = ["#282638", "#4f4d62", "#6e6c7f"]
+cool = ["#3b415b", "#474d67", "#50556d"]
+asks = ["#f18426", "#a24711"]
+works = ["#5188cd", "#2a61b1"]
+done = ["#199e6e", "#00764f"]
+failed = ["#d73240", "#c92035"]
 
 [[themes]]
 name = "foundry"

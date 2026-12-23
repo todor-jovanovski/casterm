@@ -304,7 +304,7 @@ impl Palette {
             }))
             .child(Icon::new(item.icon).small().text_color(cx.theme().muted_foreground))
             .child(div().flex_none().max_w(relative(0.7)).truncate().child(item.title.clone()))
-            .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(item.detail.clone()))
+            .child(div().flex_1().truncate().text_xs().text_color(cx.tones().ink.faint).child(item.detail.clone()))
             .children(item.note.map(|note| div().text_xs().text_color(cx.theme().muted_foreground).child(note)))
             .children(item.chord.clone().map(Kbd::new))
     }

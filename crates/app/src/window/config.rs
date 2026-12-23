@@ -48,12 +48,12 @@ impl Default for Window {
     fn default() -> Self {
         Self {
             appearance: Appearance::Dark,
-            theme: "foundry".into(),
-            light_theme: "plaster".into(),
-            font: "JetBrains Mono".into(),
-            font_size: 14.0,
+            theme: "dusk".into(),
+            light_theme: "day".into(),
+            font: "CommitMono".into(),
+            font_size: 12.5,
             interface_size: 13.0,
-            line_height: 1.4,
+            line_height: 1.6,
             option_as_alt: true,
             open_links: true,
         }
@@ -76,12 +76,12 @@ pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional
 
 [window]
 # appearance = "dark"            # dark, light or system
-# theme = "foundry"              # the dark one; Choose theme, in Find action (cmd-k), lists them all
-# light-theme = "plaster"
-# font = "JetBrains Mono"
-# font-size = 14
+# theme = "dusk"                 # the dark one; Choose theme, in Find action (cmd-k), lists them all
+# light-theme = "day"
+# font = "CommitMono"
+# font-size = 12.5
 # interface-size = 13
-# line-height = 1.4
+# line-height = 1.6
 # option-as-alt = true
 # open-links = true              # websites open in Casterm's browser
 

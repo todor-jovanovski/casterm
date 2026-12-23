@@ -62,4 +62,4 @@ See [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md).
 ## License
 
 [MIT](LICENSE).
-JetBrains Mono comes under the [OFL](assets/fonts/OFL.txt), and xterm.js, which draws terminals on the phone's page, under [MIT](crates/server/web/xterm.LICENSE).
+Commit Mono comes under the [OFL](assets/fonts/OFL.txt), and xterm.js, which draws terminals on the phone's page, under [MIT](crates/server/web/xterm.LICENSE).

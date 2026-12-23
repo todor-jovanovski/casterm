@@ -100,7 +100,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | Which tabs each window has and shows, and what closing windows and quitting do | `app/src/window/windows.rs`; how they come back, `kept.rs` beside it |
 | What a key sends to a program | `app/src/panes/terminal/keys.rs` for what was pressed, `term/src/input.rs` for its bytes |
 | What the palette finds | `app/src/window/palette/items.rs` |
-| How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs`; how they should, and why, [design.md](design.md) |
+| How things look | `app/src/window/theme`, with the themes in `themes.toml`, and rows and buttons in `app/src/ui.rs`; how they should, and why, [design.md](design.md) |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |
 | Saving, and what happens as a file changes on disk | `save` and `follow_disk` in `app/src/panes/editor` |

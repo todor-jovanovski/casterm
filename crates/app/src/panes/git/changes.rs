@@ -211,7 +211,7 @@ impl GitPane {
             .choice(active.then(|| cx.theme().list_active), cx)
             .child(kind_letter(kind, cx))
             .child(div().flex_none().max_w(relative(0.7)).truncate().child(name.to_owned()))
-            .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(folder.to_owned()))
+            .child(div().flex_1().truncate().text_xs().text_color(cx.tones().ink.faint).child(folder.to_owned()))
             .child(
                 h_flex()
                     .flex_none()

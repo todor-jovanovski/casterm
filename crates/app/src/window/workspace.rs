@@ -581,7 +581,7 @@ impl Render for Workspace {
         self.with_commands(root, cx)
             .size_full()
             .relative()
-            .bg(cx.tones().base)
+            .bg(cx.tones().ground.paint())
             .text_color(cx.theme().foreground)
             .text_size(cx.theme().font_size)
             .child(

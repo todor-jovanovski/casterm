@@ -163,7 +163,7 @@ fn render_waiting(pane: PaneId, agent: &Agent, session: &str, cx: &App) -> impl 
                 .child(agents::dot(agent.state, cx))
                 .child(div().font_weight(FontWeight::MEDIUM).child(agent.name.clone()))
                 .child(div().flex_1().truncate().text_color(cx.theme().muted_foreground).child(session.to_owned()))
-                .child(div().flex_none().text_xs().text_color(cx.tones().faint).child(elapsed(agent.since))),
+                .child(div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(elapsed(agent.since))),
         )
         .child(
             div()

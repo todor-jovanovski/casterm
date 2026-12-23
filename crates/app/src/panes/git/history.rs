@@ -91,7 +91,7 @@ impl GitPane {
                     .w(px(34.0))
                     .text_right()
                     .text_xs()
-                    .text_color(cx.tones().faint)
+                    .text_color(cx.tones().ink.faint)
                     .child(elapsed(commit.time as u64)),
             )
             .on_click(cx.listener(move |this, _, _, cx| this.show_commit(this.history.commits[index].clone(), cx)));

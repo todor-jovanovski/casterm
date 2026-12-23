@@ -116,7 +116,7 @@ impl Patch {
                 .choice(None, cx)
                 .child(kind_letter(kind, cx))
                 .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
-                .child(div().flex_1().truncate().text_xs().text_color(cx.tones().faint).child(folder))
+                .child(div().flex_1().truncate().text_xs().text_color(cx.tones().ink.faint).child(folder))
                 .on_click(move |_, _, cx| view.update(cx, |view, cx| view.scroll_to_file(&path, cx)))
         };
         files.map(row).collect()

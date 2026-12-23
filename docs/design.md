@@ -55,38 +55,13 @@ What is in the shade is drawn at 78%, and at 93% in the light look, where colors
 At dusk Earth's own shadow rises in the east, slate blue under a band of rose.
 Dusk, the default, takes its colors from there, and Day, the light look, from noon.
 
-A theme is still sixteen colors.
-What the light needs besides them follows from them, mixed in OKLab, where `lamp` is `#ffd0b0`.
-Tinted means mixed in color, but not in lightness.
-
-| | In a dark theme | In a light theme |
-| --- | --- | --- |
-| Ground | `base`, 6% darker, to 4.5% `lamp` at the bottom | `border` with 15% `base`, to 25% `lamp` |
-| Shade | `surface`, to 30% `base` | `base` with 45% `border`, to 30% `base` |
-| Lit, above | `surface` tinted with 20% `lamp`, lightness +0.115 | `surface` |
-| Lit, below | `surface` tinted with 7% `lamp`, lightness +0.055 | `surface` with 6% `lamp` |
-| Island | `raised` tinted with 6% `lamp`, lightness +0.03, to `raised` | `surface`, to 5% `lamp` |
-| Asks, works, done, failed | `yellow`, `blue`, `green`, `red` | The same |
+A theme is still fourteen colors.
+What the light needs besides them follows from them, mixed in OKLab with the color of a warm lamp, and `theme/palette.rs` says how: the ground is darker than the panes in a dark theme and bluer in a light one, a lit pane is lighter and warmer than one in the shade, and the island is the lightest of the dark surfaces.
+What an agent does has the theme's yellow, blue, green and red.
+Dusk and Day name what is theirs instead, in `themes.toml`: amber for who asks, moon for who works, dawn for who is done and ember for who failed.
 
 Text is at least 4.5:1 against what it lies on, and line numbers 3:1.
-A color that falls short is moved away from its ground until it does not, so a theme cannot be hard to read.
-
-Dusk and Day name what is theirs instead:
-
-| | Dusk | Day |
-| --- | --- | --- |
-| Ground | `#121626` to `#1e182a` | `#c4cde5` to `#dfcfe2` |
-| Shade | `#1d2132` to `#1d1f30` | `#d8deef` to `#dedeee` |
-| Lit | `#4c3d41` to `#312f42` | `#fffefa` to `#fef8f2` |
-| Island | `#332f3d` to `#262636` | `#ffffff` to `#fcf8f3` |
-| Text in the light, and what goes with it | `#f6efe8`, `#d2c4bd`, `#c4b1b0` | `#282638`, `#4f4d62`, `#6e6c7f` |
-| Text in the shade, and what goes with it | `#bfc3d4`, `#999db2`, `#878ca3` | `#3b415b`, `#474d67`, `#50556d` |
-| Asks: amber | `#ffb160` | `#f18426`, as text `#a24711` |
-| Works: moon | `#b4d5f8` | `#5188cd`, as text `#2a61b1` |
-| Done: dawn | `#92eac4` | `#199e6e`, as text `#00764f` |
-| Failed: ember | `#ff9492` | `#d73240`, as text `#c92035` |
-| Terminals: text, red, green, yellow | `#e8e0da`, `#ff9398`, `#90e7b6`, `#fcd08b` | `#373547`, `#c82d40`, `#007041`, `#a46311` |
-| Terminals: blue, magenta, cyan, dim | `#9bbbf5`, `#e9a7e3`, `#a4dff2`, `#bcaab2` | `#3a5ec0`, `#a53d9f`, `#006d90`, `#6e6c7e` |
+A color that falls short is moved away from its ground until it does not, so a theme cannot be hard to read, and a test holds every theme to it.
 
 ## Type and space
 
@@ -242,5 +217,6 @@ Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 
 
 ## What is built
 
-Nothing yet.
+- Color: Dusk and Day, light and shade for every theme, and Commit Mono.
+
 The values above move into the code as it is built, and leave this page.

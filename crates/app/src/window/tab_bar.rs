@@ -143,7 +143,7 @@ impl Workspace {
             .child(div().truncate().child(title.clone()))
             .children(
                 (panes.len() > 1)
-                    .then(|| div().flex_none().text_xs().text_color(cx.tones().faint).child(panes.len().to_string())),
+                    .then(|| div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(panes.len().to_string())),
             )
             .child(div().flex_none().invisible().group_hover("tab", |it| it.visible()).child(
                 icon_button("close", IconName::X, "Close tab").on_click(cx.listener(move |this, _, _, cx| {

@@ -27,12 +27,12 @@ impl Default for Colors {
     fn default() -> Self {
         let rgb = |hex: u32| [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8];
         Self {
-            foreground: rgb(0xece6de),
-            background: rgb(0x1a1715),
-            cursor: rgb(0xff8a3d),
+            foreground: rgb(0xe8e0da),
+            background: rgb(0x3e3642),
+            cursor: rgb(0xffd3b2),
             ansi: [
-                0x24201d, 0xf2685c, 0xa3c46c, 0xf2b85f, 0x82aee6, 0xcc98dc, 0x74c7b5, 0xece6de, 0x665d54, 0xf4897f,
-                0xb7d08c, 0xf4c782, 0x9dbfeb, 0xd7aee3, 0x92d3c5, 0xffffff,
+                0x343344, 0xff9398, 0x90e7b6, 0xfcd08b, 0x9bbbf5, 0xe9a7e3, 0xa4dff2, 0xe8e0da, 0xbcaab2, 0xffaaae,
+                0xa8ecc6, 0xfcdaa4, 0xb1c9f7, 0xedbae9, 0xb8e6f4, 0xffffff,
             ]
             .map(rgb),
             dark: true,

@@ -122,7 +122,7 @@ impl ProposalPane {
                     .min_w_0()
                     .truncate()
                     .text_xs()
-                    .text_color(cx.tones().faint)
+                    .text_color(cx.tones().ink.faint)
                     .child("Yours to change before you accept it"),
             )
             .child(

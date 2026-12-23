@@ -59,7 +59,7 @@ impl GitPane {
         let current = branch.current;
         row(SharedString::from(format!("branch-{name}")), icon, name.into(), cx)
             .when(current, |row| row.text_color(cx.theme().primary))
-            .child(div().flex_none().text_xs().text_color(cx.tones().faint).child(track))
+            .child(div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(track))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 && !current {
                     this.check_out(&at, remote, cx);

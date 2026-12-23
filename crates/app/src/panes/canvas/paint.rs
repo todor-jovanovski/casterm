@@ -36,7 +36,7 @@ impl CanvasPane {
         if self.zoom < 0.5 {
             return;
         }
-        let color = cx.tones().faint.opacity(0.28);
+        let color = cx.tones().ink.faint.opacity(0.28);
         let (width, height) =
             (f32::from(self.bounds.size.width) / self.zoom, f32::from(self.bounds.size.height) / self.zoom);
         let mut y = (self.origin.y / step).ceil() * step;
@@ -82,7 +82,7 @@ impl CanvasPane {
                 }
                 self.paint_text(element, stroke, window, cx);
             }
-            Shape::Other => window.paint_quad(outline(bounds, cx.tones().faint, BorderStyle::Dashed)),
+            Shape::Other => window.paint_quad(outline(bounds, cx.tones().ink.faint, BorderStyle::Dashed)),
         }
     }
 

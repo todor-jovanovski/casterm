@@ -30,10 +30,10 @@ use self::hub::Hub;
 use self::text_scale::TextScale;
 
 const FONTS: [&[u8]; 4] = [
-    include_bytes!("../../../../assets/fonts/JetBrainsMono-Regular.ttf"),
-    include_bytes!("../../../../assets/fonts/JetBrainsMono-Bold.ttf"),
-    include_bytes!("../../../../assets/fonts/JetBrainsMono-Italic.ttf"),
-    include_bytes!("../../../../assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+    include_bytes!("../../../../assets/fonts/CommitMono-Regular.otf"),
+    include_bytes!("../../../../assets/fonts/CommitMono-Bold.otf"),
+    include_bytes!("../../../../assets/fonts/CommitMono-Italic.otf"),
+    include_bytes!("../../../../assets/fonts/CommitMono-BoldItalic.otf"),
 ];
 
 /// Opens the window, on a folder's session when one is given.

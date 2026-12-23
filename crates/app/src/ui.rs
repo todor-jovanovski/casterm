@@ -84,12 +84,12 @@ pub fn ask_which(
 /// Words where there is nothing to show.
 pub fn nothing(words: impl Into<SharedString>, cx: &App) -> Div {
     let place = div().size_full().p_4().flex().items_center().justify_center().text_center();
-    place.text_color(cx.tones().faint).child(words.into())
+    place.text_color(cx.tones().ink.faint).child(words.into())
 }
 
 /// The title over a group of rows.
 pub fn section(title: &'static str, cx: &App) -> Div {
-    h_flex().flex_none().px_2().h(px(24.0)).text_xs().text_color(cx.tones().faint).child(title)
+    h_flex().flex_none().px_2().h(px(24.0)).text_xs().text_color(cx.tones().ink.faint).child(title)
 }
 
 /// A long list of rows of one height, of which only those in view are made.
