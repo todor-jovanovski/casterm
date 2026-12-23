@@ -25,6 +25,8 @@ use crate::window::hub::{Hub, request};
 pub struct OpenFile {
     pub path: PathBuf,
     pub content: Content,
+    /// Saves it once the user pauses.
+    pub saving: Task<()>,
     _watch: Task<()>,
     _followed: Option<[Subscription; 2]>,
 }
@@ -43,14 +45,26 @@ pub struct TextFile {
     saved: String,
     form: Form,
     pub dirty: bool,
-    /// Whether the file changed on disk under unsaved text.
-    pub conflict: bool,
+    /// Whether the file is on disk, as a new one is not until it is saved.
+    on_disk: bool,
+    pub trouble: Option<Trouble>,
     /// Whether a Markdown file shows as a document.
     pub preview: bool,
     pub problems: (usize, usize),
     debug: LineDecorationCollection,
     changes: GutterDecorationCollection,
     _changes: Task<()>,
+}
+
+/// Why a file's text and the disk do not come together on their own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// Both changed the same lines.
+    Conflict,
+    /// The file was removed.
+    Gone,
+    /// It could not be written.
+    Unwritten(String),
 }
 
 /// Larger files are not for reading.
@@ -67,12 +81,14 @@ impl OpenFile {
             Ok(read) => Content::Text(Box::new(TextFile::new(path, read, window, cx))),
             Err(why) => Content::Unreadable(why.into()),
         };
-        let mut file = Self { path: path.to_owned(), content, _watch: Self::watch(path, window, cx), _followed: None };
+        let (saving, watch) = (Task::ready(()), Self::watch(path, window, cx));
+        let mut file = Self { path: path.to_owned(), content, saving, _watch: watch, _followed: None };
         let own = path.to_owned();
         file._followed = file.text().map(|text| {
-            let typed = cx.subscribe(&text.editor, move |pane, _, event: &InputEvent, cx| {
+            let typed = cx.subscribe_in(&text.editor, window, move |pane, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     pane.with_text(&own, cx, |text, cx| text.changed(cx));
+                    pane.save_soon(&own, window, cx);
                 }
             });
             [typed, cx.observe(&text.editor, |pane, _, cx| pane.tell_location(cx))]
@@ -84,7 +100,7 @@ impl OpenFile {
         let (pane, window, own) = (cx.weak_entity(), window.window_handle(), path.to_owned());
         crate::watch::file(path, DISK_SETTLES, cx, move |cx| {
             let _ = window.update(cx, |_, window, cx| {
-                pane.update(cx, |pane, cx| pane.with_text(&own, cx, |text, cx| text.changed_on_disk(window, cx)))
+                pane.update(cx, |pane, cx| pane.with_text(&own, cx, |text, cx| text.follow_disk(window, cx)))
             });
         })
     }
@@ -191,7 +207,8 @@ impl TextFile {
             saved: text,
             form,
             dirty: false,
-            conflict: false,
+            on_disk: path.exists(),
+            trouble: None,
             preview: false,
             problems: (0, 0),
             debug,
@@ -212,11 +229,12 @@ impl TextFile {
         self.editor.read(cx).text().to_string()
     }
 
-    /// The text is the file's again.
+    /// Takes note of the text the file has on disk now.
     fn settled(&mut self, saved: String, cx: &mut App) {
-        self.saved = saved;
-        (self.dirty, self.conflict) = (false, false);
-        self.intelligence.tell(&self.rope(cx), true, cx);
+        let text = self.rope(cx);
+        self.dirty = text != saved.as_str();
+        (self.saved, self.on_disk, self.trouble) = (saved, true, None);
+        self.intelligence.tell(&text, !self.dirty, cx);
         self.refresh_changes(cx);
     }
 
@@ -227,32 +245,51 @@ impl TextFile {
         self.intelligence.tell(&text, false, cx);
     }
 
-    pub fn save(&mut self, cx: &mut App) -> Result<(), String> {
+    /// Writes the text to the file, whatever the file holds.
+    pub fn save(&mut self, cx: &mut App) {
         let text = self.value(cx);
-        let bytes = self.form.write(&text)?;
-        let write = || {
+        let write = |bytes| {
             if let Some(folder) = self.intelligence.path.parent() {
                 std::fs::create_dir_all(folder)?;
             }
             std::fs::write(&self.intelligence.path, bytes)
         };
-        write().map_err(|error| error.to_string())?;
-        self.settled(text, cx);
-        Ok(())
+        match self.form.write(&text).and_then(|bytes| write(bytes).map_err(|error| error.to_string())) {
+            Ok(()) => self.settled(text, cx),
+            Err(why) => self.trouble = Some(Trouble::Unwritten(why)),
+        }
     }
 
-    /// Follows a change on disk, unless it would take unsaved text away.
-    fn changed_on_disk(&mut self, window: &mut Window, cx: &mut App) {
+    /// Whether the user is in the middle of putting a character together, which nothing should disturb.
+    pub fn is_composing(&self, cx: &App) -> bool {
+        self.editor.read(cx).is_composing()
+    }
+
+    /// Takes in what changed on disk, together with text that is not saved yet, unless both changed the same lines.
+    pub fn follow_disk(&mut self, window: &mut Window, cx: &mut App) {
+        if !self.intelligence.path.exists() {
+            // The text stays, since what replaces a file may remove it first.
+            self.trouble = self.on_disk.then_some(Trouble::Gone);
+            return;
+        }
         let Ok((text, form)) = read(&self.intelligence.path) else { return };
         if text == self.saved {
             self.form = form;
+            self.trouble.take_if(|trouble| *trouble == Trouble::Gone);
             return;
         }
-        if self.dirty && text != self.value(cx) {
-            self.conflict = true;
+        if self.is_composing(cx) {
             return;
         }
-        self.take_disk(window, cx);
+        let own = if self.dirty { text::merge(&self.saved, &self.value(cx), &text) } else { Some(text.clone()) };
+        match own {
+            Some(own) => {
+                self.form = form;
+                self.replace(&own, window, cx);
+                self.settled(text, cx);
+            }
+            None => self.trouble = Some(Trouble::Conflict),
+        }
     }
 
     pub fn take_disk(&mut self, window: &mut Window, cx: &mut App) {
@@ -262,23 +299,10 @@ impl TextFile {
         self.settled(text, cx);
     }
 
-    /// Puts another text in, changing only the lines that differ, so the view and the cursor stay where they are.
+    /// Puts another text in, changing only what differs.
     pub fn replace(&self, new: &str, window: &mut Window, cx: &mut App) {
-        let (old, new) = (self.value(cx), self.form.lines(new.to_owned()));
-        let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-        while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
-            start -= 1;
-        }
-        let rest = (old.len() - start).min(new.len() - start);
-        let mut end = old.bytes().rev().zip(new.bytes().rev()).take(rest).take_while(|(a, b)| a == b).count();
-        while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
-            end -= 1;
-        }
-        if old == new {
-            return;
-        }
-        let (range, text) = (start..old.len() - end, new[start..new.len() - end].to_owned());
-        self.editor.update(cx, |editor, cx| super::edits::change(editor, vec![(range, text)], window, cx));
+        let changes = text::changes(&self.value(cx), &self.form.lines(new.to_owned()));
+        self.editor.update(cx, |editor, cx| super::edits::change(editor, changes, window, cx));
     }
 
     pub fn reveal(&self, line: u32, window: &mut Window, cx: &mut App) {

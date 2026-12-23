@@ -19,12 +19,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lsp_types::TextEdit;
 
-use self::file::{Content, OpenFile, TextFile};
+use self::file::{Content, OpenFile, TextFile, Trouble};
 pub use self::file::{editor_for, highlight_of, read, wraps};
 use crate::ui::{ask_which, icon_button, nothing};
 use crate::window::commands::*;
 use crate::window::config::Config;
-use crate::window::hub::{Hub, HubEvent, fail, request};
+use crate::window::hub::{Hub, HubEvent, request};
 use crate::window::text_scale::TextScale;
 
 pub struct EditorPane {
@@ -45,10 +45,15 @@ const MOST_HISTORY: usize = 100;
 /// A cursor that moves on within this time was nowhere.
 const STAYS: Duration = Duration::from_millis(100);
 
-/// Asks what becomes of unsaved text: whether to save it, or `None` to leave everything as it is.
+/// A user who pauses this long has written something worth keeping.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// Asks what becomes of text that could not be saved on its own: whether to write it whatever the file holds, or `None`
+/// to leave everything as it is.
 pub fn ask_to_save(files: &str, window: &mut Window, cx: &mut App) -> impl Future<Output = Option<bool>> + use<> {
-    let question = format!("Save the changes to {files}?");
-    let answer = ask_which(question, "They are lost otherwise.", &["Save", "Throw away"], window, cx);
+    let question = format!("Your changes to {files} are not saved");
+    let detail = "The file changed on disk too, is gone from there or cannot be written.";
+    let answer = ask_which(question, detail, &["Save anyway", "Throw away"], window, cx);
     async move { answer.await.map(|choice| choice == 0) }
 }
 
@@ -61,6 +66,13 @@ impl EditorPane {
             cx.on_focus(&focus, window, |this, window, cx| this.focus_text(window, cx)),
             cx.observe_global::<TextScale>(|_, cx| cx.notify()),
         ];
+        // However the pane goes, its texts are no longer what the files are about.
+        cx.on_release(|this, cx| {
+            for OpenFile { path, .. } in std::mem::take(&mut this.files) {
+                request(Request::LspText { path, text: None, saved: false }, cx);
+            }
+        })
+        .detach();
         let mut editor = Self {
             pane,
             files: Vec::new(),
@@ -182,40 +194,71 @@ impl EditorPane {
             text.editor.update(cx, |editor, cx| edits::change(editor, ranges, window, cx));
             text.changed(cx);
         });
+        self.save_soon(path, window, cx);
     }
 
-    pub fn has_unsaved(&self) -> bool {
-        self.files.iter().any(OpenFile::is_dirty)
+    /// The files whose text is not saved.
+    fn unsaved(&self) -> Vec<PathBuf> {
+        self.files.iter().filter(|file| file.is_dirty()).map(|file| file.path.clone()).collect()
     }
 
-    pub fn unsaved_names(&self) -> Vec<String> {
-        self.files.iter().filter(|file| file.is_dirty()).map(|file| name(&file.path)).collect()
+    /// Saves every file that can be, and names the others.
+    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<String> {
+        self.unsaved().iter().for_each(|path| self.save(path, window, cx));
+        self.unsaved().iter().map(|path| name(path)).collect()
     }
 
-    /// Saves every file, and says whether that worked.
-    pub fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let unsaved: Vec<PathBuf> =
-            self.files.iter().filter(|file| file.is_dirty()).map(|file| file.path.clone()).collect();
-        unsaved.iter().all(|path| self.save(path, cx))
+    /// Writes every file whatever it holds, and says whether that worked.
+    pub fn save_anyway(&mut self, cx: &mut Context<Self>) -> bool {
+        self.unsaved().iter().for_each(|path| self.with_text(path, cx, TextFile::save));
+        self.unsaved().is_empty()
     }
 
-    fn save(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
-        let mut saved = Ok(());
-        self.with_text(path, cx, |text, cx| saved = text.save(cx));
-        if let Err(error) = &saved {
-            fail(format!("{} is not saved: {error}", name(path)), cx);
-        }
-        saved.is_ok()
+    /// Saves a file once the user pauses.
+    fn save_soon(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.position(path).filter(|at| self.files[*at].is_dirty()) else { return };
+        let own = path.to_owned();
+        self.files[at].saving = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let composing =
+                    this.position(&own).and_then(|at| this.files[at].text()?.is_composing(cx).then_some(()));
+                if composing.is_some() { this.save_soon(&own, window, cx) } else { this.save(&own, window, cx) }
+            });
+        });
     }
 
-    fn save_shown(&mut self, cx: &mut Context<Self>) {
+    /// Saves a file with what changed on disk since, unless that is the user's to sort out.
+    fn save(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_text(path, cx, |text, cx| {
+            text.follow_disk(window, cx);
+            if text.dirty && !matches!(text.trouble, Some(Trouble::Conflict | Trouble::Gone)) {
+                text.save(cx);
+            }
+        });
+    }
+
+    fn save_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.files.get(self.active).map(|file| file.path.clone()) else { return };
+        self.save(&path, window, cx);
+        self.with_text(&path, cx, |text, cx| {
+            // Asked for, a file that is gone is written again.
+            if text.trouble == Some(Trouble::Gone) {
+                text.save(cx);
+            }
+        });
+    }
+
+    /// Does something about the trouble the shown file is in.
+    fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>, act: fn(&mut TextFile, &mut Window, &mut App)) {
         if let Some(path) = self.files.get(self.active).map(|file| file.path.clone()) {
-            self.save(&path, cx);
+            self.with_text(&path, cx, |text, cx| act(text, window, cx));
         }
     }
 
-    /// Closes a file, once the user has said what becomes of unsaved text.
+    /// Closes a file, once the user has said what becomes of text that cannot be saved.
     fn close(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(path, window, cx);
         if !self.position(path).is_some_and(|at| self.files[at].is_dirty()) {
             return self.forget(path, cx);
         }
@@ -224,7 +267,10 @@ impl EditorPane {
         cx.spawn(async move |this, cx| {
             let Some(save) = answer.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if !save || this.save(&path, cx) {
+                if save {
+                    this.with_text(&path, cx, TextFile::save);
+                }
+                if !save || !this.unsaved().contains(&path) {
                     this.forget(&path, cx);
                 }
             });
@@ -309,7 +355,7 @@ impl EditorPane {
     fn render_tab(&self, file: &OpenFile, active: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = SharedString::from(file.path.display().to_string());
         let (path, closed) = (file.path.clone(), file.path.clone());
-        let unsaved = file.is_dirty().then(|| {
+        let unsaved = file.text().is_some_and(|text| text.trouble.is_some()).then(|| {
             let dot = div().size(px(7.0)).rounded_full().bg(cx.theme().primary);
             dot.group_hover("file", |it| it.invisible())
         });
@@ -368,7 +414,24 @@ impl EditorPane {
             }))
     }
 
-    fn render_conflict(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Says why the shown file is not saved, with the ways out.
+    fn render_trouble(&self, trouble: &Trouble, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let words = match trouble {
+            Trouble::Conflict => "The file changed on disk where you changed it too.".to_owned(),
+            Trouble::Gone => "The file is gone from the disk.".to_owned(),
+            Trouble::Unwritten(why) => format!("Your changes are not saved: {why}."),
+        };
+        let button = |words: &'static str, act: fn(&mut TextFile, &mut Window, &mut App)| {
+            let button = Button::new(words).xsmall().label(words);
+            button.on_click(cx.listener(move |this, _, window, cx| this.settle(window, cx, act)))
+        };
+        let buttons = match trouble {
+            Trouble::Conflict => {
+                vec![button("Take the file's", TextFile::take_disk), button("Keep mine", |text, _, cx| text.save(cx))]
+            }
+            Trouble::Gone => vec![button("Write it again", |text, _, cx| text.save(cx))],
+            Trouble::Unwritten(_) => vec![button("Try again", |text, _, cx| text.save(cx))],
+        };
         h_flex()
             .flex_none()
             .px_3()
@@ -377,21 +440,8 @@ impl EditorPane {
             .bg(cx.theme().warning.opacity(0.14))
             .text_sm()
             .child(Icon::new(IconName::TriangleAlert).small().text_color(cx.theme().warning))
-            .child(div().flex_1().child("The file changed on disk, and your changes are not saved."))
-            .child(Button::new("theirs").xsmall().label("Take the file's").on_click(cx.listener(
-                |this, _, window, cx| {
-                    if let Some(text) = this.files.get_mut(this.active).and_then(OpenFile::text_mut) {
-                        text.take_disk(window, cx);
-                    }
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("mine")
-                    .xsmall()
-                    .label("Keep mine")
-                    .on_click(cx.listener(|this, _, _, cx| this.save_shown(cx))),
-            )
+            .child(div().flex_1().child(words))
+            .children(buttons)
     }
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -442,7 +492,8 @@ impl Focusable for EditorPane {
 
 impl Render for EditorPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let conflict = self.text().is_some_and(|text| text.conflict);
+        let trouble = self.text().and_then(|text| text.trouble.as_ref());
+        let trouble = trouble.map(|trouble| self.render_trouble(trouble, cx).into_any_element());
         v_flex()
             .size_full()
             .key_context(EDITOR)
@@ -456,7 +507,7 @@ impl Render for EditorPane {
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::send_to_agent))
-            .on_action(cx.listener(|this, _: &Save, _, cx| this.save_shown(cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save_shown(window, cx)))
             .on_action(cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)))
             .on_action(cx.listener(|this, _: &GoBack, window, cx| this.go(-1, window, cx)))
             .on_action(cx.listener(|this, _: &GoForward, window, cx| this.go(1, window, cx)))
@@ -472,7 +523,7 @@ impl Render for EditorPane {
                 }
             }))
             .child(self.render_bar(cx))
-            .children(conflict.then(|| self.render_conflict(cx)))
+            .children(trouble)
             .child(div().flex_1().min_h_0().child(self.render_content(cx)))
     }
 }

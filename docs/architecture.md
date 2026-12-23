@@ -54,6 +54,9 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 - **Agents hear where the user is, and nothing else.**
   A connection for an agent's pane gets only the place in the editor the user was in last in that session, once they stay there for a moment.
   The whole state goes to windows alone, since every agent would read it for nothing.
+- **The user and the agents share the disk.**
+  The editor saves a second after the last change, so agents read what the user sees, and takes in what agents change around text that is not saved yet, with the cursor and the view staying on their text.
+  It asks only where both changed the same lines, or where the file is gone or cannot be written.
 - **A file goes back as it came.**
   In Casterm a text's lines end with `\n`; its encoding, its mark and its line endings are its form, which it is written back in.
 
@@ -82,7 +85,8 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
-| How files keep their text: encodings and line endings | `lang/src/text.rs` |
+| How files keep their text, and what differs between two texts | `lang/src/text.rs` |
+| Saving, and what happens as a file changes on disk | `save` and `follow_disk` in `app/src/panes/editor` |
 | When a server has loaded, what it is told of files, and how it says what is wrong | `progress.rs`, `server.rs` and `problems.rs` in `lang/src/languages` |
 | What a project can run | `lang/src/runs.rs` |
 | Which agents are known, and how | `server/src/agents/rules.toml` |

@@ -10,7 +10,7 @@ It runs any agent CLI, shows which of them work and which wait for you, and work
 - **Terminals** on Ghostty's engine: kitty graphics and keyboard, 24-bit color, links to files and pages, search, and jumps between prompts.
 - **Sessions that stay.** Programs keep running without a window, through upgrades, and come back over their screens after a reboot, with agents picking up their conversations.
 - **Agents at a glance.** Claude Code, Codex, Castro, omp, pi, OpenCode, Gemini and more: what each does, and one key (⌘J) to the one that waits for you.
-- **An editor** with 25 language servers, which it finds or offers to install, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
+- **An editor** that saves on its own and works on a file together with your agents, with 25 language servers, which it finds or offers to install, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
 - **Git** like a desktop client: stage by file, hunk or line, and the history as a graph.
 - **Reviews** of what an agent changed, in one scroll: revert any change, line or file, and put it back. Agents can also ask before an edit, which you change where it stands before you accept it.
 - **A browser** agents can read and click in, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.

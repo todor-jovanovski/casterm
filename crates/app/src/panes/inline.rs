@@ -6,6 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use casterm_lang::text::differences;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::input::{
@@ -13,7 +14,6 @@ use gpui_kit::component::input::{
     SpacerProvider,
 };
 use gpui_kit::*;
-use similar::{Algorithm, DiffOp, capture_diff_slices};
 
 use super::editor::{editor_for, highlight_of, wraps};
 
@@ -150,19 +150,6 @@ impl Marks {
         // A file that is not there yet has no line, where an empty text has one.
         let old: Vec<&str> = if before.is_empty() { Vec::new() } else { before.split('\n').collect() };
         let new: Vec<&str> = now.split('\n').collect();
-        let mut spans: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-        for run in capture_diff_slices(Algorithm::Patience, &old, &new) {
-            if matches!(run, DiffOp::Equal { .. }) {
-                continue;
-            }
-            let (old, new) = (run.old_range(), run.new_range());
-            match spans.last_mut() {
-                Some(last) if last.0.end == old.start && last.1.end == new.start => {
-                    (last.0.end, last.1.end) = (old.end, new.end);
-                }
-                _ => spans.push((old, new)),
-            }
-        }
         let (mut highlighter, mut width) = (None, known.width.get());
         let mut gone = |rows: &Range<usize>| {
             if let Some(known) = known.changes.iter().find(|change| change.old == *rows) {
@@ -176,7 +163,7 @@ impl Marks {
             });
             (Rc::new(styled(highlighter, rows, cx)), Cell::new(rows.len()))
         };
-        let changes = spans.into_iter().map(|(old, new)| {
+        let changes = differences(&old, &new).into_iter().map(|(old, new)| {
             let (gone, height) = gone(&old);
             Change { old, new, gone, height }
         });

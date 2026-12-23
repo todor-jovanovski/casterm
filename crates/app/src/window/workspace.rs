@@ -179,7 +179,14 @@ impl Workspace {
         if let Some(folder) = self.folder.take().or_else(home) {
             request(Request::open_session(folder), cx);
         }
-        self.views.retain(|id, _| state.panes.contains_key(id));
+        self.views.retain(|id, view| {
+            let stays = state.panes.contains_key(id);
+            // Whoever closed it, what the user typed last is kept.
+            if let Some(editor) = view.as_a::<EditorPane>().filter(|_| !stays) {
+                editor.update(cx, |editor, cx| drop(editor.save_all(window, cx)));
+            }
+            stays
+        });
         self.focus_watches.retain(|id, _| state.panes.contains_key(id));
         if state.is_busy() && !self.ticking {
             self.spin(cx);
@@ -329,7 +336,7 @@ impl Workspace {
         }
     }
 
-    /// Closes a pane, a tab or a session, once the user has said what becomes of unsaved text in it.
+    /// Closes a pane, a tab or a session, once the user has said what becomes of text in it that cannot be saved.
     pub fn close(&mut self, closing: Request, window: &mut Window, cx: &mut Context<Self>) {
         let state = state(cx);
         let panes = match &closing {
@@ -345,8 +352,8 @@ impl Workspace {
         self.leave(window, cx, |cx| cx.quit());
     }
 
-    /// Quits or restarts, once the user has said what becomes of unsaved text. The daemon keeps every program, so
-    /// nothing else is lost.
+    /// Quits or restarts, once the user has said what becomes of text that cannot be saved. The daemon keeps every
+    /// program, so nothing else is lost.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>, act: fn(&mut App)) {
         let panes: Vec<PaneId> = self.views.keys().copied().collect();
         self.once_settled(&panes, window, cx, act);
@@ -360,16 +367,22 @@ impl Workspace {
         act: impl FnOnce(&mut App) + 'static,
     ) {
         let editors = panes.iter().filter_map(|pane| self.views.get(pane)?.as_a::<EditorPane>());
-        let unsaved: Vec<_> = editors.filter(|editor| editor.read(cx).has_unsaved()).collect();
+        let mut unsaved = Vec::new();
+        let editors: Vec<_> = editors
+            .filter(|editor| {
+                let left = editor.update(cx, |editor, cx| editor.save_all(window, cx));
+                unsaved.extend_from_slice(&left);
+                !left.is_empty()
+            })
+            .collect();
         if unsaved.is_empty() {
             return act(cx);
         }
-        let files = unsaved.iter().flat_map(|editor| editor.read(cx).unsaved_names()).collect::<Vec<_>>().join(", ");
-        let answer = crate::panes::editor::ask_to_save(&files, window, cx);
+        let answer = crate::panes::editor::ask_to_save(&unsaved.join(", "), window, cx);
         cx.spawn(async move |_, cx| {
             let Some(save) = answer.await else { return };
             cx.update(|cx| {
-                if !save || unsaved.iter().all(|editor| editor.update(cx, |editor, cx| editor.save_all(cx))) {
+                if !save || editors.iter().all(|editor| editor.update(cx, |editor, cx| editor.save_anyway(cx))) {
                     act(cx);
                 }
             });
