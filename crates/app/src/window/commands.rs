@@ -33,6 +33,8 @@ pub const TERMINAL: &str = "Terminal";
 pub const EDITOR: &str = "CodeEditor";
 pub const REVIEW: &str = "Review";
 pub const PROPOSAL: &str = "Proposal";
+/// Every key without ⌘ is the program's in a terminal, but for Ctrl+Tab.
+const BUT_TERMINAL: &str = "!Terminal";
 /// Where there is code that is not the user's alone.
 const CODE: &str = "CodeEditor || Diff";
 /// The panes that show changes. A chord that counts everywhere wins over all but the innermost context, so what takes the
@@ -79,10 +81,10 @@ commands! {
 
     Run "run" "Run…" None, ["cmd-r"];
     DebugRun "debug-run" "Debug…" None, ["cmd-shift-r"];
-    DebugContinue "debug-continue" "Continue" None, ["f9"];
-    DebugOver "debug-over" "Step over" None, ["f8"];
-    DebugInto "debug-into" "Step into" None, ["f7"];
-    DebugOut "debug-out" "Step out" None, ["shift-f8"];
+    DebugContinue "debug-continue" "Continue" Some(BUT_TERMINAL), ["f9"];
+    DebugOver "debug-over" "Step over" Some(BUT_TERMINAL), ["f8"];
+    DebugInto "debug-into" "Step into" Some(BUT_TERMINAL), ["f7"];
+    DebugOut "debug-out" "Step out" Some(BUT_TERMINAL), ["shift-f8"];
     DebugStop "debug-stop" "Stop debugging" None, ["cmd-f2"];
 
     Find "find" "Find in this pane" None, ["cmd-f"];
@@ -134,9 +136,26 @@ pub struct GoToTab(pub usize);
 #[action(namespace = casterm, no_json)]
 pub struct GoToSession(pub usize);
 
-/// Binds every command's chords and then the user's, which win.
+/// What the kit has keys do in the whole window: go to the next control or the one before, open a menu, and copy where
+/// Ctrl does that. In a terminal its program gets them.
+const KITS_KEYS: [&str; 4] = ["tab", "shift-tab", "shift-f10", "ctrl-c"];
+
+/// The kit's own bindings, as it left them.
+struct KitsBindings(Vec<KeyBinding>);
+
+impl Global for KitsBindings {}
+
+/// Binds every command's chords and then the user's, which win. It starts over each time, so a chord the user takes out
+/// of the settings goes.
 pub fn bind(config: &Config, cx: &mut App) {
-    let mut bindings = Vec::new();
+    if !cx.has_global::<KitsBindings>() {
+        let kits = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(KitsBindings(kits));
+    }
+    let mut bindings = cx.global::<KitsBindings>().0.clone();
+    for chord in KITS_KEYS {
+        bindings.extend(binding(chord, NoAction.boxed_clone(), Some(TERMINAL), cx));
+    }
     for command in COMMANDS {
         for chord in command.chords {
             bindings.extend(binding(chord, (command.action)(), command.context, cx));
@@ -151,6 +170,7 @@ pub fn bind(config: &Config, cx: &mut App) {
         let action = command.map_or_else(|| NoAction {}.boxed_clone(), |command| (command.action)());
         bindings.extend(binding(chord, action, command.and_then(|command| command.context), cx));
     }
+    cx.clear_key_bindings();
     cx.bind_keys(bindings);
 }
 

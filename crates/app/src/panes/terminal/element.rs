@@ -9,6 +9,7 @@ use casterm_term::{Cursor, CursorShape, Frame, Image, Line, Rgb, Run};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
+use super::typing::TextInput;
 use super::{TerminalView, shapes};
 use crate::window::config::Config;
 use crate::window::text_scale::TextScale;
@@ -103,7 +104,7 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) {
         let focus = self.view.read(cx).focus.clone();
-        window.handle_input(&focus, ElementInputHandler::new(prepared.grid, self.view.clone()), cx);
+        window.handle_input(&focus, TextInput(self.view.clone()), cx);
         TerminalView::listen(&self.view, &prepared.hitbox, window);
 
         let focused = focus.is_focused(window) && window.is_window_active();

@@ -30,6 +30,22 @@ pub struct MouseInput {
 
 impl Engine {
     pub fn encode_key(&mut self, press: &KeyPress) -> Result<Vec<u8>> {
+        let bytes = self.encode(press)?;
+        // The engine writes some keys as the escape codes of newer protocols though the program asked for none, and a
+        // shell takes those for text.
+        let code = bytes.starts_with(b"\x1b[27;") || bytes.starts_with(b"\x1b[") && bytes.ends_with(b"u");
+        if code && !self.asked_for_key_codes()? { Ok(as_always(press)) } else { Ok(bytes) }
+    }
+
+    /// Whether the program asked to tell apart keys that have always come as one, by the kitty protocol or xterm's
+    /// modifyOtherKeys, which the engine only shows by how it writes a key.
+    fn asked_for_key_codes(&mut self) -> Result<bool> {
+        let (key, mods, action) = (Key::Enter, Mods::ALT, Action::Press);
+        let alt_enter = self.encode(&KeyPress { key, mods, text: None, unshifted: None, action })?;
+        Ok(alt_enter != b"\x1b\r")
+    }
+
+    fn encode(&mut self, press: &KeyPress) -> Result<Vec<u8>> {
         let mut event = key::Event::new()?;
         event.set_action(press.action).set_key(press.key).set_mods(press.mods).set_utf8(press.text.clone());
         if let Some(unshifted) = press.unshifted {
@@ -82,6 +98,23 @@ impl Engine {
     }
 }
 
+/// What terminals have sent for a key since before there were protocols for it: nothing for most characters with Ctrl.
+fn as_always(press: &KeyPress) -> Vec<u8> {
+    let typed = press.text.as_deref().and_then(|text| text.bytes().next());
+    let code: &[u8] = match (press.key, typed) {
+        (Key::Enter, _) => b"\r",
+        (Key::Tab, _) if press.mods.contains(Mods::SHIFT) => b"\x1b[Z",
+        (Key::Tab, _) => b"\t",
+        (Key::Escape, _) => b"\x1b",
+        (_, Some(typed @ (b'@'..=b'_' | b'a'..=b'~'))) => &[typed & 0x1f],
+        // With the character above it, which has a code.
+        (_, Some(b'-')) => b"\x1f",
+        _ => return Vec::new(),
+    };
+    let escape: &[u8] = if press.mods.contains(Mods::ALT) { b"\x1b" } else { b"" };
+    [escape, code].concat()
+}
+
 /// A command line, or a word of one, that a shell reads back as exactly these words.
 pub fn shell_words(words: &[impl AsRef<str>]) -> String {
     let quoted = words.iter().map(AsRef::as_ref).map(|word: &str| {
@@ -115,6 +148,51 @@ mod tests {
         assert_eq!(engine.encode_key(&press(Key::ArrowUp, Mods::empty(), None)).unwrap(), b"\x1bOA");
         assert_eq!(engine.encode_key(&press(Key::C, Mods::CTRL, None)).unwrap(), b"\x03");
         assert_eq!(engine.encode_key(&press(Key::A, Mods::empty(), Some("a"))).unwrap(), b"a");
+    }
+
+    #[test]
+    fn programs_get_only_the_key_codes_they_asked_for() {
+        let press = |key, mods, text: Option<&str>| KeyPress {
+            key,
+            mods,
+            text: text.map(Into::into),
+            unshifted: text.and_then(|text| text.chars().next()).map(|it| it.to_ascii_lowercase()),
+            action: Action::Press,
+        };
+        let (ctrl, shift, alt) = (Mods::CTRL, Mods::SHIFT, Mods::ALT);
+        let ctrl_i = press(Key::I, ctrl, Some("i"));
+        let shift_enter = press(Key::Enter, shift, None);
+        let shift_tab = press(Key::Tab, shift, None);
+
+        let mut shell = engine();
+        let presses = [
+            (&ctrl_i, "\t"),
+            (&shift_enter, "\r"),
+            (&shift_tab, "\x1b[Z"),
+            (&press(Key::M, ctrl, Some("m")), "\r"),
+            (&press(Key::BracketLeft, ctrl, Some("[")), "\x1b"),
+            (&press(Key::Space, ctrl, Some(" ")), "\0"),
+            (&press(Key::Digit2, ctrl | shift, Some("@")), "\0"),
+            (&press(Key::Minus, ctrl, Some("-")), "\x1f"),
+            (&press(Key::Minus, ctrl | shift, Some("_")), "\x1f"),
+            (&press(Key::A, ctrl | shift, Some("A")), "\x01"),
+            (&press(Key::Tab, alt | shift, None), "\x1b\x1b[Z"),
+            (&press(Key::A, ctrl | alt | shift, Some("A")), "\x1b\x01"),
+            (&press(Key::Semicolon, ctrl, Some(";")), ""),
+        ];
+        for (press, sent) in presses {
+            assert_eq!(String::from_utf8(shell.encode_key(press).unwrap()).unwrap(), sent, "{press:?}");
+        }
+
+        let mut vim = engine();
+        vim.write(b"\x1b[>4;2m");
+        assert_eq!(vim.encode_key(&ctrl_i).unwrap(), b"\x1b[27;5;105~");
+        assert_eq!(vim.encode_key(&shift_enter).unwrap(), b"\x1b[27;2;13~");
+
+        let mut agent = engine();
+        agent.write(b"\x1b[>1u");
+        assert_eq!(agent.encode_key(&ctrl_i).unwrap(), b"\x1b[105;5u");
+        assert_eq!(agent.encode_key(&shift_tab).unwrap(), b"\x1b[9;2u");
     }
 
     #[test]

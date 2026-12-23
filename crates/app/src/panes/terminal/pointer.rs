@@ -156,7 +156,7 @@ impl TerminalView {
         } else if engine.full_screen() {
             // A pager that does not listen to the mouse scrolls with the arrows.
             let key = Keystroke { key: if up { "up" } else { "down" }.into(), ..Keystroke::default() };
-            let once = engine.encode_key(&keys::press(&key, KeyAction::Press, true)).unwrap_or_default();
+            let once = engine.encode_key(&keys::press(&key, false, KeyAction::Press, true)).unwrap_or_default();
             self.send(once.repeat(times));
         } else {
             engine.scroll(-rows as isize);

@@ -25,10 +25,15 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// Whether a key is the program's: ⌘ is Casterm's, and what is typed to find something is that field's.
+    fn takes(&self, key: &Keystroke, window: &Window) -> bool {
+        !key.modifiers.platform && self.composing.is_none() && self.focus.is_focused(window)
+    }
+
+    pub fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let option_as_alt = cx.global::<Config>().window.option_as_alt;
         let stroke = &event.keystroke;
-        if stroke.modifiers.platform || self.composing.is_some() {
+        if !self.takes(stroke, window) {
             return;
         }
         let Some(engine) = &mut self.engine else { return };
@@ -37,20 +42,21 @@ impl TerminalView {
             return;
         }
         let action = if event.is_held { KeyAction::Repeat } else { KeyAction::Press };
-        let bytes = engine.encode_key(&keys::press(stroke, action, option_as_alt)).unwrap_or_default();
+        let press = keys::press(stroke, window.modifiers().shift, action, option_as_alt);
+        let bytes = engine.encode_key(&press).unwrap_or_default();
         if !bytes.is_empty() {
             cx.stop_propagation();
             self.typed(bytes, cx);
         }
     }
 
-    pub fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let option_as_alt = cx.global::<Config>().window.option_as_alt;
-        if event.keystroke.modifiers.platform || self.composing.is_some() {
+        if !self.takes(&event.keystroke, window) {
             return;
         }
         let Some(engine) = self.engine.as_mut().filter(|engine| engine.reports_releases()) else { return };
-        let press = keys::press(&event.keystroke, KeyAction::Release, option_as_alt);
+        let press = keys::press(&event.keystroke, window.modifiers().shift, KeyAction::Release, option_as_alt);
         let bytes = engine.encode_key(&press).unwrap_or_default();
         self.send(bytes);
     }
@@ -93,33 +99,48 @@ fn save_picture(entry: &ClipboardEntry) -> Option<String> {
 
 /// The system's text input, which composes characters from several keys. The terminal's text is not its to change, so
 /// it is told of none.
-impl EntityInputHandler for TerminalView {
+pub struct TextInput(pub Entity<TerminalView>);
+
+impl TextInput {
+    fn compose(&self, text: Option<String>, cx: &mut App) {
+        self.0.update(cx, |view, cx| {
+            view.composing = text;
+            cx.notify();
+        });
+    }
+}
+
+impl InputHandler for TextInput {
+    /// A held key repeats, rather than offering its accents.
+    fn apple_press_and_hold_enabled(&mut self) -> bool {
+        false
+    }
+
     fn text_for_range(
         &mut self,
         _: Range<usize>,
         _: &mut Option<Range<usize>>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        _: &mut App,
     ) -> Option<String> {
         None
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<UTF16Selection> {
         Some(UTF16Selection { range: 0..0, reversed: false })
     }
 
-    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.composing.as_ref().map(|text| 0..text.encode_utf16().count())
+    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.0.read(cx).composing.as_ref().map(|text| 0..text.encode_utf16().count())
     }
 
-    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.composing = None;
-        cx.notify();
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
+        self.compose(None, cx);
     }
 
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.composing = None;
-        self.typed(text.as_bytes().to_vec(), cx);
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut App) {
+        self.compose(None, cx);
+        self.0.update(cx, |view, cx| view.typed(text.as_bytes().to_vec(), cx));
     }
 
     fn replace_and_mark_text_in_range(
@@ -128,29 +149,24 @@ impl EntityInputHandler for TerminalView {
         text: &str,
         _: Option<Range<usize>>,
         _: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        self.composing = Some(text.to_owned()).filter(|text| !text.is_empty());
-        cx.notify();
+        self.compose(Some(text.to_owned()).filter(|text| !text.is_empty()), cx);
     }
 
     /// Where the input method puts its candidates: at the cursor.
-    fn bounds_for_range(
-        &mut self,
-        _: Range<usize>,
-        element: Bounds<Pixels>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        let engine = self.engine.as_mut()?;
-        let (width, height) = engine.size().cell;
-        let cell = size(px(f32::from(width) / self.scale), px(f32::from(height) / self.scale));
-        let cursor = engine.frame().ok()?.cursor?;
-        let place = point(cell.width * f32::from(cursor.col), cell.height * f32::from(cursor.row));
-        Some(Bounds { origin: element.origin + place, size: cell })
+    fn bounds_for_range(&mut self, _: Range<usize>, _: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>> {
+        self.0.update(cx, |view, _| {
+            let engine = view.engine.as_mut()?;
+            let (width, height) = engine.size().cell;
+            let cell = size(px(f32::from(width) / view.scale), px(f32::from(height) / view.scale));
+            let cursor = engine.frame().ok()?.cursor?;
+            let place = point(cell.width * f32::from(cursor.col), cell.height * f32::from(cursor.row));
+            Some(Bounds { origin: view.grid.origin + place, size: cell })
+        })
     }
 
-    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut App) -> Option<usize> {
         None
     }
 }

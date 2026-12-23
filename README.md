@@ -43,6 +43,7 @@ You need Rust and Xcode's command line tools.
 | ⌘R, ⌘⇧R, F7 to F9 | Run, debug, and step |
 
 Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.
+In a terminal, every key without ⌘ is the program's, but for Ctrl+Tab.
 Panes, tabs and sessions move by dragging.
 
 ## For agents
