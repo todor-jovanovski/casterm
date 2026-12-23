@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
 use crate::ui::icon_button;
+use crate::window::commands::{BROWSER, Redo, SelectAll, Undo};
 use crate::window::hub::{fail, request};
 
 pub struct BrowserPane {
@@ -22,7 +23,7 @@ pub struct BrowserPane {
     title: String,
     loading: bool,
     focus: FocusHandle,
-    _address: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// What the page tells the pane.
@@ -33,7 +34,15 @@ enum News {
     NewWindow(String),
 }
 
+const BLANK: &str = "about:blank";
 const READ: &str = include_str!("browser.js");
+const EDIT: &str = r#"(key, shiftKey, command) => {
+  let at = document.activeElement || document.body;
+  while (at.contentDocument?.activeElement) at = at.contentDocument.activeElement;
+  const names = { key, code: `Key${key.toUpperCase()}`, keyCode: key.toUpperCase().charCodeAt() };
+  const how = { metaKey: true, shiftKey, bubbles: true, cancelable: true, composed: true };
+  if (at.dispatchEvent(new KeyboardEvent("keydown", { ...names, ...how }))) at.ownerDocument.execCommand(command);
+}"#;
 /// How long a click or typing may take to change the page before an agent reads it again.
 const SETTLES: Duration = Duration::from_millis(350);
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
@@ -83,6 +92,7 @@ impl BrowserPane {
             }
         });
         let focus = cx.focus_handle();
+        let focused = cx.on_focus(&focus, window, Self::focus_page);
         let mut browser = Self {
             pane,
             page,
@@ -91,13 +101,30 @@ impl BrowserPane {
             title: String::new(),
             loading: false,
             focus,
-            _address: entered,
+            _subscriptions: [entered, focused],
         };
         browser.go(&url, cx);
-        if url == "about:blank" {
-            browser.address.update(cx, |address, cx| address.focus(window, cx));
-        }
         browser
+    }
+
+    /// Gives the keyboard to the page, or to the address where there is no page yet.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.page {
+            Some(page) if self.url != BLANK => {
+                page.focus_handle(cx).focus(window, cx);
+                let _ = page.read(cx).focus();
+            }
+            _ => self.address.update(cx, |address, cx| address.focus(window, cx)),
+        }
+    }
+
+    /// Presses an editing key on the page, which may have its own way to undo or to select everything, and does what
+    /// browsers do when it has none. Cutting, copying and pasting come to a page as events anyway.
+    fn edit(&self, key: char, shift: bool, command: &str, window: &Window, cx: &mut App) {
+        let Some(page) = self.page.as_ref().filter(|page| page.focus_handle(cx).is_focused(window)) else { return };
+        let script = format!("({EDIT})({}, {shift}, {})", json!(key), json!(command));
+        let _ = page.read(cx).raw().evaluate_script(&script);
+        cx.stop_propagation();
     }
 
     pub fn go(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -274,11 +301,7 @@ fn act_script(reference: u32, text: Option<&str>, submit: bool) -> String {
 
 /// An address as people read it.
 fn shown(url: &str) -> String {
-    if url == "about:blank" {
-        String::new()
-    } else {
-        url.trim_start_matches("https://").trim_end_matches('/').to_owned()
-    }
+    if url == BLANK { String::new() } else { url.trim_start_matches("https://").trim_end_matches('/').to_owned() }
 }
 
 /// What someone typed, as an address or as a search for it.
@@ -312,7 +335,14 @@ impl Render for BrowserPane {
         let reload = if self.loading { IconName::LoaderCircle } else { IconName::RotateCw };
         v_flex()
             .size_full()
+            .key_context(BROWSER)
             .track_focus(&self.focus)
+            // Before the web view, which selects everything on every page.
+            .capture_action(cx.listener(|this, _: &Undo, window, cx| this.edit('z', false, "undo", window, cx)))
+            .capture_action(cx.listener(|this, _: &Redo, window, cx| this.edit('z', true, "redo", window, cx)))
+            .capture_action(
+                cx.listener(|this, _: &SelectAll, window, cx| this.edit('a', false, "selectAll", window, cx)),
+            )
             .child(
                 h_flex()
                     .flex_none()

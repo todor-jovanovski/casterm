@@ -44,8 +44,11 @@ pub const EDITOR: &str = "CodeEditor";
 pub const REVIEW: &str = "Review";
 pub const PROPOSAL: &str = "Proposal";
 pub const PALETTE: &str = "Palette";
+pub const BROWSER: &str = "Browser";
 /// Every key without ⌘ is the program's in a terminal, but for Ctrl+Tab.
 const BUT_TERMINAL: &str = "!Terminal";
+/// Where the kit binds no editing keys, since nothing of its own is typed into there.
+const NOT_THE_KITS: &str = "Terminal || Browser";
 /// Where there is code that is not the user's alone.
 const CODE: &str = "CodeEditor || Diff";
 /// The panes that show changes. A chord that counts everywhere wins over all but the innermost context, so what takes the
@@ -55,9 +58,12 @@ const CHANGES: &str = "Review || (Review > Diff) || Proposal || (Proposal > Inpu
 commands! {
     kits {
         Find "find" "Find in this pane" None, ["cmd-f"];
-        Copy "copy" "Copy" Some(TERMINAL), ["cmd-c"];
-        Paste "paste" "Paste" Some(TERMINAL), ["cmd-v"];
-        SelectAll "select-all" "Select all" Some(TERMINAL), ["cmd-a"];
+        Undo "undo" "Undo" Some(BROWSER), ["cmd-z"];
+        Redo "redo" "Redo" Some(BROWSER), ["cmd-shift-z"];
+        Cut "cut" "Cut" Some(BROWSER), ["cmd-x"];
+        Copy "copy" "Copy" Some(NOT_THE_KITS), ["cmd-c"];
+        Paste "paste" "Paste" Some(NOT_THE_KITS), ["cmd-v"];
+        SelectAll "select-all" "Select all" Some(NOT_THE_KITS), ["cmd-a"];
     }
 
     ShowPalette "palette" "Find action" None, ["cmd-k", "cmd-shift-a"];

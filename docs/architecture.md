@@ -31,6 +31,13 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   `Request` in `crates/proto` is the socket's messages, the command line's commands and the MCP tools; its doc comments are their help.
   A new capability is a variant and its handler.
   Agents carry the tools through every session, so their schemas are cut down to what an agent needs, and a test keeps them small.
+- **⌘ is Casterm's, and every other key goes to what the user types into.**
+  A terminal's program gets Tab, Escape and the function keys too; only Ctrl+Tab is Casterm's.
+  The kit has Tab move the focus in the whole window, so terminals and the palette take it back, and a click in the window's frame leaves the keyboard where it is.
+  A program that asked for no keyboard protocol gets what terminals have always sent, though the engine would send it the codes of newer ones, which a shell types out.
+- **A web page has the keys Casterm leaves.**
+  The menu bar comes before the page, so it holds only commands that count everywhere.
+  Undoing and selecting everything are offered to the page first, since an editor there has its own way with both.
 - **Answers about code are whole, or say what they wait for.**
   Language servers answer while they load, and then from half a project: that nothing uses a symbol, or that an import is its definition.
   So what agents ask waits until a server has loaded, and an answer that would take too long says what the server is doing instead.
@@ -82,6 +89,8 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | How sessions, tabs and panes move | `proto/src/arrange.rs`; opening and closing them with their programs, `server/src/workspace.rs` |
 | What a kind of pane shows | its module in `app/src/panes`, which `panes/mod.rs` lists |
 | A command, its chord and its title | a line in `app/src/window/commands.rs`, and what it does in `workspace.rs` or the pane it is for |
+| The menu bar | `app/src/window/menus.rs`, which says what may be in it |
+| What a key sends to a program | `app/src/panes/terminal/keys.rs` for what was pressed, `term/src/input.rs` for its bytes |
 | What the palette finds | `app/src/window/palette/items.rs` |
 | How things look | `app/src/window/theme.rs`, palettes in `themes.toml`, and rows and buttons in `app/src/ui.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
