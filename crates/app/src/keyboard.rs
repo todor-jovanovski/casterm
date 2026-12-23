@@ -1,4 +1,5 @@
-//! What the keys of a US keyboard type, after which the window names its keys whatever the user's layout.
+//! What the keys of a US keyboard type. The window names keys by it for a layout without Latin letters too, such as the
+//! Macedonian one.
 
 /// The keys that are no letters, without Shift and with it.
 const PLAIN: &str = "`1234567890-=[]\\;',./";
