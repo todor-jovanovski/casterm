@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::commands::*;
 use super::hub::{Hub, HubEvent};
 use super::palette::{self, Mode};
+use super::remote::Pairing;
 use super::text_scale::TextScale;
 use super::theme::ActiveTones;
 use super::tiles::{Resizing, SplitBounds};
@@ -21,6 +22,7 @@ pub struct Workspace {
     pub hub: Entity<Hub>,
     views: HashMap<PaneId, PaneView>,
     pub palette: Option<Entity<palette::Palette>>,
+    pub pairing: Option<Pairing>,
     pub sidebar: bool,
     pub resizing: Option<Resizing>,
     pub splits: SplitBounds,
@@ -55,6 +57,7 @@ impl Workspace {
             hub,
             views: HashMap::new(),
             palette: None,
+            pairing: None,
             sidebar: true,
             resizing: None,
             splits: SplitBounds::default(),
@@ -429,6 +432,7 @@ impl Workspace {
             BiggerText => |_this, _window, cx| TextScale::change(1, cx);
             SmallerText => |_this, _window, cx| TextScale::change(-1, cx);
             ResetText => |_this, _window, cx| TextScale::reset(cx);
+            ToggleRemote => |this, _window, cx| this.show_remote(cx);
             Settings => |this, _window, cx| this.open_settings(cx);
             Minimize => |_this, window, _cx| window.minimize_window();
         }
@@ -506,7 +510,8 @@ impl Render for Workspace {
                         .child(status_bar),
                 ),
             )
-            // Deferred, so it is drawn over web pages too.
+            // Deferred, so they are drawn over web pages too.
+            .children(self.render_remote(cx).map(|card| deferred(card).with_priority(1)))
             .children(self.palette.clone().map(|palette| deferred(palette).with_priority(1)))
     }
 }

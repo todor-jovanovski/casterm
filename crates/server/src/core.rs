@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use crate::agents::Agents;
 use crate::config::Config;
 use crate::pty::FromProgram;
+use crate::remote::Remote;
 use crate::terminals::{Terminal, Viewer};
 use crate::waits::Wait;
 
@@ -29,7 +30,8 @@ pub(crate) enum Message {
     View(PaneId, Viewer, oneshot::Sender<Result<Sender<Vec<u8>>, String>>),
     Unview(PaneId, u64),
     Resize(PaneId, u16, u16, (u16, u16)),
-    Focus(PaneId, bool),
+    /// The user looks at a pane in one of its viewers, or no longer does.
+    Focus(PaneId, u64, bool),
     /// What a pane's program wrote or how it ended, with the run it was, since a pane's program can start again.
     Program(PaneId, u64, FromProgram),
     /// Work done elsewhere that ends on the core's thread.
@@ -62,6 +64,7 @@ pub(crate) struct Core {
     pub waits: Vec<Wait>,
     pub languages: Languages,
     pub debugger: Debugger,
+    pub remote: Option<Remote>,
     subscribers: Vec<Subscriber>,
     asked: HashMap<u64, Answer>,
     last_ask: u64,
@@ -94,6 +97,7 @@ impl Core {
             waits: Vec::new(),
             languages,
             debugger,
+            remote: None,
             subscribers: Vec::new(),
             asked: HashMap::new(),
             last_ask: 0,
@@ -154,7 +158,7 @@ impl Core {
                     terminal.resize(cols, rows, cell);
                 }
             }
-            Message::Focus(pane, focused) => self.pane_focused(pane, focused),
+            Message::Focus(pane, viewer, focused) => self.pane_focused(pane, viewer, focused),
             Message::Program(pane, run, from) => self.from_program(pane, run, from),
             Message::Then(then) => then(self),
         }
@@ -263,6 +267,12 @@ impl Core {
     }
 
     fn answer(&mut self, request: Request) -> Now {
+        let request = match request {
+            Request::RemoteOn { bind } => return Now::Later(self.remote(Some(true), bind)),
+            Request::RemoteOff => return Now::Later(self.remote(Some(false), None)),
+            Request::Remote => return Now::Later(self.remote(None, None)),
+            request => request,
+        };
         let request = match self.about_code(request) {
             Ok(work) => return Now::Later(work),
             Err(request) => request,

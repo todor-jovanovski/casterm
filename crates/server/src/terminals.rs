@@ -29,8 +29,6 @@ pub(crate) struct Terminal {
     reports: bool,
     title: String,
     progress: bool,
-    /// Whether a window that has the user shows it.
-    pub focused: bool,
     command_started: Option<Instant>,
     /// Whether an agent that worked looked idle at the last check, which one more confirms.
     settling: bool,
@@ -44,6 +42,8 @@ pub(crate) struct Viewer {
     pub queued: Arc<AtomicUsize>,
     pub format: SnapshotFormat,
     pub behind: bool,
+    /// Whether the user looks at the terminal there.
+    pub focused: bool,
 }
 
 /// A viewer this far behind gets the screen as it is, once it has caught up, instead of everything it missed.
@@ -69,7 +69,6 @@ impl Terminal {
             reports: false,
             title: String::new(),
             progress: false,
-            focused: false,
             command_started: None,
             settling: false,
             unsaved: false,
@@ -114,9 +113,11 @@ impl Terminal {
 
     pub fn remove_viewer(&mut self, id: u64) {
         self.viewers.retain(|viewer| viewer.id != id);
-        if self.viewers.is_empty() {
-            self.focused = false;
-        }
+    }
+
+    /// Whether the user looks at it anywhere.
+    fn focused(&self) -> bool {
+        self.viewers.iter().any(|viewer| viewer.focused)
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell: (u16, u16)) {
@@ -187,11 +188,10 @@ impl Core {
     pub(crate) fn restart(&mut self, pane: PaneId) -> Result<()> {
         let old = self.terminals.remove(&pane).context("no such terminal")?;
         old.pty.hang_up();
-        let Terminal { engine, viewers, focused, .. } = old;
+        let Terminal { engine, viewers, .. } = old;
         self.start_terminal(pane, Some(engine))?;
         if let Some(terminal) = self.terminals.get_mut(&pane) {
             terminal.viewers = viewers;
-            terminal.focused = focused;
             terminal.clear();
         }
         if let Some(pane) = self.state.panes.get_mut(&pane) {
@@ -291,7 +291,7 @@ impl Core {
             }
             Effect::Clipboard(text) => self.tell(&Event::Clipboard { text }),
             Effect::Notification { title, body } => {
-                if !terminal.focused {
+                if !terminal.focused() {
                     self.notify(Some(id), title, body);
                 }
             }
@@ -309,7 +309,7 @@ impl Core {
             Effect::CommandStarted => terminal.command_started = Some(Instant::now()),
             Effect::CommandEnded(code) => {
                 let took = terminal.command_started.take().map(|started| started.elapsed());
-                if !terminal.focused && took.is_some_and(|took| took > LONG_COMMAND) {
+                if !terminal.focused() && took.is_some_and(|took| took > LONG_COMMAND) {
                     let title = self.state.panes.get(&id).map(|pane| pane.title.clone()).unwrap_or_default();
                     let body = match code {
                         Some(0) | None => "Finished".to_owned(),
@@ -365,7 +365,7 @@ impl Core {
 
     /// Moves an agent to a state, telling the user when it wants them and they are elsewhere.
     fn agent_is(&mut self, id: PaneId, state: AgentState) {
-        let focused = self.terminals.get(&id).is_some_and(|terminal| terminal.focused);
+        let focused = self.terminals.get(&id).is_some_and(|terminal| terminal.focused());
         let Some(pane) = self.state.panes.get_mut(&id) else { return };
         let Some(agent) = pane.agent.as_mut() else { return };
         // News the user sees as it happens is no news.
@@ -479,10 +479,9 @@ impl Core {
     }
 
     /// The user is in a pane, or left it: its agent's news is seen.
-    pub(crate) fn pane_focused(&mut self, id: PaneId, focused: bool) {
-        if let Some(terminal) = self.terminals.get_mut(&id) {
-            terminal.focused = focused;
-        }
+    pub(crate) fn pane_focused(&mut self, id: PaneId, viewer: u64, focused: bool) {
+        let viewers = self.terminals.get_mut(&id).into_iter().flat_map(|terminal| &mut terminal.viewers);
+        viewers.filter(|it| it.id == viewer).for_each(|it| it.focused = focused);
         let Some(agent) = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()) else { return };
         if focused && matches!(agent.state, AgentState::Done | AgentState::Failed) {
             agent.state = AgentState::Idle;

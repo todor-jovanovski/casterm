@@ -9,6 +9,7 @@ mod core;
 mod papers;
 mod persist;
 mod pty;
+mod remote;
 mod runs;
 mod socket;
 mod terminals;
@@ -44,6 +45,14 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
     write_shell_integration()?;
     let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load())?;
     core.restore(handover.as_deref());
+    if core.config.remote.on {
+        let starting = core.remote(Some(true), None);
+        runtime.spawn(async move {
+            if let Err(error) = starting.await {
+                eprintln!("remote control does not start: {error:#}");
+            }
+        });
+    }
     runtime.spawn(socket::accept(listener, messages));
     core.run(&received);
     let _ = std::fs::remove_file(paths::socket());

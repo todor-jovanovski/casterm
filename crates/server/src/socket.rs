@@ -57,11 +57,49 @@ pub(crate) async fn accept(listener: UnixListener, core: Sender<Message>) {
     }
 }
 
+/// A client of any transport: its requests, whose answers and events come back as replies.
+pub(crate) struct Client {
+    id: u64,
+    core: Sender<Message>,
+    replies: UnboundedSender<Reply>,
+}
+
+impl Client {
+    pub fn new(core: Sender<Message>, replies: UnboundedSender<Reply>) -> Self {
+        Self { id: CLIENTS.fetch_add(1, Ordering::Relaxed), core, replies }
+    }
+
+    pub async fn take(&self, Envelope { id, request }: Envelope) -> Result<()> {
+        let replies = self.replies.clone();
+        if let Request::Subscribe { window } = request {
+            let (events, mut told) = unbounded_channel();
+            to_core(&self.core, Message::Subscribe(Subscriber { id: self.id, events, window })).await?;
+            let _ = replies.send(Reply::Result { id, result: Value::Null });
+            tokio::spawn(async move {
+                while let Some(event) = told.recv().await {
+                    if replies.send(Reply::Event { event: Box::new(event) }).is_err() {
+                        break;
+                    }
+                }
+            });
+            return Ok(());
+        }
+        let (answer, answered) = oneshot::channel();
+        to_core(&self.core, Message::Request(request, answer)).await?;
+        tokio::spawn(async move { replies.send(reply(id, answered.await)) });
+        Ok(())
+    }
+
+    pub async fn leave(self) {
+        let _ = to_core(&self.core, Message::Unsubscribe(self.id)).await;
+    }
+}
+
 async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let (replies, mut to_write) = unbounded_channel::<Reply>();
-    let id = CLIENTS.fetch_add(1, Ordering::Relaxed);
+    let client = Client::new(core.clone(), replies);
     let mut line = String::new();
     loop {
         tokio::select! {
@@ -82,42 +120,22 @@ async fn serve(stream: UnixStream, core: Sender<Message>) -> Result<()> {
                         continue;
                     }
                 };
-                match envelope.request {
-                    Request::Attach { pane, format } => {
-                        return attach(pane, format, envelope.id, read, write, core).await;
-                    }
-                    Request::Subscribe { window } => {
-                        let (events, mut told) = unbounded_channel();
-                        to_core(&core, Message::Subscribe(Subscriber { id, events, window })).await?;
-                        let forward = replies.clone();
-                        tokio::spawn(async move {
-                            while let Some(event) = told.recv().await {
-                                if forward.send(Reply::Event { event: Box::new(event) }).is_err() {
-                                    break;
-                                }
-                            }
-                        });
-                        let _ = replies.send(Reply::Result { id: envelope.id, result: Value::Null });
-                    }
-                    request => {
-                        let (answer, answered) = oneshot::channel();
-                        to_core(&core, Message::Request(request, answer)).await?;
-                        let replies = replies.clone();
-                        tokio::spawn(async move { replies.send(reply(envelope.id, answered.await)) });
-                    }
+                if let Request::Attach { pane, format } = envelope.request {
+                    return attach(pane, format, envelope.id, read, write, core).await;
                 }
+                client.take(envelope).await?;
             }
         }
     }
-    to_core(&core, Message::Unsubscribe(id)).await?;
+    client.leave().await;
     Ok(())
 }
 
-pub(crate) async fn to_core(core: &Sender<Message>, message: Message) -> Result<()> {
+async fn to_core(core: &Sender<Message>, message: Message) -> Result<()> {
     core.send_async(message).await.map_err(|_| anyhow!("the daemon is ending"))
 }
 
-pub(crate) fn reply(id: u64, answer: Result<Result<Value, String>, oneshot::error::RecvError>) -> Reply {
+fn reply(id: u64, answer: Result<Result<Value, String>, oneshot::error::RecvError>) -> Reply {
     match answer {
         Ok(Ok(result)) => Reply::Result { id, result },
         Ok(Err(error)) => Reply::Error { id, error },
@@ -147,7 +165,7 @@ impl View {
         let (frames, to_client): (UnboundedSender<Vec<u8>>, _) = unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let (answer, answered) = oneshot::channel();
-        let viewer = Viewer { id, frames, queued: queued.clone(), format, behind: false };
+        let viewer = Viewer { id, frames, queued: queued.clone(), format, behind: false, focused: false };
         to_core(&core, Message::View(pane, viewer, answer)).await.map_err(|error| error.to_string())?;
         let input = answered.await.map_err(|_| "the daemon is ending")??;
         Ok(Self { pane, id, frames: to_client, queued, input, core })
@@ -165,7 +183,7 @@ impl View {
             Frame::Size { cols, rows, cell } => {
                 to_core(&self.core, Message::Resize(self.pane, cols, rows, cell)).await?;
             }
-            Frame::Focus(focused) => to_core(&self.core, Message::Focus(self.pane, focused)).await?,
+            Frame::Focus(focused) => to_core(&self.core, Message::Focus(self.pane, self.id, focused)).await?,
             Frame::Snapshot(_) | Frame::Output(_) | Frame::Exited(_) => {}
         }
         Ok(())

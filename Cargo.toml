@@ -35,6 +35,7 @@ lsp-types = "0.97"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 notify = "8"
 portable-pty = "0.9"
+qrcode = { version = "0.14", default-features = false }
 regex = "1"
 resvg = "0.45"
 ropey = { version = "2.0.0-beta.1" }

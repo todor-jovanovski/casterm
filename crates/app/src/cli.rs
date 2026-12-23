@@ -95,7 +95,31 @@ fn print(answer: &Value) -> Result<()> {
                 None => writeln!(out, "{value}")?,
             }
         }
+        value if value["code"].is_array() => {
+            let rows: Vec<&str> = value["code"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            writeln!(out, "{}\n{}", qr_code(&rows), value["url"].as_str().unwrap_or_default())?;
+        }
         value => writeln!(out, "{}", serde_json::to_string_pretty(value)?)?,
     }
     Ok(())
+}
+
+/// A code to point a phone at, two of its rows to a line, light on dark so every terminal shows it right.
+fn qr_code(rows: &[&str]) -> String {
+    let width = rows.first().map_or(0, |row| row.len());
+    let light = |row: Option<&&str>, col: usize| row.is_none_or(|row| row.as_bytes().get(col) != Some(&b'1'));
+    let edge = format!("\x1b[30;107m{}\x1b[0m", " ".repeat(width + 4));
+    let line = |pair: &[&str]| {
+        let cells: String = (0..width)
+            .map(|col| match (light(pair.first(), col), light(pair.get(1), col)) {
+                (true, true) => ' ',
+                (true, false) => '▄',
+                (false, true) => '▀',
+                (false, false) => '█',
+            })
+            .collect();
+        format!("\x1b[30;107m  {cells}  \x1b[0m")
+    };
+    let lines: Vec<String> = rows.chunks(2).map(line).collect();
+    format!("{edge}\n{}\n{edge}", lines.join("\n"))
 }

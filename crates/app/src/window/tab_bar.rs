@@ -92,6 +92,14 @@ impl Workspace {
                     .on_click(cx.listener(|this, _, _, cx| this.go_to_waiting(cx)))
             }))
             .child(
+                Button::new("remote")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Smartphone))
+                    .tooltip("Casterm on your phone")
+                    .on_click(cx.listener(|this, _, _, cx| this.show_remote(cx))),
+            )
+            .child(
                 Button::new("palette")
                     .ghost()
                     .small()

@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#131110">
+<title>Casterm</title>
+<link rel="stylesheet" href="xterm.css">
+<style>
+  :root { --base: #131110; --surface: #1a1715; --raised: #24201d; --border: #2f2a26; --text: #ece6de; --muted: #9b9085;
+    --accent: #ff8a3d; --blocked: #f2b85f; --failed: #f2685c; --done: #a3c46c; --working: #82aee6; --idle: #665d54; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: var(--base); color: var(--text); overflow: hidden;
+    font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+  header h1 { flex: 1; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 12px; }
+  button:active { border-color: var(--accent); }
+  main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 14px; }
+  h2 { margin: 18px 6px 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+  .row { display: flex; align-items: center; gap: 10px; width: 100%; margin: 6px 0; padding: 12px; text-align: left;
+    background: var(--surface); border-radius: 12px; }
+  .row > div { flex: 1; min-width: 0; }
+  .row b, .row span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .row span { color: var(--muted); font-size: 13px; font-weight: 400; }
+  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--idle); }
+  .blocked { background: var(--blocked); } .failed { background: var(--failed); } .done { background: var(--done); }
+  .working { background: var(--working); animation: pulse 1.4s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  #screen { flex: 1; min-height: 0; overflow: auto; padding: 0 6px; }
+  #keys { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
+  #keys button { flex: none; padding: 7px 11px; font-size: 13px; }
+  form { display: flex; gap: 8px; padding: 8px 10px 10px; }
+  textarea { flex: 1; resize: none; font: 16px/1.35 inherit; font-family: inherit; color: var(--text); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; outline: none; max-height: 130px; }
+  textarea:focus { border-color: var(--accent); }
+  form button { background: var(--accent); color: var(--base); border: 0; font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><button id="back" hidden>‹</button><h1 id="title">Casterm</h1><button id="fit" hidden>Fit</button></header>
+<main id="list"></main>
+<div id="screen" hidden></div>
+<div id="keys" hidden></div>
+<form id="form" hidden><textarea id="input" rows="1" placeholder="Type to the program" autocapitalize="sentences"></textarea><button>Send</button></form>
+<script src="xterm.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+// The key comes in the address once, and stays with this browser; it never reaches the server's log from after the #.
+if (location.hash.length > 1) {
+  localStorage.key = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);
+}
+const socket = (path) =>
+  new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/${path}`, ["casterm", localStorage.key || "none"]);
+
+let state = null, control = null, view = null, last = 0;
+
+function connect() {
+  control = socket("control");
+  control.onopen = () => control.send(JSON.stringify({ id: ++last, method: "subscribe", params: { window: false } }));
+  control.onmessage = ({ data }) => {
+    const reply = JSON.parse(data);
+    if (reply.event?.type === "state") { state = reply.event.data; show(); }
+  };
+  control.onclose = (event) => {
+    if (event.code === 4001) return say("This link is no longer valid. Open Casterm's remote link again.");
+    if (!state) say("Connecting…");
+    setTimeout(connect, 1500);
+  };
+}
+const ask = (method, params) => control.send(JSON.stringify({ id: ++last, method, params }));
+const say = (words) => { $("list").textContent = words; };
+
+const element = (tag, options = {}, ...children) => {
+  const made = Object.assign(document.createElement(tag), options);
+  made.append(...children);
+  return made;
+};
+
+function row(pane, detail) {
+  const agent = pane.agent;
+  const dot = element("i", { className: `dot ${agent?.state ?? ""}` });
+  const title = agent ? `${agent.name} · ${pane.title}` : pane.title;
+  const words = element("div", {}, element("b", { textContent: title }), element("span", { textContent: detail }));
+  return element("button", { className: "row", onclick: () => open(pane.id) }, dot, words);
+}
+
+const words = { blocked: "waits for you", done: "done", failed: "failed", working: "working", idle: "idle" };
+
+function show() {
+  if (view) {
+    const pane = state.panes.find((pane) => pane.id === view.pane);
+    if (!pane) return close();
+    $("title").textContent = pane.title;
+    return;
+  }
+  const list = $("list");
+  const panes = new Map(state.panes.map((pane) => [pane.id, pane]));
+  const ids = (layout) => (typeof layout === "number" ? [layout] : layout.children.flatMap(ids));
+  const waits = (pane) => ["blocked", "done", "failed"].includes(pane.agent?.state);
+  const waiting = state.panes.filter(waits);
+  list.replaceChildren();
+  if (waiting.length) {
+    list.append(element("h2", { textContent: "Waiting for you" }));
+    for (const pane of waiting) list.append(row(pane, pane.agent.message ?? words[pane.agent.state]));
+  }
+  for (const session of state.sessions) {
+    const own = session.tabs.flatMap((tab) => ids(tab.layout)).map((id) => panes.get(id)).filter((pane) => pane?.content.kind === "terminal");
+    if (!own.length) continue;
+    list.append(element("h2", { textContent: session.branch ? `${session.name} · ${session.branch}` : session.name }));
+    for (const pane of own) list.append(row(pane, pane.agent ? pane.agent.message ?? words[pane.agent.state] : pane.cwd));
+  }
+  list.append(element("h2", { textContent: "New" }), element("button", {
+    className: "row", textContent: "Start an agent",
+    onclick: () => {
+      const prompt = window.prompt("What should it do?");
+      if (prompt) ask("new-agent", { prompt, background: true });
+    },
+  }));
+}
+
+const frame = (tag, body) => {
+  const bytes = new Uint8Array(5 + body.length);
+  bytes[0] = tag;
+  new DataView(bytes.buffer).setUint32(1, body.length, true);
+  bytes.set(body, 5);
+  return bytes;
+};
+const type = (text) => view?.socket.send(frame(4, new TextEncoder().encode(text)));
+
+function open(pane) {
+  const terminal = new Terminal({
+    fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12, scrollback: 5000, disableStdin: true, allowProposedApi: true,
+    theme: { background: "#131110", foreground: "#ece6de", cursor: "#ff8a3d", black: "#24201d", red: "#f2685c", green: "#a3c46c",
+      yellow: "#f2b85f", blue: "#82aee6", magenta: "#cc98dc", cyan: "#74c7b5", white: "#ece6de", brightBlack: "#665d54" },
+  });
+  const stream = socket(`pane/${pane}`);
+  stream.binaryType = "arraybuffer";
+  view = { pane, terminal, socket: stream, cols: 80 };
+  for (const id of ["back", "fit", "screen", "keys", "form"]) $(id).hidden = false;
+  $("list").hidden = true;
+  $("screen").replaceChildren();
+  terminal.open($("screen"));
+  stream.onopen = () => stream.send(frame(5, new Uint8Array([1])));
+  stream.onmessage = ({ data }) => {
+    const bytes = new Uint8Array(data);
+    const body = bytes.subarray(5);
+    if (bytes[0] === 0) { terminal.reset(); terminal.write(body); }
+    if (bytes[0] === 1) terminal.write(body);
+    if (bytes[0] === 2) {
+      const size = new DataView(data, 5);
+      view.cols = size.getUint16(0, true);
+      terminal.resize(view.cols, size.getUint16(2, true));
+      scale();
+    }
+  };
+  stream.onclose = () => view?.socket === stream && close();
+  show();
+}
+
+// Makes the desktop's columns as wide as this screen, down to what can still be read.
+function scale() {
+  const fits = ($("screen").clientWidth - 14) / view.cols / 0.602;
+  view.terminal.options.fontSize = Math.max(7, Math.min(14, fits));
+}
+
+function close() {
+  const { socket: stream, terminal } = view;
+  view = null;
+  stream.close();
+  terminal.dispose();
+  for (const id of ["back", "fit", "screen", "keys", "form"]) $(id).hidden = true;
+  $("list").hidden = false;
+  $("title").textContent = "Casterm";
+  show();
+}
+
+$("back").onclick = close;
+// Gives the program this screen's size; the desktop takes its own back as it is used again.
+$("fit").onclick = () => {
+  const cols = Math.floor(($("screen").clientWidth - 14) / (12 * 0.602));
+  const rows = Math.floor($("screen").clientHeight / (12 * 1.2));
+  const size = new DataView(new ArrayBuffer(8));
+  size.setUint16(0, cols, true);
+  size.setUint16(2, rows, true);
+  view.socket.send(frame(2, new Uint8Array(size.buffer)));
+};
+$("form").onsubmit = (event) => {
+  event.preventDefault();
+  const text = $("input").value;
+  // As a paste, so lines in it are not entered one by one.
+  if (text) ask("send", { pane: view.pane, text, enter: true });
+  else type("\r");
+  $("input").value = "";
+  $("input").style.height = "";
+};
+$("input").oninput = () => {
+  $("input").style.height = "";
+  $("input").style.height = `${$("input").scrollHeight + 2}px`;
+};
+for (const [name, bytes] of [["esc", "\x1b"], ["enter", "\r"], ["↑", "\x1b[A"], ["↓", "\x1b[B"], ["1", "1"], ["2", "2"], ["3", "3"],
+  ["y", "y"], ["n", "n"], ["tab", "\t"], ["⇧tab", "\x1b[Z"], ["^C", "\x03"], ["^D", "\x04"]]) {
+  $("keys").append(element("button", { textContent: name, onclick: () => type(bytes) }));
+}
+addEventListener("resize", () => view && scale());
+connect();
+</script>
+</body>
+</html>

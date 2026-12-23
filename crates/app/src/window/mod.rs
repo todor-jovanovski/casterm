@@ -4,6 +4,7 @@ pub mod commands;
 pub mod config;
 pub mod hub;
 mod palette;
+mod remote;
 mod sidebar;
 mod status_bar;
 mod tab_bar;
