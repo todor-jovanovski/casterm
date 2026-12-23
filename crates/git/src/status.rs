@@ -1,5 +1,7 @@
 //! What changed in a checkout and where its branch stands.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 
 use crate::Repo;
@@ -76,6 +78,13 @@ impl Repo {
         Ok(status)
     }
 
+    /// How many lines were added to each file since the last commit, and how many were removed, staged or not.
+    pub fn counts(&self) -> HashMap<String, (usize, usize)> {
+        // Before the first commit there is nothing to count from.
+        let counts = self.run(&["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "HEAD"]);
+        counts.map(|counts| parse_counts(&counts)).unwrap_or_default()
+    }
+
     fn operation(&self) -> Option<Operation> {
         let (_, git) = crate::git_folder(&self.root)?;
         [
@@ -100,6 +109,16 @@ impl Repo {
         };
         self.run(&[command, if abort { "--abort" } else { "--continue" }]).map(drop)
     }
+}
+
+fn parse_counts(output: &str) -> HashMap<String, (usize, usize)> {
+    let count = |line: &str| {
+        let mut parts = line.splitn(3, '\t');
+        // A picture has no lines, and dashes for their number.
+        let (added, removed) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+        Some((parts.next()?.to_owned(), (added, removed)))
+    };
+    output.split('\0').filter_map(count).collect()
 }
 
 fn parse(output: &str) -> Status {
@@ -161,6 +180,14 @@ fn parse(output: &str) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_read_every_file_with_lines() {
+        let files = ["12\t3\tsrc/a b.rs", "-\t-\tlogo.png", "0\t7\tREADME.md", ""];
+        let counts = parse_counts(&files.join("\0"));
+        let expected = [("README.md".to_owned(), (0, 7)), ("src/a b.rs".to_owned(), (12, 3))];
+        assert_eq!(counts, expected.into_iter().collect());
+    }
 
     #[test]
     fn status_reads_branches_renames_and_paths_with_spaces() {

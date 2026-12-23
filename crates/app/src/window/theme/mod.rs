@@ -25,7 +25,6 @@ struct Themes {
 
 /// Colors the kit's theme has no name for.
 #[derive(Clone, Copy)]
-#[expect(dead_code, reason = "the light and what lies in it take them up one by one")]
 pub struct Tones {
     pub dark: bool,
     /// Behind the panes.

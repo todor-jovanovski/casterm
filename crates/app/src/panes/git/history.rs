@@ -40,8 +40,6 @@ impl GitPane {
                     .flex_none()
                     .px_2()
                     .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
                     .child(Input::new(&self.search).small().appearance(false).cleanable(true)),
             )
             .child(div().flex_1().min_h_0().child(list.size_full().track_scroll(&self.commit_scroll)))
@@ -54,7 +52,7 @@ impl GitPane {
         let refs = commit.refs.iter().filter(|name| !name.ends_with("/HEAD")).take(4).map(|name| {
             let (name, color) = match (name.strip_prefix("HEAD -> "), name.strip_prefix("tag: ")) {
                 (Some(branch), _) => (branch, cx.theme().primary),
-                (_, Some(tag)) => (tag, cx.theme().warning),
+                (_, Some(tag)) => (tag, cx.theme().yellow),
                 _ if name.contains('/') => (name.as_str(), cx.theme().muted_foreground),
                 _ => (name.as_str(), cx.theme().info),
             };
@@ -73,7 +71,7 @@ impl GitPane {
             .w_full()
             .pr_3()
             .gap_2()
-            .choice(active.then(|| cx.theme().list_active), cx)
+            .choice(active, cx)
             .child(self.render_graph(index, cx))
             .children(refs)
             .child(div().flex_1().truncate().child(commit.subject().to_owned()))
@@ -153,7 +151,7 @@ impl GitPane {
             .h(relative(0.55))
             .items_start()
             .border_t_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.tones().line)
             .child(
                 v_flex()
                     .id("commit")
@@ -162,8 +160,6 @@ impl GitPane {
                     .max_w(px(290.0))
                     .h_full()
                     .overflow_y_scroll()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
                     .child(
                         v_flex()
                             .p_3()

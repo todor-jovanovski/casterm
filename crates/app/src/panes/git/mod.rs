@@ -7,6 +7,7 @@ mod diff;
 mod history;
 mod refs;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -16,19 +17,23 @@ use casterm_proto::PaneId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, button::*, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::{ActiveTheme, Sizable, button::*, h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::panes::InLight;
 use crate::panes::patch::Patch;
+use crate::ui::{Looks, Pill, bar, icon_button, pill};
 use crate::window::commands::SendToAgent;
-use crate::window::hub::{ask_for_text, fail};
-use crate::window::island::ask_which;
+use crate::window::hub::{ask_for_text, fail, tell};
+use crate::window::island::{Note, ask_which};
+use crate::window::theme::ActiveTones;
 
 pub struct GitPane {
     pane: PaneId,
     repo: Repo,
     status: Status,
+    /// How many lines each file has more and less than in the last commit.
+    counts: HashMap<String, (usize, usize)>,
     history: History,
     view: View,
     patch: Patch,
@@ -90,7 +95,14 @@ const SETTLES: Duration = Duration::from_millis(500);
 const NARROW: Pixels = px(860.0);
 
 impl GitPane {
-    pub fn new(pane: PaneId, root: PathBuf, draft: Draft, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        pane: PaneId,
+        root: PathBuf,
+        draft: Draft,
+        light: InLight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let this = cx.weak_entity();
         let watch = crate::watch::project(&root, SETTLES, cx, move |cx| {
             let _ = this.update(cx, |this, cx| {
@@ -103,7 +115,7 @@ impl GitPane {
             message.placeholder("What this commit does (⌘↩ commits)")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
-        let patch = Patch::new(cx);
+        let patch = Patch::new(light, cx);
         let subscriptions = [
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
@@ -123,6 +135,7 @@ impl GitPane {
             pane,
             repo: Repo { root },
             status: Status::default(),
+            counts: HashMap::new(),
             history: History::default(),
             view: View::Changes,
             patch,
@@ -160,13 +173,13 @@ impl GitPane {
             let status = repo.status()?;
             let read_for = (repo.heads()?, status.head.clone(), search);
             let history = (read_for != known).then(|| History::read(&repo, read_for)).transpose()?;
-            anyhow::Ok((status, history))
+            anyhow::Ok((status, repo.counts(), history))
         });
         self._load = cx.spawn(async move |this, cx| {
             let loaded = loading.await;
             let _ = this.update(cx, |this, cx| match loaded {
-                Ok((status, history)) => {
-                    this.status = status;
+                Ok((status, counts, history)) => {
+                    (this.status, this.counts) = (status, counts);
                     this.history = history.unwrap_or(std::mem::take(&mut this.history));
                     this.keep_selection(cx);
                     cx.notify();
@@ -263,53 +276,57 @@ impl GitPane {
         });
     }
 
+    fn push(&mut self, cx: &mut Context<Self>) {
+        self.run_then(
+            "Pushing",
+            cx,
+            |repo| repo.push(false),
+            |this, cx| {
+                let branch = this.status.branch.as_deref().unwrap_or("The commits");
+                tell(Note::done(format!("Pushed {branch}")), cx);
+            },
+        );
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let count = |count: usize| if count > 0 { format!(" {count}") } else { String::new() };
-        let button = |name: &'static str, icon: IconName, count: String| {
-            let words = if self.narrow { count } else { format!("{name}{count}") };
-            Button::new(name).ghost().small().icon(Icon::new(icon)).label(words).tooltip(name)
-        };
-        let tab = |name: &'static str, view: View, count: String| {
-            Button::new(name)
-                .small()
-                .map(|it| if self.view == view { it.secondary() } else { it.ghost() })
-                .label(format!("{name}{count}"))
+        let tones = *cx.tones();
+        let tab = |name: &'static str, view: View, count: usize| {
+            h_flex()
+                .id(name)
+                .h(px(26.0))
+                .px(px(10.0))
+                .gap(px(5.0))
+                .rounded(px(7.0))
+                .text_color(if self.view == view { tones.ink.text } else { tones.ink.soft })
+                .choice(self.view == view, cx)
+                .child(name)
+                .children((count > 0).then(|| div().text_color(tones.ink.faint).child(count.to_string())))
                 .on_click(cx.listener(move |this, _, _, cx| this.show_view(view, cx)))
         };
-        h_flex()
-            .flex_none()
-            .h(px(40.0))
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(tab("Changes", View::Changes, count(self.status.changes.len())))
-            .child(tab("History", View::History, String::new()))
+        let with = |name: &str, count: usize| if count > 0 { format!("{name} {count}") } else { name.to_owned() };
+        bar()
+            .child(tab("Changes", View::Changes, self.status.changes.len()))
+            .child(tab("History", View::History, 0))
             .child(div().flex_1())
-            .children(
-                self.busy
-                    .clone()
-                    .map(|doing| div().px_2().text_xs().text_color(cx.theme().muted_foreground).child(doing)),
+            .children(self.busy.clone().map(|doing| div().px_2().truncate().text_color(tones.ink.faint).child(doing)))
+            .child(
+                icon_button("branch", IconName::GitBranchPlus, "New branch")
+                    .on_click(cx.listener(|_, _, _, cx| Self::new_branch("HEAD".into(), cx))),
             )
             .child(
-                button("Fetch", IconName::RefreshCw, String::new())
+                icon_button("stash", IconName::Archive, "Stash").on_click(cx.listener(|this, _, _, cx| this.stash(cx))),
+            )
+            .child(
+                icon_button("fetch", IconName::RefreshCw, "Fetch")
                     .on_click(cx.listener(|this, _, _, cx| this.git("Fetching", &["fetch", "--all", "--prune"], cx))),
             )
             .child(
-                button("Pull", IconName::ArrowDownToLine, count(self.status.behind))
+                pill("pull", with("Pull", self.status.behind), Pill::Soft)
                     .on_click(cx.listener(|this, _, _, cx| this.git("Pulling", &["pull"], cx))),
             )
             .child(
-                button("Push", IconName::ArrowUpFromLine, count(self.status.ahead))
-                    .on_click(cx.listener(|this, _, _, cx| this.run("Pushing", cx, |repo| repo.push(false)))),
-            )
-            .child(
-                button("Stash", IconName::Archive, String::new())
-                    .on_click(cx.listener(|this, _, _, cx| this.stash(cx))),
-            )
-            .child(
-                button("Branch", IconName::GitBranchPlus, String::new())
-                    .on_click(cx.listener(|_, _, _, cx| Self::new_branch("HEAD".into(), cx))),
+                pill("push", with("Push", self.status.ahead), Pill::Soft)
+                    .on_click(cx.listener(|this, _, _, cx| this.push(cx))),
             )
     }
 
@@ -355,7 +372,7 @@ impl Render for GitPane {
             View::Changes => self.render_changes(cx).into_any_element(),
             View::History => self.render_history(cx).into_any_element(),
         };
-        let refs = (!self.narrow).then(|| self.render_refs(cx));
+        let refs = (!self.narrow && self.view == View::History).then(|| self.render_refs(cx));
         let this = cx.weak_entity();
         v_flex()
             .size_full()

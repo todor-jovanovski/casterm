@@ -162,32 +162,36 @@ impl FilesPane {
         let color = match change {
             Some(ChangeKind::Added | ChangeKind::Untracked) => cx.theme().success,
             Some(ChangeKind::Deleted | ChangeKind::Conflicted) => cx.theme().danger,
-            Some(_) => cx.theme().warning,
-            None if self.touched.contains(&path) => cx.theme().warning.opacity(0.85),
+            Some(_) => cx.theme().blue,
+            None if self.touched.contains(&path) => cx.theme().blue.opacity(0.85),
             None => cx.theme().foreground,
         };
+        let fold = if self.open.contains(&path) { IconName::ChevronDown } else { IconName::ChevronRight };
         let icon = match (row.folder, self.open.contains(&path)) {
             (true, true) => IconName::FolderOpen,
             (true, false) => IconName::Folder,
             _ => IconName::File,
         };
         let folder = if row.folder { path.clone() } else { path.parent().unwrap_or(&path).into() };
-        let chosen = (self.selected.as_ref() == Some(&path)).then(|| cx.theme().list_active);
+        let is_chosen = self.selected.as_ref() == Some(&path);
         let (own, pane) = (path.clone(), self.pane);
         h_flex()
             .id(index)
             .h(ROW)
             .w_full()
-            .pl(px(10.0 + 14.0 * row.depth as f32))
+            .rounded(cx.theme().radius)
+            .pl(px(6.0 + 14.0 * row.depth as f32))
             .pr_2()
             .gap_1p5()
-            .choice(chosen, cx)
+            .choice(is_chosen, cx)
             .text_color(color)
-            .child(Icon::new(icon).xsmall().text_color(if row.folder {
-                cx.theme().primary
-            } else {
-                cx.tones().ink.faint
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(11.0))
+                    .children(row.folder.then(|| Icon::new(fold).size(px(11.0)).text_color(cx.tones().ink.faint))),
+            )
+            .child(Icon::new(icon).xsmall().text_color(cx.tones().ink.faint))
             .child(div().flex_1().truncate().child(name))
             .children(change.map(|change| div().text_xs().child(change.letter())))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -220,6 +224,6 @@ impl Render for FilesPane {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(list.size_full().py_2().track_scroll(&self.scroll))
+            .child(list.size_full().py_1().px(px(6.0)).track_scroll(&self.scroll))
     }
 }

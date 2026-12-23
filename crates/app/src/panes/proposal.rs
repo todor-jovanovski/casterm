@@ -8,12 +8,12 @@ use casterm_lang::text::Form;
 use casterm_proto::{PaneId, Request, paths};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::InputEvent;
-use gpui_kit::component::{ActiveTheme, Sizable, button::*, h_flex, v_flex};
+use gpui_kit::component::{Sizable, button::*, v_flex};
 use gpui_kit::*;
 
 use super::editor::read;
 use super::inline::Inline;
-use crate::ui::icon_button;
+use crate::ui::{bar, icon_button, line_counts};
 use crate::window::commands::{AcceptEdit, NextChange, PROPOSAL, PreviousChange, RejectEdit};
 use crate::window::config::Config;
 use crate::window::hub::{ask_for_text, fail, request};
@@ -104,18 +104,9 @@ impl ProposalPane {
 
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (new, gone) = self.inline.counts();
-        let theme = cx.theme();
-        h_flex()
-            .flex_none()
-            .h(px(40.0))
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_sm()
+        bar()
             .child(div().min_w_0().truncate().child(self.name.clone()))
-            .child(div().flex_none().text_color(theme.success).child(format!("+{new}")))
-            .child(div().flex_none().text_color(theme.danger).child(format!("−{gone}")))
+            .child(line_counts(new, gone, cx))
             .child(
                 div()
                     .flex_1()

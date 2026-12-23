@@ -2,7 +2,7 @@
 
 use casterm_git::{Repo, parse_diff};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffState};
+use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, button::*, h_flex};
 use gpui_kit::*;
@@ -88,7 +88,7 @@ impl GitPane {
 
     /// Draws the diff. `staged` says which side it is of, for a change in the checkout, and is `None` for a commit's.
     pub fn render_diff(&self, staged: Option<bool>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let diff = Diff::new(&self.patch.view).size_full();
+        let diff = self.patch.draw(cx);
         let (Some(staged), Some(file)) = (staged, self.patch.files.first()) else { return diff };
         let act = if staged { Act::Unstage } else { Act::Stage };
         let lines = self.patch.selected(cx).map_or(0, |(_, range)| count(file, &range));

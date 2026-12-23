@@ -37,7 +37,7 @@ Over a web page, which the system draws, it is painted with what lies over the w
 
 | Light | Shape | Blur, spread | In the dark look | In the light look |
 | --- | --- | --- | --- | --- |
-| From the island | An ellipse of 420 by 90, 96 above the window, thrown 56 down | 43, 24 | 11%; 24% while an agent asks, 18% as one is done, 22% as one fails | 60%, 54%, 55%, 22% |
+| From the island | An ellipse of 420 by 90, 96 above the window, thrown 56 down | 43, 24 | 11%; 24% while an agent asks, 18% as one is done, 22% as one fails | 38%, 40%, 40%, 22% |
 | At the island's edge | Its own | 0, 1 | 16%; amber at 35% while an agent asks | 10%, 35% |
 | Around the island while an agent asks | Its own | 18, 1 | 24% | 24% |
 | Around your pane | Its own, with corners of 40 | 40, 14; in the light look 35, 26 | 14% | 50% |
@@ -222,5 +222,7 @@ Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 
 - The island, in `island/`, which has taken over from the status bar, notices and dialogs, with Find and the tools.
 - Questions with answers: `questions.rs` in the daemon reads them, and `Request::Reply` gives one.
 - The sidebar, in `sidebar.rs`.
+- From above, in `above.rs`, for which editors and pages keep a picture of themselves.
+- The panes themselves: no borders, one kind of bar, and git as one list with ticks.
 
 The values above move into the code as it is built, and leave this page.

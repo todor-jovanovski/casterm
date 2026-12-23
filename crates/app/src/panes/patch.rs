@@ -3,11 +3,12 @@
 use casterm_git::{ChangeKind, FileDiff, Origin};
 use casterm_proto::PaneId;
 use gpui_kit::component::diff::{
-    DiffFile, DiffFileStatus, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
+    Diff, DiffFile, DiffFileStatus, DiffGutterMarker, DiffLinePosition, DiffLineRange, DiffMode, DiffSide, DiffState,
 };
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::*;
 
+use super::InLight;
 use crate::ui::Looks;
 use crate::window::hub::tell_agent_near;
 use crate::window::theme::ActiveTones;
@@ -17,6 +18,7 @@ pub struct Patch {
     /// As the view has them, in its order.
     pub files: Vec<FileDiff>,
     pub view: Entity<DiffState>,
+    light: InLight,
 }
 
 /// The height of the header the view keeps in sight over the first rows, and that of a row by the size of its text.
@@ -24,8 +26,13 @@ const PINNED: Pixels = px(26.0);
 const ROW: f32 = 1.6;
 
 impl Patch {
-    pub fn new(cx: &mut App) -> Self {
-        Self { text: String::new(), files: Vec::new(), view: cx.new(|cx| DiffState::new([], cx)) }
+    pub fn new(light: InLight, cx: &mut App) -> Self {
+        Self { text: String::new(), files: Vec::new(), view: cx.new(|cx| DiffState::new([], cx)), light }
+    }
+
+    /// Draws it on the pane, as if it had no surface of its own. The header it keeps in sight needs one.
+    pub fn draw(&self, cx: &App) -> Diff {
+        Diff::new(&self.view).size_full().border_0().bg(self.light.surface(cx))
     }
 
     /// Shows another diff, at the line the user is at or what follows it now.
@@ -102,8 +109,6 @@ impl Patch {
         let files = self.view.read(cx).files().iter().enumerate();
         let row = |(index, file): (usize, &DiffFile)| {
             let (kind, path) = (kind_of(file), file.path().clone());
-            let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
-            let (name, folder) = (name.to_owned(), folder.to_owned());
             let view = self.view.clone();
             h_flex()
                 .id(("file", index))
@@ -113,10 +118,9 @@ impl Patch {
                 .h(px(26.0))
                 .gap_2()
                 .rounded(cx.theme().radius)
-                .choice(None, cx)
+                .choice(false, cx)
                 .child(kind_letter(kind, cx))
-                .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
-                .child(div().flex_1().truncate().text_xs().text_color(cx.tones().ink.faint).child(folder))
+                .child(file_name(&path, cx))
                 .on_click(move |_, _, cx| view.update(cx, |view, cx| view.scroll_to_file(&path, cx)))
         };
         files.map(row).collect()
@@ -174,13 +178,26 @@ fn kind_of(file: &DiffFile) -> ChangeKind {
     }
 }
 
-/// How a file changed, as a letter in its color.
+/// A file by its name, with its folder behind it.
+pub fn file_name(path: &str, cx: &App) -> Div {
+    // Another repository in this one is a folder, which ends with a slash.
+    let shown = path.trim_end_matches('/');
+    let (folder, name) = shown.rsplit_once('/').unwrap_or(("", shown));
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(6.0))
+        .child(div().flex_none().max_w(relative(0.8)).truncate().child(name.to_owned()))
+        .child(div().flex_1().truncate().text_size(px(12.0)).text_color(cx.tones().ink.faint).child(folder.to_owned()))
+}
+
+/// How a file changed, as a letter in its color. Amber is for agents that ask, so what changed is blue.
 pub fn kind_letter(kind: ChangeKind, cx: &App) -> Div {
     let color = match kind {
         ChangeKind::Added | ChangeKind::Untracked => cx.theme().success,
         ChangeKind::Deleted | ChangeKind::Conflicted => cx.theme().danger,
-        ChangeKind::Modified => cx.theme().warning,
-        ChangeKind::Renamed => cx.theme().info,
+        ChangeKind::Modified => cx.theme().blue,
+        ChangeKind::Renamed => cx.theme().cyan,
     };
     div().flex_none().w(px(12.0)).text_xs().text_color(color).child(kind.letter())
 }

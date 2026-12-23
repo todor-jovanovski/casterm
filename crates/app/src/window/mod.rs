@@ -7,7 +7,7 @@ pub mod config;
 pub mod hub;
 pub mod island;
 mod kept;
-mod light;
+pub mod light;
 mod menus;
 mod motion;
 mod places;

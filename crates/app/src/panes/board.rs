@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -168,8 +168,9 @@ impl BoardPane {
         let adding = self.adding.as_ref().filter(|(column, ..)| *column == index).map(|(_, input, _)| input.clone());
         v_flex()
             .id(("column", index))
-            .flex_none()
-            .w(px(264.0))
+            .flex_1()
+            .min_w(px(190.0))
+            .max_w(px(340.0))
             .h_full()
             .gap_2()
             .child(
@@ -203,29 +204,57 @@ impl BoardPane {
             )
     }
 
+    /// Hands a card to an agent, which begins to work on it.
+    fn hand_over(&mut self, place: (usize, usize), card: &Card, worktree: bool, cx: &mut Context<Self>) {
+        hand_to_agent(card, worktree, cx);
+        if self.board.columns.len() > 2 && place.0 == 0 {
+            self.change(cx, |board| board.move_card(place, (1, usize::MAX)));
+        }
+    }
+
     fn render_card(&self, place: (usize, usize), card: &Card, cx: &mut Context<Self>) -> AnyElement {
         if let Some(editing) = self.editing.as_ref().filter(|editing| editing.place == place) {
             return Textarea::new(&editing.input).into_any_element();
         }
         let title: SharedString = card.title().to_owned().into();
         let details = card.details().trim().to_owned();
-        let (view, own) = (cx.entity(), card.clone());
+        let (view, own, tones) = (cx.entity(), card.clone(), *cx.tones());
         v_flex()
             .id(SharedString::from(format!("card-{}-{}", place.0, place.1)))
-            .p_3()
+            .group("card")
+            .px(px(12.0))
+            .py(px(10.0))
             .gap_1()
-            .rounded(cx.theme().radius_lg)
-            .bg(cx.tones().raised)
-            .border_1()
-            .border_color(cx.theme().border)
-            .cursor_pointer()
-            .hover(|it| it.border_color(cx.tones().ink.faint))
+            .rounded(px(10.0))
+            .bg(tones.card)
+            .hover(|it| it.bg(tones.card.blend(tones.hover)))
             .when(card.done, |it| it.text_color(cx.theme().muted_foreground))
-            .child(div().when(card.done, |it| it.line_through()).child(TextView::markdown("title", title.clone())))
+            .child(TextView::markdown("title", title.clone()))
             .when(!details.is_empty(), |it| {
                 let details = TextView::markdown("details", details);
-                let color = cx.theme().muted_foreground;
+                let color = tones.ink.soft;
                 it.child(div().text_xs().max_h(px(72.0)).overflow_hidden().text_color(color).child(details))
+            })
+            // Work that has not begun can be handed over.
+            .when(place.0 == 0 && self.board.columns.len() > 2, |it| {
+                let (this, card) = (cx.entity(), card.clone());
+                it.child(
+                    h_flex()
+                        .id("hand")
+                        .h_0()
+                        .overflow_hidden()
+                        .gap(px(6.0))
+                        .text_size(px(12.0))
+                        .text_color(tones.ink.soft)
+                        .group_hover("card", |hand| hand.h(px(22.0)).mt_1())
+                        .hover(|hand| hand.text_color(tones.ink.text))
+                        .child(Icon::new(IconName::Bot).size(px(13.0)))
+                        .child("Hand to an agent")
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            this.update(cx, |this, cx| this.hand_over(place, &card, false, cx));
+                        }),
+                )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.edit(place, window, cx)))
             .on_drag(DraggedCard { from: place, title }, |dragged, _, _, cx| {
@@ -241,13 +270,7 @@ impl BoardPane {
                 let hand = |worktree: bool| {
                     let (view, card) = (view.clone(), own.clone());
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        view.update(cx, |this, cx| {
-                            hand_to_agent(&card, worktree, cx);
-                            // Work on it has begun.
-                            if this.board.columns.len() > 2 && place.0 == 0 {
-                                this.change(cx, |board| board.move_card(place, (1, usize::MAX)));
-                            }
-                        });
+                        view.update(cx, |this, cx| this.hand_over(place, &card, worktree, cx));
                     }
                 };
                 let delete = view.clone();
@@ -301,8 +324,8 @@ impl Render for BoardPane {
             .size_full()
             .items_start()
             .overflow_x_scroll()
-            .p_4()
-            .gap_4()
+            .p(px(14.0))
+            .gap(px(14.0))
             .children(columns)
     }
 }

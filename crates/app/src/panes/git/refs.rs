@@ -32,8 +32,6 @@ impl GitPane {
             .w(px(210.0))
             .h_full()
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(cx.theme().border)
             .pb_3()
             .children(title("Branches", branches.is_empty()))
             .children(branches)
@@ -140,7 +138,7 @@ fn row(id: SharedString, icon: IconName, name: SharedString, cx: &App) -> Statef
         .py(px(3.0))
         .gap_1p5()
         .rounded(cx.theme().radius)
-        .choice(None, cx)
+        .choice(false, cx)
         .child(Icon::new(icon).xsmall())
         .child(div().flex_1().truncate().child(name))
 }

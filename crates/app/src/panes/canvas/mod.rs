@@ -18,6 +18,7 @@ use gpui_kit::*;
 
 use crate::ui::{Looks, icon_button};
 use crate::window::hub::{ask, fail, tell_agent_near};
+use crate::window::theme::ActiveTones;
 
 pub struct CanvasPane {
     pane: PaneId,
@@ -546,14 +547,11 @@ impl CanvasPane {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_color(index, cx)))
         });
         h_flex()
-            .absolute()
-            .top_3()
-            .left(px(12.0))
             .gap_1()
             .p_1()
             .floating(cx)
             .children(tools)
-            .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
+            .child(div().w(px(1.0)).h(px(18.0)).bg(cx.tones().line))
             .child(h_flex().px_1().gap_1p5().children(colors))
             .child(icon_button("fill", IconName::PaintBucket, "Fill new shapes").selected(self.filled).on_click(
                 cx.listener(|this, _, _, cx| {
@@ -567,7 +565,7 @@ impl CanvasPane {
                     cx.notify();
                 },
             )))
-            .child(div().w(px(1.0)).h(px(18.0)).bg(cx.theme().border))
+            .child(div().w(px(1.0)).h(px(18.0)).bg(cx.tones().line))
             .child(
                 Button::new("send")
                     .small()
@@ -650,6 +648,8 @@ impl Render for CanvasPane {
                     ),
             )
             .children(self.render_writing())
-            .child(self.render_tools(cx))
+            .child(
+                h_flex().absolute().bottom(px(14.0)).left_0().right_0().justify_center().child(self.render_tools(cx)),
+            )
     }
 }

@@ -13,6 +13,7 @@ use super::faces::{card, line};
 use crate::ui::{Pill, pill};
 use crate::window::theme::ActiveTones;
 
+#[derive(Clone)]
 pub struct Note {
     words: SharedString,
     icon: IconName,
@@ -40,6 +41,11 @@ impl Note {
             act: None,
             until: Some(Instant::now() + STAYS),
         }
+    }
+
+    /// Something the user asked for is done.
+    pub fn done(words: impl Into<SharedString>) -> Self {
+        Self { icon: IconName::Check, ..Self::new(words) }
     }
 
     pub fn failure(words: impl Into<SharedString>) -> Self {

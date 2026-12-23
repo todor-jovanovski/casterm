@@ -55,8 +55,8 @@ fn color(rgb: Rgb) -> Hsla {
     Rgba { r: f32::from(rgb.r) / 255.0, g: f32::from(rgb.g) / 255.0, b: f32::from(rgb.b) / 255.0, a: 1.0 }.into()
 }
 
-/// The space around the grid.
-const PADDING: Pixels = px(10.0);
+/// The space around the grid, which begins where the words of the pane's header do.
+const PADDING: Edges<Pixels> = Edges { top: px(4.0), right: px(16.0), bottom: px(8.0), left: px(16.0) };
 
 pub struct TerminalElement {
     pub view: Entity<TerminalView>,
@@ -110,8 +110,8 @@ impl Element for TerminalElement {
     ) -> Prepared {
         let metrics = Metrics::now(window, cx);
         let grid = Bounds {
-            origin: bounds.origin + point(PADDING, PADDING),
-            size: size(bounds.size.width - PADDING * 2.0, bounds.size.height - PADDING * 1.5),
+            origin: bounds.origin + point(PADDING.left, PADDING.top),
+            size: bounds.size - size(PADDING.left + PADDING.right, PADDING.top + PADDING.bottom),
         };
         self.view.update(cx, |view, _| view.fit(grid, &metrics, window.scale_factor()));
         let at = Place { metrics, plain: plain(window, cx), grid };
@@ -158,7 +158,7 @@ impl RenderOnce for SmallTerminal {
                 let rows = view.update(cx, |view, _| view.rows_written());
                 point(px(0.0), (bounds.size.height - metrics.cell.height * rows as f32).min(px(0.0)))
             } else {
-                point(PADDING * scale, PADDING * scale)
+                point(PADDING.left * scale, PADDING.top * scale)
             };
             let grid = Bounds { origin: bounds.origin + start, size: bounds.size };
             let at = Place { metrics, plain: plain(window, cx), grid };

@@ -132,6 +132,7 @@ impl Workspace {
     /// Shows the user what there is to say or to ask.
     pub fn told(&mut self, event: &HubEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            HubEvent::Told(note) => self.say(note.clone(), cx),
             HubEvent::Failed(error) => self.say(Note::failure(error.clone()), cx),
             HubEvent::Outdated => {
                 let note = Note::new("Casterm is another version now. Every program keeps running.");

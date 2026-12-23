@@ -16,6 +16,7 @@ mod proposal;
 mod review;
 pub mod terminal;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use casterm_git::{Repo, Review};
@@ -25,6 +26,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use crate::window::commands::*;
+use crate::window::theme::{ActiveTones, Fall};
 
 /// A pane that is opened by name, or by its letter after ⌘O.
 pub struct Tool {
@@ -94,6 +96,25 @@ pub fn icon(content: &PaneContent) -> IconName {
     }
 }
 
+/// How far a pane lies in the light, as whoever draws it says, for what has to look like the pane itself.
+#[derive(Clone, Default)]
+pub struct InLight(Rc<Cell<f32>>);
+
+impl InLight {
+    pub fn set(&self, share: f32) {
+        self.0.set(share);
+    }
+
+    /// The pane's surface below its header and bar.
+    pub fn surface(&self, cx: &App) -> Background {
+        const FROM: f32 = 0.1;
+        let (tones, lit) = (cx.tones(), self.0.get());
+        let above = tones.shade.above.blend(tones.lit.above.opacity(lit));
+        let below = tones.shade.below.blend(tones.lit.below.opacity(lit));
+        Fall { above: above.blend(below.opacity(FROM)), below }.paint()
+    }
+}
+
 /// What the user has in a pane that only its view knows, for the window that shows the pane next.
 pub enum Left {
     Editor(editor::Left),
@@ -108,6 +129,7 @@ type Shows = Rc<dyn Fn(&PaneContent, &mut Window, &mut App)>;
 pub struct PaneView {
     pub view: AnyView,
     pub focus: FocusHandle,
+    pub light: InLight,
     /// Takes over other content of the same kind, such as another file.
     show: Option<Shows>,
     content: PaneContent,
@@ -125,7 +147,9 @@ impl PaneView {
             PaneContent::Files => Self::of(cx.new(|cx| files::FilesPane::new(id, project(), cx)), content, cx),
             PaneContent::Git => {
                 let draft = if let Some(Left::Commit(draft)) = left { draft } else { git::Draft::default() };
-                Self::of(cx.new(|cx| git::GitPane::new(id, project(), draft, window, cx)), content, cx)
+                let light = InLight::default();
+                let git = cx.new(|cx| git::GitPane::new(id, project(), draft, light.clone(), window, cx));
+                Self { light, ..Self::of(git, content, cx) }
             }
             PaneContent::Notes { path } => {
                 Self::of(cx.new(|cx| notes::NotesPane::new(path.clone(), window, cx)), content, cx)
@@ -137,7 +161,9 @@ impl PaneView {
             PaneContent::Review { base, to, .. } => {
                 let review = Review { repo: Repo { root: project() }, base: base.clone(), to: to.clone() };
                 let reverted = if let Some(Left::Reverted(reverted)) = left { reverted } else { Vec::new() };
-                Self::of(cx.new(|cx| review::ReviewPane::new(id, review, reverted, window, cx)), content, cx)
+                let light = InLight::default();
+                let review = cx.new(|cx| review::ReviewPane::new(id, review, reverted, light.clone(), window, cx));
+                Self { light, ..Self::of(review, content, cx) }
             }
             PaneContent::Proposal { path, text } => {
                 let (path, text, root) = (path.clone(), text.clone(), project());
@@ -165,7 +191,7 @@ impl PaneView {
     }
 
     fn of<V: Render + Focusable>(view: Entity<V>, content: PaneContent, cx: &App) -> Self {
-        Self { focus: view.focus_handle(cx), view: view.into(), show: None, content }
+        Self { focus: view.focus_handle(cx), light: InLight::default(), view: view.into(), show: None, content }
     }
 
     fn showing(self, show: impl Fn(&PaneContent, &mut Window, &mut App) + 'static) -> Self {

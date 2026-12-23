@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::ui::{Looks, icon_button};
+use crate::ui::{Looks, bar, icon_button, section};
 use crate::window::config::Config;
 use crate::window::hub::{Hub, HubEvent, ask, request};
 use crate::window::theme::ActiveTones;
@@ -111,7 +111,7 @@ impl DebuggerPane {
                 .py(px(2.0))
                 .gap_1p5()
                 .when(reference > 0, |row| {
-                    row.choice(None, cx).on_click(cx.listener(move |this, _, _, cx| this.toggle(reference, cx)))
+                    row.choice(false, cx).on_click(cx.listener(move |this, _, _, cx| this.toggle(reference, cx)))
                 })
                 .child(div().flex_none().w(px(14.0)).children((reference > 0).then(|| Icon::new(icon).xsmall())))
                 .child(div().flex_none().text_color(cx.theme().info).child(variable.name.clone()))
@@ -136,18 +136,15 @@ fn render_controls(state: &DebuggerState, cx: &App) -> impl IntoElement + use<> 
         let button = icon_button(tip, icon, tip).disabled(!on);
         button.on_click(move |_, _, cx| request(Request::Debug { step }, cx))
     };
+    // Where it is stopped, the program waits for the user as an agent would.
+    let ink = if stopped { cx.tones().asks.ink } else { cx.tones().ink.faint };
     let words: SharedString = match (&state.run, &state.stopped) {
         (None, _) => "Nothing is being debugged".into(),
         (Some(run), None) => format!("{run} is running").into(),
         (Some(run), Some(why)) => format!("{run} stopped: {why}").into(),
     };
-    h_flex()
-        .flex_none()
-        .h(px(36.0))
-        .px_2()
+    bar()
         .gap_1()
-        .border_b_1()
-        .border_color(cx.theme().border)
         .child(if stopped || !runs {
             button(IconName::Play, "Continue", Step::Continue, stopped)
         } else {
@@ -157,7 +154,7 @@ fn render_controls(state: &DebuggerState, cx: &App) -> impl IntoElement + use<> 
         .child(button(IconName::ArrowDownToDot, "Step into", Step::Into, stopped))
         .child(button(IconName::ArrowUpFromDot, "Step out", Step::Out, stopped))
         .child(button(IconName::Square, "Stop", Step::Stop, runs))
-        .child(div().px_2().truncate().text_sm().text_color(cx.theme().muted_foreground).child(words))
+        .child(div().px_2().truncate().text_color(ink).child(words))
 }
 
 /// A frame of the stack, whose line a click shows beside the pane.
@@ -170,8 +167,8 @@ fn render_frame(index: usize, frame: &Frame, pane: PaneId, cx: &App) -> impl Int
         .px_2()
         .py(px(2.0))
         .gap_2()
-        .choice(None, cx)
-        .when(index == 0, |row| row.text_color(cx.theme().warning))
+        .choice(false, cx)
+        .when(index == 0, |row| row.text_color(cx.tones().asks.ink))
         .child(div().truncate().child(frame.name.clone()))
         .child(div().flex_none().text_xs().text_color(cx.tones().ink.faint).child(place))
         .on_click(move |_, _, cx| {
@@ -209,8 +206,8 @@ impl Render for DebuggerPane {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(column("frames").border_r_1().border_color(cx.theme().border).children(frames))
-                    .child(column("variables").children(variables)),
+                    .child(column("frames").child(section("Stack", cx)).children(frames))
+                    .child(column("variables").child(section("Variables", cx)).children(variables)),
             )
             .child(
                 div()
@@ -220,7 +217,7 @@ impl Render for DebuggerPane {
                     .overflow_y_scroll()
                     .track_scroll(&self.output)
                     .border_t_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.tones().line)
                     .p_3()
                     .font_family(cx.global::<Config>().window.font.clone())
                     .text_color(cx.theme().muted_foreground)
@@ -231,7 +228,7 @@ impl Render for DebuggerPane {
                     .flex_none()
                     .p_1()
                     .border_t_1()
-                    .border_color(cx.theme().border)
+                    .border_color(cx.tones().line)
                     .child(Input::new(&self.input).small().appearance(false)),
             )
     }

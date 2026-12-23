@@ -9,12 +9,13 @@ use casterm_git::{Changed, FileDiff, Reverted, Review, parse_diff};
 use casterm_proto::{PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::diff::{Diff, DiffFile, DiffLineRange, DiffMode, DiffSide};
+use gpui_kit::component::diff::{DiffFile, DiffLineRange, DiffMode, DiffSide};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::*, h_flex, v_flex};
 use gpui_kit::*;
 
+use super::InLight;
 use super::patch::{Patch, count, covered, these_lines};
-use crate::ui::{icon_button, nothing};
+use crate::ui::{bar, icon_button, line_counts, nothing};
 use crate::window::commands::{NextChange, PreviousChange, RevertLines, SendToAgent, UndoRevert};
 use crate::window::hub::{fail, request};
 use crate::window::theme::ActiveTones;
@@ -61,7 +62,14 @@ const SIDE_BY_SIDE: Pixels = px(1400.0);
 
 impl ReviewPane {
     /// A review in which some things were `reverted` before.
-    pub fn new(pane: PaneId, review: Review, reverted: Vec<Done>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        pane: PaneId,
+        review: Review,
+        reverted: Vec<Done>,
+        light: InLight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let this = cx.weak_entity();
         // What lies between two commits stays as it is.
         let watch = review.to.is_none().then(|| {
@@ -72,7 +80,7 @@ impl ReviewPane {
                 });
             })
         });
-        let (patch, focus) = (Patch::new(cx), cx.focus_handle());
+        let (patch, focus) = (Patch::new(light, cx), cx.focus_handle());
         let subscriptions = [
             // Its buttons follow what is selected in it.
             cx.observe(&patch.view, |_, _, cx| cx.notify()),
@@ -246,17 +254,9 @@ impl ReviewPane {
         let left_out = self.left_out.iter().map(|(path, size)| format!("{path} ({} MB)", size >> 20));
         let left_out = left_out.collect::<Vec<_>>().join(", ");
         let split = self.mode() == DiffMode::Split;
-        let theme = cx.theme();
-        h_flex()
-            .flex_none()
-            .h(px(36.0))
-            .px_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+        bar()
             .child(div().flex_none().child(words))
-            .child(div().flex_none().text_color(theme.success).child(format!("+{added}")))
-            .child(div().flex_none().text_color(theme.danger).child(format!("−{removed}")))
+            .child(line_counts(added, removed, cx))
             .child(
                 div()
                     .flex_1()
@@ -318,9 +318,8 @@ impl ReviewPane {
                 (lines > 0).then(|| (range.path().clone(), range, lines))
             });
         let (marked, headed, reading) = (cx.entity(), cx.entity(), self.reading);
-        Diff::new(&self.patch.view)
-            .size_full()
-            .border_0()
+        self.patch
+            .draw(cx)
             .gutter_markers(markers)
             .render_gutter_marker(move |marker, _, cx| {
                 let ElementId::Integer(index) = *marker.id() else { return div().into_any_element() };
@@ -400,8 +399,6 @@ impl Render for ReviewPane {
                 .h_full()
                 .py_1()
                 .overflow_y_scroll()
-                .border_r_1()
-                .border_color(cx.theme().border)
                 .children(self.patch.file_rows(cx))
         });
         let content = match &self.empty {

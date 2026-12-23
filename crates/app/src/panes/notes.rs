@@ -14,7 +14,6 @@ use super::editor::document;
 use crate::ui::{Looks, icon_button, nothing};
 use crate::window::commands::{EDITOR, TogglePreview};
 use crate::window::hub::{ask_for_text, fail};
-use crate::window::theme::ActiveTones;
 
 pub struct NotesPane {
     folder: PathBuf,
@@ -166,7 +165,7 @@ impl NotesPane {
             .px_3()
             .py_2()
             .rounded(cx.theme().radius)
-            .choice(active.then(|| cx.tones().raised), cx)
+            .choice(active, cx)
             .child(div().truncate().font_weight(FontWeight::MEDIUM).child(note.title.clone()))
             .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(note.excerpt.clone()))
             .on_click(cx.listener(move |this, _, window, cx| this.show(&path, window, cx)))
@@ -203,8 +202,6 @@ impl Render for NotesPane {
                     .flex_none()
                     .w(px(220.0))
                     .h_full()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
                     .child(
                         h_flex()
                             .p_2()

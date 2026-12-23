@@ -17,6 +17,7 @@ use futures::channel::oneshot;
 use gpui_kit::*;
 use serde_json::Value;
 
+use super::island::Note;
 use super::windows;
 use crate::search::Place;
 
@@ -73,6 +74,8 @@ pub enum HubEvent {
         text: String,
         act: TakesText,
     },
+    /// Something happened that the user did or should know.
+    Told(Note),
     Failed(String),
     /// The daemon became another version, which this window may not understand.
     Outdated,
@@ -114,6 +117,11 @@ pub fn focus(pane: PaneId, cx: &mut App) {
             cx.notify();
         }
     });
+}
+
+/// Tells the user what happened.
+pub fn tell(note: Note, cx: &mut App) {
+    emit(HubEvent::Told(note), cx);
 }
 
 /// Tells the user what went wrong.

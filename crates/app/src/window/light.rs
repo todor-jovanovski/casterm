@@ -78,11 +78,12 @@ pub fn from_island(center: f32, spread: f32, shines: &Shines, cx: &App) -> Div {
         (true, AgentState::Blocked) => 0.24,
         (true, AgentState::Failed) | (false, AgentState::Failed) => 0.22,
         (true, _) => 0.18,
-        (false, _) => 0.54,
+        (false, _) => 0.4,
     };
-    // On a bright ground a light has to be brighter than the ground to be one.
+    // On a bright ground a light has to be brighter than the ground to be one, but it falls on dark words too, which are
+    // to stay dark.
     let bright = |color: Hsla| if tones.dark { color } else { color.blend(white().opacity(0.45)) };
-    let mut lights = vec![thrown(tones.shine, shines.calm() * if tones.dark { 0.11 } else { 0.6 })];
+    let mut lights = vec![thrown(tones.shine, shines.calm() * if tones.dark { 0.11 } else { 0.38 })];
     lights.extend(
         shines.0.iter().filter(|(_, share)| *share > 0.0).filter_map(|(state, share)| {
             Some(thrown(bright(agents::lamp(*state, cx)?.light), strength(*state) * share))

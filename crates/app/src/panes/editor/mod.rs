@@ -444,8 +444,8 @@ impl EditorPane {
             .px_2()
             .gap_1p5()
             .cursor_pointer()
-            .text_color(if active { cx.theme().foreground } else { cx.theme().muted_foreground })
-            .when(active, |tab| tab.border_b_2().border_color(cx.theme().primary))
+            .text_color(if active { cx.tones().ink.text } else { cx.tones().ink.faint })
+            .when(active, |tab| tab.font_weight(FontWeight::MEDIUM))
             .child(name(&file.path))
             .child(
                 h_flex()
@@ -466,6 +466,16 @@ impl EditorPane {
         let markdown = self.files.get(self.active).is_some_and(OpenFile::is_markdown);
         let preview = self.text().is_some_and(|text| text.preview);
         let (errors, warnings) = self.text().map_or((0, 0), |text| text.problems);
+        // The pane's header has the name of one that is alone, but not where it is.
+        let folder = match self.files.as_slice() {
+            [only] => only.path.parent().map(|folder| {
+                let root = casterm_git::checkout(folder).unwrap_or_default();
+                let within = folder.strip_prefix(&root).unwrap_or(folder).display().to_string();
+                let faint = div().flex_none().max_w(relative(0.5)).truncate().text_color(cx.tones().ink.faint);
+                faint.pl_2().children((!within.is_empty()).then(|| format!("{within} /")))
+            }),
+            _ => None,
+        };
         let count = |icon: IconName, count: usize, color: Hsla| {
             (count > 0).then(|| {
                 h_flex().gap_1().text_xs().text_color(color).child(Icon::new(icon).xsmall()).child(count.to_string())
@@ -474,10 +484,9 @@ impl EditorPane {
         h_flex()
             .flex_none()
             .h(BAR)
-            .px_1()
+            .px(px(7.0))
             .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .children(folder)
             .child(h_flex().id("files").flex_1().min_w_0().h_full().overflow_x_scroll().children(tabs))
             .children(self.render_servers(cx))
             .children(count(IconName::CircleX, errors, cx.theme().danger))

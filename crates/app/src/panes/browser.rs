@@ -6,16 +6,17 @@ use std::time::Duration;
 use casterm_proto::{PaneContent, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::{Sizable, v_flex};
 use gpui_kit::*;
 use gpui_webview::WebView;
 use serde_json::{Value, json};
 use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
 use super::page;
-use crate::ui::icon_button;
+use crate::ui::{bar, icon_button};
 use crate::window::commands::{BROWSER, Redo, SelectAll, Undo};
 use crate::window::hub::{fail, request};
+use crate::window::theme::ActiveTones;
 use crate::window::windows;
 
 pub struct BrowserPane {
@@ -399,13 +400,9 @@ impl Render for BrowserPane {
                 cx.listener(|this, _: &SelectAll, window, cx| this.edit('a', false, "selectAll", window, cx)),
             )
             .child(
-                h_flex()
-                    .flex_none()
+                bar()
                     .h(BAR)
-                    .px_2()
                     .gap_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
                     .child(icon_button("back", IconName::ArrowLeft, "Back").on_click(with_page(cx, |page| {
                         let _ = page.back();
                     })))
@@ -415,7 +412,13 @@ impl Render for BrowserPane {
                     .child(icon_button("reload", reload, "Reload").on_click(with_page(cx, |page| {
                         let _ = page.raw().reload();
                     })))
-                    .child(div().flex_1().child(Input::new(&self.address).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .rounded(px(7.0))
+                            .bg(cx.tones().well)
+                            .child(Input::new(&self.address).small().appearance(false)),
+                    )
                     .child(
                         icon_button("inspect", IconName::Code, "Inspect")
                             .on_click(with_page(cx, |page| page.raw().open_devtools())),

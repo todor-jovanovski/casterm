@@ -3,10 +3,11 @@
 
 use std::rc::Rc;
 
-use casterm_proto::request::Open;
+use casterm_proto::request::{Kind, Open};
 use casterm_proto::{AgentState, Axis, Layout, PaneId, Request, Side, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::agents::{self, Offer};
@@ -197,9 +198,11 @@ impl Workspace {
             (frame, lit, fade("shown", !is_behind, motion::SHEET, window, cx))
         });
         let view = self.pane_view(pane, window, cx).filter(|_| shown > 0.0)?;
+        view.light.set(lit);
         let is_alone = matches!(tab.layout, Layout::Pane(_));
         let state = state(cx);
-        let agent = state.panes.get(&pane)?.agent.as_ref();
+        let shown_pane = state.panes.get(&pane)?;
+        let (agent, is_terminal) = (shown_pane.agent.as_ref(), shown_pane.content.kind() == Kind::Terminal);
         // The tab says all there is to say of a pane that is alone in it and has no agent.
         let header = (!is_alone || agent.is_some()).then(|| self.render_header(tile, tab, cx));
         let asks = agent.is_some_and(|agent| agent.state == AgentState::Blocked) && !is_active;
@@ -219,6 +222,8 @@ impl Workspace {
             .h(place.size.height)
             .opacity(shows)
             .text_color(tones.cool.text.blend(tones.plain.opacity(lit)))
+            // A screen without a header over it would begin in the corner.
+            .when(header.is_none() && is_terminal, |it| it.pt(px(8.0)))
             .children(header)
             .child(div().flex_1().min_h_0().child(view.view));
         let tile = Sheet { frame, corner: CORNER, lit, around, edge }.render(content, cx).id(id).opacity(shown * held);

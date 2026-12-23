@@ -1,23 +1,20 @@
-//! The changes: what is staged and what is not, and the commit they become.
+//! The changes as one list, each ticked as far as it is staged, and the commit they become.
 
 use casterm_git::{Change, ChangeKind, Repo};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, button::*, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::component::{Disableable, Sizable, button::*, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::{GitPane, View};
-use crate::panes::patch::kind_letter;
-use crate::ui::{Looks, icon_button, nothing, rows};
+use crate::panes::patch::{file_name, kind_letter};
+use crate::ui::{Looks, Tick, icon_button, line_counts, nothing, rows, tick};
+use crate::window::hub::tell;
+use crate::window::island::Note;
 use crate::window::theme::ActiveTones;
 
 impl GitPane {
-    fn on_side(&self, staged: bool) -> impl Iterator<Item = &Change> {
-        self.status.changes.iter().filter(move |it| if staged { it.staged.is_some() } else { it.unstaged.is_some() })
-    }
-
     /// Keeps the selected change selected after everything was read again, or selects the next best.
     pub fn keep_selection(&mut self, cx: &mut Context<Self>) {
         if self.view == View::History {
@@ -26,10 +23,13 @@ impl GitPane {
             }
             return;
         }
-        let still = self.selected.clone().filter(|(path, staged)| self.on_side(*staged).any(|it| it.path == *path));
-        let next = still.or_else(|| {
-            let first = |staged| self.on_side(staged).next().map(|change| (change.path.clone(), staged));
-            first(false).or_else(|| first(true))
+        let selected = self.selected.as_ref();
+        let still = selected.and_then(|(path, _)| self.status.changes.iter().find(|change| change.path == *path));
+        let next = still.or(self.status.changes.first()).map(|change| {
+            // The side that was looked at, if there is anything on it still.
+            let staged =
+                selected.is_some_and(|(path, staged)| *staged && *path == change.path) && change.staged.is_some();
+            (change.path.clone(), staged || change.unstaged.is_none())
         });
         match next {
             Some((path, staged)) => self.select(path, staged, cx),
@@ -40,6 +40,7 @@ impl GitPane {
         }
     }
 
+    /// Shows what is staged of a file, or what is not.
     fn select(&mut self, path: String, staged: bool, cx: &mut Context<Self>) {
         let change = self.status.changes.iter().find(|it| it.path == path);
         let kind = change.and_then(|change| change.unstaged).filter(|_| !staged);
@@ -52,16 +53,21 @@ impl GitPane {
         cx.notify();
     }
 
+    fn staged(&self) -> usize {
+        self.status.changes.iter().filter(|change| change.staged.is_some()).count()
+    }
+
     pub fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().trim().to_owned();
         if message.is_empty() {
             return;
         }
-        let (amend, all) = (self.amend, self.on_side(true).next().is_none());
+        let (amend, staged) = (self.amend, self.staged());
+        let count = if staged == 0 { self.status.changes.len() } else { staged };
         let window = window.window_handle();
         let commit = move |repo: &Repo| {
             // With nothing staged, everything is meant.
-            if all && !amend {
+            if staged == 0 && !amend {
                 repo.stage(&["."])?;
             }
             repo.commit(&message, amend)
@@ -72,8 +78,17 @@ impl GitPane {
             let _ = window.update(cx, |_, window, cx| {
                 this.message.update(cx, |input, cx| input.set_value("", window, cx));
             });
+            let note = if amend { "Amended the last commit".to_owned() } else { format!("Committed {}", files(count)) };
+            let pane = cx.weak_entity();
+            let show = move |_: &mut Window, cx: &mut App| {
+                let _ = pane.update(cx, |this, cx| {
+                    this.commit = None;
+                    this.show_view(View::History, cx);
+                });
+            };
+            tell(Note::done(note).offering("Show", show), cx);
             if push {
-                this.run("Pushing", cx, |repo| repo.push(false));
+                this.push(cx);
             }
         });
     }
@@ -94,13 +109,17 @@ impl GitPane {
     }
 
     pub fn render_changes(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let empty = self.status.changes.is_empty();
-        let has_message = !self.message.read(cx).value().trim().is_empty();
-        let staged = self.on_side(true).count();
-        let label = match (self.amend, staged) {
-            (true, _) => "Amend".to_owned(),
-            (false, 0) => "Commit all".to_owned(),
-            (false, count) => format!("Commit {count}"),
+        let count = self.status.changes.len();
+        let list = rows("changes", count, cx, |this, index, cx| this.render_change(index, cx));
+        let diff = if count == 0 {
+            nothing("Nothing has changed since the last commit", cx).into_any_element()
+        } else {
+            let staged = self.selected.as_ref().map(|(_, staged)| *staged);
+            v_flex()
+                .size_full()
+                .children(self.render_sides(cx))
+                .child(div().flex_1().min_h_0().child(self.render_diff(staged, cx)))
+                .into_any_element()
         };
         h_flex()
             .size_full()
@@ -108,139 +127,188 @@ impl GitPane {
             .child(
                 v_flex()
                     .flex_none()
-                    .w(relative(0.36))
-                    .max_w(px(290.0))
+                    .w(relative(0.34))
+                    .min_w(px(210.0))
+                    .max_w(px(300.0))
                     .h_full()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .child(self.render_side(false, cx))
-                    .child(div().h(px(1.0)).bg(cx.theme().border))
-                    .child(self.render_side(true, cx))
-                    .child(
-                        v_flex()
-                            .flex_none()
-                            .p_2()
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(Textarea::new(&self.message))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(Checkbox::new("amend").label("Amend").checked(self.amend).on_click(
-                                        cx.listener(|this, amend: &bool, window, cx| {
-                                            this.set_amend(*amend, window, cx)
-                                        }),
-                                    ))
-                                    .child(div().flex_1())
-                                    .child(
-                                        icon_button("commit-push", IconName::ArrowUpFromLine, "Commit and push")
-                                            .disabled(!has_message)
-                                            .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
-                                    )
-                                    .child(
-                                        Button::new("commit")
-                                            .small()
-                                            .primary()
-                                            .label(label)
-                                            .disabled(!has_message || empty && !self.amend)
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| this.commit(false, window, cx)),
-                                            ),
-                                    ),
-                            ),
-                    ),
+                    .child(self.render_all(cx))
+                    .child(list.flex_1().min_h_0().px(px(5.0)))
+                    .child(self.render_commit_box(cx)),
             )
-            .child(div().flex_1().min_w_0().h_full().child(if empty {
-                nothing("Nothing has changed since the last commit", cx).into_any_element()
-            } else {
-                self.render_diff(self.selected.as_ref().map(|(_, staged)| *staged), cx).into_any_element()
+            .child(div().flex_1().min_w_0().h_full().child(diff))
+    }
+
+    /// How much of everything is staged, to stage it all or nothing.
+    fn render_all(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (staged, count) = (self.staged(), self.status.changes.len());
+        let is_all = count > 0 && self.status.changes.iter().all(|change| change.unstaged.is_none());
+        let ticked = if is_all {
+            Tick::All
+        } else if staged > 0 {
+            Tick::Some
+        } else {
+            Tick::None
+        };
+        let words = if staged == 0 { "Nothing staged".to_owned() } else { format!("{staged} of {count} staged") };
+        h_flex()
+            .id("all")
+            .flex_none()
+            .h(px(34.0))
+            .px(px(12.0))
+            .gap(px(9.0))
+            .text_color(cx.tones().ink.soft)
+            .child(tick("stage-all", ticked, "Stage everything", cx))
+            .child(words)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_all {
+                    this.run("Unstaging", cx, |repo| repo.unstage(&["."]));
+                } else {
+                    this.run("Staging", cx, |repo| repo.stage(&["."]));
+                }
             }))
     }
 
-    fn render_side(&self, staged: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let count = self.on_side(staged).count();
-        let (title, all) = if staged { ("Staged", "Unstage all") } else { ("Not staged", "Stage all") };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_1()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("{title} {count}"))
-                    .child(div().flex_1())
-                    .children((count > 0).then(|| {
-                        Button::new(all).ghost().xsmall().label(all).on_click(cx.listener(move |this, _, _, cx| {
-                            this.run(
-                                all,
-                                cx,
-                                move |repo| if staged { repo.unstage(&["."]) } else { repo.stage(&["."]) },
-                            );
-                        }))
-                    })),
-            )
-            .child(
-                rows(title, count, cx, move |this, index, cx| {
-                    div().children(this.on_side(staged).nth(index).map(|change| this.render_change(change, staged, cx)))
-                })
-                .flex_1()
-                .min_h_0(),
-            )
-    }
-
-    fn render_change(&self, change: &Change, staged: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let kind = if staged { change.staged } else { change.unstaged }.unwrap_or(ChangeKind::Modified);
-        // Another repository in this one is a folder, which ends with a slash.
-        let shown = change.path.trim_end_matches('/');
-        let (folder, name) = shown.rsplit_once('/').unwrap_or(("", shown));
-        let active = self.selected.as_ref().is_some_and(|(path, side)| *path == change.path && *side == staged);
-        let group = SharedString::from(format!("change-{staged}-{}", change.path));
-        let (path, moved, doomed) = (change.path.clone(), change.path.clone(), change.path.clone());
-        let (icon, act) = if staged { (IconName::Minus, "Unstage") } else { (IconName::Plus, "Stage") };
+    fn render_change(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(change) = self.status.changes.get(index) else { return div().into_any_element() };
+        let kind = change.unstaged.or(change.staged).unwrap_or(ChangeKind::Modified);
+        let is_chosen = self.selected.as_ref().is_some_and(|(path, _)| *path == change.path);
+        let group = SharedString::from(format!("change-{}", change.path));
+        let (added, removed) = self.counts.get(&change.path).copied().unwrap_or_default();
+        let ticked = match (change.staged, change.unstaged) {
+            (Some(_), None) => Tick::All,
+            (Some(_), Some(_)) => Tick::Some,
+            _ => Tick::None,
+        };
+        let (path, moved, is_unstaged) = (change.path.clone(), change.path.clone(), change.unstaged.is_some());
+        let tick =
+            tick("stage", ticked, format!("Stage {}", change.path), cx).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let path = moved.clone();
+                if is_unstaged {
+                    this.run("Staging", cx, move |repo| repo.stage(&[&path]));
+                } else {
+                    this.run("Unstaging", cx, move |repo| repo.unstage(&[&path]));
+                }
+            }));
+        let discard = is_unstaged.then(|| self.render_discard(change, kind, group.clone(), cx));
         h_flex()
             .id(group.clone())
-            .group(group.clone())
-            .mx_1()
-            .px_2()
-            .h(px(26.0))
-            .gap_2()
-            .rounded(cx.theme().radius)
-            .choice(active.then(|| cx.theme().list_active), cx)
-            .child(kind_letter(kind, cx))
-            .child(div().flex_none().max_w(relative(0.7)).truncate().child(name.to_owned()))
-            .child(div().flex_1().truncate().text_xs().text_color(cx.tones().ink.faint).child(folder.to_owned()))
+            .group(group)
+            .relative()
+            .w_full()
+            .h(px(30.0))
+            .px(px(7.0))
+            .gap(px(9.0))
+            .rounded(px(7.0))
+            .text_size(px(12.5))
+            .choice(is_chosen, cx)
+            .child(tick)
+            .child(file_name(&change.path, cx))
+            .child(line_counts(added, removed, cx))
+            .children((added + removed == 0).then(|| kind_letter(kind, cx)))
+            .children(discard)
+            .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), !is_unstaged, cx)))
+            .into_any_element()
+    }
+
+    fn render_discard(
+        &self,
+        change: &Change,
+        kind: ChangeKind,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let path = change.path.clone();
+        let button = icon_button("discard", IconName::Undo2, "Discard").size(px(22.0)).on_click(cx.listener(
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                let (path, untracked) = (path.clone(), kind == ChangeKind::Untracked);
+                let question = format!("Discard the changes to {path}?");
+                let detail = "They are not in a commit, so they cannot be brought back.";
+                this.run_if_sure(question, detail, &["Discard"], window, cx, move |repo| {
+                    if untracked { repo.discard(&[], &[&path]) } else { repo.discard(&[&path], &[]) }
+                });
+            },
+        ));
+        // Over the counts, which matter less while the row is pointed at.
+        let button = div().absolute().right(px(4.0)).rounded(px(7.0)).bg(cx.tones().raised).child(button);
+        button.invisible().group_hover(group, |button| button.visible())
+    }
+
+    /// For a file that is staged in part: that part, and the rest.
+    fn render_sides(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (path, staged) = self.selected.clone()?;
+        let change = self.status.changes.iter().find(|change| change.path == path)?;
+        change.staged.and(change.unstaged)?;
+        let side = |words: &'static str, side: bool| {
+            let path = path.clone();
+            h_flex()
+                .id(words)
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(px(7.0))
+                .choice(side == staged, cx)
+                .child(words)
+                .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), side, cx)))
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .h(px(34.0))
+                .px(px(9.0))
+                .gap(px(2.0))
+                .child(side("Not staged", false))
+                .child(side("Staged", true)),
+        )
+    }
+
+    fn render_commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let has_message = !self.message.read(cx).value().trim().is_empty();
+        let label = match (self.amend, self.staged()) {
+            (true, _) => "Amend".to_owned(),
+            (false, 0) => "Commit everything".to_owned(),
+            (false, count) => format!("Commit {}", files(count)),
+        };
+        let can_commit = has_message && (self.amend || !self.status.changes.is_empty());
+        v_flex()
+            .flex_none()
+            .p(px(10.0))
+            .gap(px(8.0))
+            .child(
+                div()
+                    .rounded(px(10.0))
+                    .bg(cx.tones().hover)
+                    .px(px(3.0))
+                    .child(Textarea::new(&self.message).appearance(false)),
+            )
             .child(
                 h_flex()
-                    .flex_none()
-                    .invisible()
-                    .group_hover(group, |buttons| buttons.visible())
-                    .when(!staged, |buttons| {
-                        buttons.child(icon_button("discard", IconName::Undo2, "Discard").on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                let (path, untracked) = (doomed.clone(), kind == ChangeKind::Untracked);
-                                let question = format!("Discard the changes to {path}?");
-                                let detail = "They are not in a commit, so they cannot be brought back.";
-                                this.run_if_sure(question, detail, &["Discard"], window, cx, move |repo| {
-                                    if untracked { repo.discard(&[], &[&path]) } else { repo.discard(&[&path], &[]) }
-                                });
-                            },
-                        )))
-                    })
-                    .child(icon_button("move", icon, act).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let path = moved.clone();
-                        this.run(
-                            act,
-                            cx,
-                            move |repo| {
-                                if staged { repo.unstage(&[&path]) } else { repo.stage(&[&path]) }
-                            },
-                        );
-                    }))),
+                    .gap(px(8.0))
+                    .child(
+                        Checkbox::new("amend")
+                            .label("Amend")
+                            .checked(self.amend)
+                            .on_click(cx.listener(|this, amend: &bool, window, cx| this.set_amend(*amend, window, cx))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        icon_button("commit-push", IconName::ArrowUpFromLine, "Commit and push")
+                            .disabled(!can_commit)
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(true, window, cx))),
+                    )
+                    .child(
+                        Button::new("commit")
+                            .small()
+                            .primary()
+                            .rounded(px(14.0))
+                            .label(label)
+                            .disabled(!can_commit)
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx))),
+                    ),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.select(path.clone(), staged, cx)))
     }
+}
+
+fn files(count: usize) -> String {
+    if count == 1 { "1 file".to_owned() } else { format!("{count} files") }
 }

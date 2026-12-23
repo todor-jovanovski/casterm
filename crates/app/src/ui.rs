@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::window::commands::chord_of;
+use crate::window::light::glow;
 use crate::window::theme::ActiveTones;
 
 /// A small button that is only an icon, in the color of what it lies on, with what it does as its tooltip.
@@ -234,24 +235,69 @@ pub fn width_of(words: SharedString, weight: FontWeight, window: &Window, cx: &A
 }
 
 pub trait Looks: InteractiveElement + Styled + FluentBuilder + Sized {
-    /// A row to click: the chosen one in its color, and another one lit up under the mouse.
-    fn choice(self, chosen: Option<Hsla>, cx: &App) -> Self {
-        let lit = cx.tones().raised.opacity(0.6);
-        let row = self.cursor_pointer();
-        match chosen {
-            Some(color) => row.bg(color),
-            None => row.hover(|row| row.bg(lit)),
-        }
+    /// A row to click: the chosen one stands out, and another one under the pointer does a little.
+    fn choice(self, is_chosen: bool, cx: &App) -> Self {
+        let (select, hover) = (cx.tones().select, cx.tones().hover);
+        if is_chosen { self.bg(select) } else { self.hover(|row| row.bg(hover)) }
     }
 
     /// A panel over what is behind it.
     fn floating(self, cx: &App) -> Self {
-        let theme = cx.theme();
-        self.rounded(theme.radius_lg).bg(theme.popover).border_1().border_color(theme.border).shadow_md()
+        let tones = cx.tones();
+        let below = BoxShadow::new(px(0.0), px(10.0), tones.shadow).blur_radius(px(15.0));
+        self.rounded(cx.theme().radius_lg).bg(tones.raised).shadow(vec![below, glow(tones.line, 0.0, 1.0)])
     }
 }
 
 impl<E: InteractiveElement + Styled + FluentBuilder> Looks for E {}
+
+/// Whether something is taken: not at all, in part, or all of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    None,
+    Some,
+    All,
+}
+
+/// A box to tick.
+pub fn tick(id: impl Into<ElementId>, ticked: Tick, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let mark = match ticked {
+        Tick::None => None,
+        Tick::Some => Some(IconName::Minus),
+        Tick::All => Some(IconName::Check),
+    };
+    h_flex()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(match ticked {
+            Tick::None => Toggled::False,
+            Tick::Some => Toggled::Mixed,
+            Tick::All => Toggled::True,
+        })
+        .flex_none()
+        .size(px(15.0))
+        .justify_center()
+        .rounded(px(5.0))
+        .map(|tick| match mark {
+            Some(mark) => {
+                let mark = Icon::new(mark).size(px(11.0)).text_color(theme.primary_foreground);
+                tick.bg(theme.primary).child(mark)
+            }
+            None => tick.border_1().border_color(cx.tones().ink.faint.opacity(0.8)),
+        })
+}
+
+/// How many lines were added and removed.
+pub fn line_counts(added: usize, removed: usize, cx: &App) -> Div {
+    let count = |sign: &str, count: usize, color: Hsla| {
+        (count > 0).then(|| div().text_color(color).child(format!("{sign}{count}")))
+    };
+    let theme = cx.theme();
+    let counts = h_flex().flex_none().gap(px(6.0)).text_size(px(11.5));
+    counts.children(count("+", added, theme.green)).children(count("−", removed, theme.red))
+}
 
 /// Words where there is nothing to show.
 pub fn nothing(words: impl Into<SharedString>, cx: &App) -> Div {
@@ -261,7 +307,14 @@ pub fn nothing(words: impl Into<SharedString>, cx: &App) -> Div {
 
 /// The title over a group of rows.
 pub fn section(title: &'static str, cx: &App) -> Div {
-    h_flex().flex_none().px_2().h(px(24.0)).text_xs().text_color(cx.tones().ink.faint).child(title)
+    let title =
+        h_flex().flex_none().px_2().h(px(24.0)).text_size(px(12.0)).font_weight(FontWeight::MEDIUM).child(title);
+    title.text_color(cx.tones().ink.faint)
+}
+
+/// The bar at the top of a pane, with what can be done in it.
+pub fn bar() -> Div {
+    h_flex().flex_none().h(px(40.0)).px(px(10.0)).gap(px(6.0))
 }
 
 /// A long list of rows of one height, of which only those in view are made.
