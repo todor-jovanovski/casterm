@@ -5,12 +5,15 @@
 //! that has the tab before it, which is the one it was opened from.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use casterm_proto::request::{Kind, Open};
 use casterm_proto::{Event, PaneId, Request, SessionId, State, Tab, TabId, paths};
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 
 use super::hub::{self, Hub, HubEvent, ask, fail, request, state};
+use super::kept::{self, Frame, Kept};
 use super::workspace::Workspace;
 use crate::panes::Left;
 use crate::panes::editor::ask_to_save;
@@ -24,7 +27,17 @@ struct Windows {
     user: Option<(TabId, PaneId)>,
     /// The folder the app was opened on, until the daemon has it.
     folder: Option<PathBuf>,
+    /// Whether every window that comes back is there, so that none takes the tabs of another.
+    are_back: bool,
+    /// Where the windows are written down, and how they were the last time.
+    file: PathBuf,
+    kept: Vec<Kept>,
+    /// Writes them down in a moment.
+    keeping: Option<Task<()>>,
 }
+
+/// How long the windows change before they are written down.
+const KEEP_AFTER: Duration = Duration::from_millis(500);
 
 impl Global for Windows {}
 
@@ -41,8 +54,8 @@ struct Shown {
 }
 
 /// Where a window is.
-#[derive(Clone, Copy)]
-struct Place {
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Place {
     tab: TabId,
     /// The tab's session, where the window stays when the tab goes.
     session: SessionId,
@@ -133,9 +146,11 @@ impl Windows {
     }
 }
 
-/// Opens the first window, on a folder's session when one is given, and has the windows follow the daemon.
-pub fn start(folder: Option<PathBuf>, cx: &mut App) {
-    cx.set_global(Windows { folder, ..Windows::default() });
+/// Opens the windows there were when the app quit, as `file` has them, or else one, and has them follow the daemon. The
+/// user goes to a folder's session when one is given.
+pub fn start(folder: Option<PathBuf>, file: PathBuf, cx: &mut App) {
+    let mut kept = kept::read(&file);
+    cx.set_global(Windows { folder, file, kept: kept.clone(), ..Windows::default() });
     cx.subscribe(&Hub::of(cx), |_, event, cx| match event {
         HubEvent::State => follow(cx),
         HubEvent::Daemon(Event::Ask { id, request }) => answer(*id, request, cx),
@@ -147,7 +162,53 @@ pub fn start(folder: Option<PathBuf>, cx: &mut App) {
         }
     })
     .detach();
-    show(None, cx);
+    cx.on_app_quit(|cx| {
+        keep(cx);
+        async {}
+    })
+    .detach();
+    let last = kept.pop().unwrap_or_default();
+    cx.spawn(async move |cx| {
+        for window in kept {
+            cx.update(|cx| show(window, None, false, cx)).await;
+        }
+        cx.update(|cx| show(last, None, true, cx)).await;
+        cx.update(|cx| {
+            cx.global_mut::<Windows>().are_back = true;
+            follow(cx);
+        });
+    })
+    .detach();
+}
+
+/// Writes down how the windows are, in a moment, since they may go on changing.
+pub fn keep_soon(cx: &mut App) {
+    if cx.global::<Windows>().keeping.is_none() {
+        let keeping = cx.spawn(async move |cx| {
+            cx.background_executor().timer(KEEP_AFTER).await;
+            cx.update(keep);
+        });
+        cx.global_mut::<Windows>().keeping = Some(keeping);
+    }
+}
+
+/// Writes down how the windows are, for them to come back that way.
+fn keep(cx: &mut App) {
+    let windows = cx.global_mut::<Windows>();
+    windows.keeping = None;
+    if !windows.are_back {
+        return;
+    }
+    let kept = windows.open.clone().into_iter().filter_map(|shown| {
+        let (frame, sidebar) = shown.update(cx, |it, window, cx| (Frame::of(window, cx), it.sidebar))?;
+        Some(Kept { tabs: shown.tabs, place: shown.place, hides_sidebar: !sidebar, frame: Some(frame) })
+    });
+    let kept: Vec<Kept> = kept.collect();
+    let windows = cx.global_mut::<Windows>();
+    if windows.kept != kept {
+        kept::write(&windows.file, &kept);
+        windows.kept = kept;
+    }
 }
 
 /// Opens another window with a new terminal and nothing else, in the folder the user is in.
@@ -157,19 +218,30 @@ pub fn open_another(cx: &mut App) {
     cx.spawn(async move |cx| {
         let opened = opened.await;
         cx.update(|cx| match opened {
-            Ok(opened) => show(opened["pane"].as_u64(), cx),
+            Ok(opened) => show(Kept::default(), opened["pane"].as_u64(), true, cx).detach(),
             Err(error) => fail(error, cx),
         });
     })
     .detach();
 }
 
-/// Opens a window, for the tab of a new pane or for every tab there is.
-fn show(first: Option<PaneId>, cx: &mut App) {
-    let usual = || WindowBounds::centered(None, size(px(1440.0), px(900.0)), cx);
+/// Opens a window: one that comes back, or another one for the tab of a new pane. Without `focus` the user stays where
+/// they are.
+fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()> {
+    let Kept { tabs, place, hides_sidebar, frame } = kept;
+    let (display_id, window_bounds) = match frame {
+        Some(frame) => {
+            let (display, bounds) = frame.find(cx);
+            (display, Some(bounds))
+        }
+        // As large as the one the user is in, and a little below it to the right.
+        None if first.is_some() => (None, None),
+        None => (None, Some(WindowBounds::centered(None, size(px(1440.0), px(900.0)), cx))),
+    };
     let options = WindowOptions {
-        // Another one is as large as the one the user is in, and a little below it to the right.
-        window_bounds: first.is_none().then(usual),
+        window_bounds,
+        display_id,
+        focus,
         window_min_size: Some(size(px(640.0), px(400.0))),
         titlebar: Some(TitlebarOptions {
             title: Some("Casterm".into()),
@@ -178,19 +250,24 @@ fn show(first: Option<PaneId>, cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    open_window(options, cx, move |window, cx| {
+    let opened = open_window(options, cx, move |window, cx| {
         let (workspace, window_handle) = (cx.new(|cx| Workspace::new(window, cx)), window.window_handle());
         window.on_window_should_close(cx, move |_, cx| {
             close(window_handle, cx);
             false
         });
-        let shown = Shown { window: window_handle, workspace: workspace.clone(), tabs: Vec::new(), place: None, first };
+        workspace.update(cx, |it, _| it.sidebar = !hides_sidebar);
+        let shown = Shown { window: window_handle, workspace: workspace.clone(), tabs, place, first };
         cx.global_mut::<Windows>().open.push(shown);
         // Deferred, since the window cannot be reached before it is made.
         cx.defer(follow);
         workspace
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = opened.await {
+            eprintln!("a window cannot open: {error}");
+        }
     })
-    .detach_and_log_err(cx);
 }
 
 /// The window the user is in, or was in last.
@@ -217,6 +294,7 @@ pub fn entered(window: AnyWindowHandle, cx: &mut App) {
         open[at..].rotate_left(1);
         // Deferred, since the window is still busy with becoming the active one.
         cx.defer(tell_where);
+        keep_soon(cx);
     }
 }
 
@@ -270,7 +348,7 @@ pub fn open(wanted: Request, cx: &mut App) {
 
 /// Brings the windows to what the daemon says now, and closes those with nothing left to show.
 fn follow(cx: &mut App) {
-    if !Hub::of(cx).read(cx).knows_state {
+    if !Hub::of(cx).read(cx).knows_state || !cx.global::<Windows>().are_back {
         return;
     }
     let state = state(cx);
@@ -288,9 +366,10 @@ fn follow(cx: &mut App) {
         close(shown.window, cx);
     }
     if let Some(folder) = folder.or_else(|| state.sessions.is_empty().then(paths::user_home)) {
-        request(Request::open_session(folder), cx);
+        self::open(Request::open_session(folder), cx);
     }
     tell_where(cx);
+    keep_soon(cx);
 }
 
 /// Takes what the user has in a pane alone from the window that had it, for the one that shows it now.
@@ -454,7 +533,7 @@ mod tests {
     use casterm_proto::event::Envelope;
     use casterm_proto::{Event, Pane, PaneContent, PaneId, Reply, Request, Session, Side, State, TabId};
     use gpui_kit::component::WindowExt;
-    use gpui_kit::{AnyWindowHandle, App, Context, Entity, TestAppContext, Window};
+    use gpui_kit::{AnyWindowHandle, App, Context, Entity, TestAppContext, Window, px, size};
     use serde_json::{Value, json};
 
     use super::{Windows, close, go_to, start, tab_of, tabs_of, users};
@@ -471,6 +550,8 @@ mod tests {
         state: State,
         asked: flume::Receiver<Envelope>,
         says: flume::Sender<FromDaemon>,
+        /// Where the windows are written down.
+        folder: tempfile::TempDir,
         /// Whether the state goes out before the answer to what changed it, as it may.
         state_first: bool,
     }
@@ -489,7 +570,22 @@ mod tests {
                 state.add_tab(session, None, None, pane).unwrap();
             }
             state.last_id = 1000;
+            let mut desk = Self::open(state, tempfile::tempdir().unwrap());
+            desk.activate(0);
+            desk
+        }
+
+        /// Quits the app and opens it again, after what happened in the daemon meanwhile.
+        fn reopen(self, meanwhile: impl FnOnce(&mut State)) -> Self {
+            self.cx.quit();
+            let mut state = self.state;
+            meanwhile(&mut state);
+            Self::open(state, self.folder)
+        }
+
+        fn open(state: State, folder: tempfile::TempDir) -> Self {
             let cx = TestAppContext::single();
+            let file = folder.path().join("windows.json");
             let ((requests, asked), (says, received)) = (flume::unbounded(), flume::unbounded());
             cx.update(|cx| {
                 gpui_kit::init(cx);
@@ -500,12 +596,11 @@ mod tests {
                 Hub::listen(requests, received, cx);
                 theme::apply(&config, None, cx);
                 take_app_commands(cx);
-                start(None, cx);
+                start(None, file, cx);
             });
-            let mut desk = Self { cx, state, asked, says, state_first: false };
+            let mut desk = Self { cx, state, asked, says, folder, state_first: false };
             desk.tell();
             desk.settle();
-            desk.activate(0);
             desk
         }
 
@@ -718,6 +813,41 @@ mod tests {
         let (window, own) = (desk.windows()[1], desk.tabs()[1]);
         desk.act_as(|cx| close(window, cx));
         assert_eq!((desk.tabs(), desk.own(0)), (vec![11], vec![11, own, 12, 21]));
+    }
+
+    #[test]
+    fn the_windows_come_back_as_they_were() {
+        let mut desk = Desk::new();
+        desk.press("cmd-n");
+        desk.activate(1);
+        desk.press("cmd-t");
+        desk.press("cmd-1");
+        let (tabs, own) = (desk.tabs(), desk.own(1));
+        desk.press("cmd-\\");
+        let small = size(px(700.0), px(500.0));
+        desk.within(1, |_, window, _| window.resize(small));
+        // The other one is the one the user is in last, and so opens last.
+        desk.activate(0);
+        let sizes = |desk: &mut Desk| [0, 1].map(|at| desk.within(at, |_, window, _| window.bounds().size));
+        let were = sizes(&mut desk);
+        assert_eq!(were[1], small);
+
+        let mut desk = desk.reopen(|_| ());
+        assert_eq!((desk.tabs(), desk.own(0)), (vec![tabs[1], tabs[0]], own.clone()));
+        assert_eq!(sizes(&mut desk), [were[1], were[0]]);
+        assert_eq!([0, 1].map(|at| desk.within(at, |it, _, _| it.sidebar)), [false, true]);
+        desk.activate(1);
+        assert_eq!((desk.users(), desk.state.focused()), (1, Some(110)));
+
+        // Of what changed while the app was closed, each window takes its part, and one with nothing left stays away.
+        let mut desk = desk.reopen(|state| {
+            own.iter().for_each(|tab| state.remove_tab(*tab));
+            state.remove_tab(11);
+            add_pane(state, 220, PaneContent::Debug);
+            state.add_tab(2, None, None, 220).unwrap();
+        });
+        assert_eq!((desk.tabs(), desk.own(0)), (vec![12], vec![12, 21, desk.state.last_id]));
+        assert!(desk.within(0, |it, _, _| it.sidebar));
     }
 
     #[test]

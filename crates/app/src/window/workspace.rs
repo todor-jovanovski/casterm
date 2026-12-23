@@ -46,7 +46,7 @@ pub struct Workspace {
     /// Advances while agents work, for their spinners.
     pub tick: usize,
     ticking: bool,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 const SPIN: Duration = Duration::from_millis(120);
@@ -64,6 +64,7 @@ impl Workspace {
                     windows::entered(this.window, cx);
                 }
             }),
+            cx.observe_window_bounds(window, |_, _, cx| windows::keep_soon(cx)),
             // Nobody types into the window itself.
             cx.on_focus(&focus, window, Self::focus_pane),
             cx.on_focus_lost(window, Self::focus_pane),
@@ -489,7 +490,11 @@ impl Workspace {
             NextSession => |this, _window, cx| this.step_session(1, cx);
             PreviousSession => |this, _window, cx| this.step_session(-1, cx);
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
-            ToggleSidebar => |this, _window, cx| { this.sidebar = !this.sidebar; cx.notify() };
+            ToggleSidebar => |this, _window, cx| {
+                this.sidebar = !this.sidebar;
+                windows::keep_soon(cx);
+                cx.notify()
+            };
 
             OpenGit => |this, _window, cx| this.open_tool(Kind::Git, cx);
             OpenFiles => |this, _window, cx| this.open_tool(Kind::Files, cx);

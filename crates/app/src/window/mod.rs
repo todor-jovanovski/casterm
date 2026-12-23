@@ -4,6 +4,7 @@ mod agents;
 pub mod commands;
 pub mod config;
 pub mod hub;
+mod kept;
 mod menus;
 mod palette;
 mod remote;
@@ -57,7 +58,7 @@ pub fn open(folder: Option<PathBuf>) -> Result<()> {
         watch_config(cx);
         take_app_commands(cx);
         cx.activate(true);
-        windows::start(folder, cx);
+        windows::start(folder, paths::windows(), cx);
     });
     Ok(())
 }

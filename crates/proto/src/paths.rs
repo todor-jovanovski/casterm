@@ -28,6 +28,11 @@ pub fn state() -> PathBuf {
     home().join("state.json")
 }
 
+/// The app's windows, as they come back.
+pub fn windows() -> PathBuf {
+    home().join("windows.json")
+}
+
 pub fn scrollback() -> PathBuf {
     home().join("scrollback")
 }
