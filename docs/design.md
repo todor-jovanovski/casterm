@@ -111,8 +111,9 @@ Each agent has a light, and how it burns says what its color says.
 ## The top
 
 From the left: the window's buttons, the sidebar's, the session's name, its tabs, a plus, the room of the island, and three buttons.
-The room takes what is left, and at least 35% of the window, between 300 and 500.
+The room takes what is left, and at least 35% of the window, between 150 and 500.
 So the tabs end where it begins, and the island cannot reach them.
+In a window narrower than 860, or 1060 with the sidebar, only the last of the buttons stays, and with the sidebar the session's name goes too.
 
 - A tab is its name, and the open one is lit.
   The × is there while the tab is pointed at, in space that is always kept for it, so nothing moves.
@@ -141,7 +142,10 @@ The first of these that applies is what it shows:
 - It is over the middle of the panes.
   More tabs move it aside, as far as the buttons, and its light goes with it.
 - Only what the user opened lies over the tabs, which fade meanwhile.
-- Where its room is narrow, the question goes before the name of who asks.
+- Where its room is below 460, the question goes before the name of who asks.
+  Below 330 it says only what is asked, or how many ask, and its card opens below the bar, over the whole width.
+- A pointer that moves over it opens it, and one that rests where it grows does not.
+  Where the card opens below the bar, its room still counts as the island, or it would leave the pointer and close again.
 - While something is dragged, the pointer goes through it.
 - With the sidebar there it leaves out what agents say, but shows a question while it is pointed at.
 - While the user looks for something, it does not burn for those who wait.
