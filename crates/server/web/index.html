@@ -5,40 +5,59 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#131110">
+<meta name="theme-color" content="#121626" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#c4cde5" media="(prefers-color-scheme: light)">
 <title>Casterm</title>
 <link rel="stylesheet" href="xterm.css">
 <style>
-  :root { --base: #131110; --surface: #1a1715; --raised: #24201d; --border: #2f2a26; --text: #ece6de; --muted: #9b9085;
-    --accent: #ff8a3d; --blocked: #f2b85f; --failed: #f2685c; --done: #a3c46c; --working: #82aee6; --idle: #665d54; }
+  /* Dusk and Day, as the window has them: whoever asks is in the light, and the others are in the shade. */
+  :root { color-scheme: dark light;
+    --ground: linear-gradient(#121626, #1e182a); --shade: linear-gradient(#1d2132, #1d1f30); --lit: linear-gradient(#4c3d41, #312f42);
+    --ink: #f6efe8; --soft: #d2c4bd; --cool: #bfc3d4; --cool-soft: #999db2; --over: #feeadb14; --well: #0b0c1680;
+    --asks: #ffb160; --asks-ink: #ffb160; --works: #b4d5f8; --done: #92eac4; --failed: #ff9492; --glow: 0 0 30px 3px #ffb16038;
+    --screen: #312f42; }
+  @media (prefers-color-scheme: light) { :root {
+    --ground: linear-gradient(#c4cde5, #dfcfe2); --shade: linear-gradient(#d8deef, #dedeee); --lit: linear-gradient(#fffefa, #fef8f2);
+    --ink: #282638; --soft: #4f4d62; --cool: #3b415b; --cool-soft: #474d67; --over: #50527114; --well: #7780991a;
+    --asks: #f18426; --asks-ink: #a24711; --works: #5188cd; --done: #199e6e; --failed: #d73240; --glow: 0 0 30px 3px #f1842640;
+    --screen: #fffefa; } }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  html, body { height: 100%; margin: 0; background: var(--base); color: var(--text); overflow: hidden;
-    font: 15px/1.4 -apple-system, system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
-  header { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
-  header h1 { flex: 1; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  button { font: inherit; color: inherit; background: var(--raised); border: 1px solid var(--border); border-radius: 10px;
-    padding: 8px 12px; }
-  button:active { border-color: var(--accent); }
+  html, body { height: 100%; margin: 0; color: var(--cool); overflow: hidden; font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+    background: var(--ground) fixed; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px; }
+  header h1 { flex: 1; margin: 0 4px; font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button { font: inherit; color: inherit; background: var(--over); border: 0; border-radius: 18px; padding: 8px 14px; }
+  button:active { opacity: .7; }
   main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 14px; }
-  h2 { margin: 18px 6px 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
-  .row { display: flex; align-items: center; gap: 10px; width: 100%; margin: 6px 0; padding: 12px; text-align: left;
-    background: var(--surface); border-radius: 12px; }
-  .row > div { flex: 1; min-width: 0; }
-  .row b, .row span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-  .row span { color: var(--muted); font-size: 13px; font-weight: 400; }
-  .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--idle); }
-  .blocked { background: var(--blocked); } .failed { background: var(--failed); } .done { background: var(--done); }
-  .working { background: var(--working); animation: pulse 1.4s infinite; }
-  @keyframes pulse { 50% { opacity: .35; } }
-  #screen { flex: 1; min-height: 0; overflow: auto; padding: 0 6px; }
+  h2 { margin: 20px 8px 8px; font-size: 13px; font-weight: 500; color: var(--cool-soft); }
+  .row { display: block; width: 100%; margin: 8px 0; padding: 12px 14px; text-align: left; background: var(--shade); border-radius: 14px; }
+  .row > div:first-child { display: flex; align-items: center; gap: 10px; }
+  .row b, .row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row b { flex: none; max-width: 60%; font-weight: 500; } .row span { flex: 1; color: var(--cool-soft); }
+  .row p { margin: 3px 0 0 19px; font-size: 13px; color: var(--cool-soft); }
+  .row.asks { background: var(--lit); color: var(--ink); box-shadow: var(--glow); }
+  .row.asks span { color: var(--soft); }
+  .row.asks p { margin: 8px 0 0; font-size: 17px; line-height: 1.3; font-weight: 600; color: var(--ink); }
+  .row code { display: block; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--well); color: var(--soft);
+    font: 13px/1.45 ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+  .answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .answers button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .answers .yes { background: linear-gradient(#ffd19b, #ffb365); color: #371f17; }
+  .light { flex: none; width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--cool-soft); }
+  .light:is(.blocked, .working, .done, .failed) { background: var(--burns); box-shadow: 0 0 9px 1px color-mix(in srgb, var(--burns) 48%, transparent); }
+  .blocked { --burns: var(--asks); } .working { --burns: var(--works); animation: breathe 3.4s ease-in-out infinite; }
+  .done { --burns: var(--done); } .failed { --burns: var(--failed); }
+  @keyframes breathe { 50% { opacity: .45; } }
+  @media (prefers-reduced-motion) { .working { animation: none; } }
+  #screen { flex: 1; min-height: 0; overflow: auto; margin: 0 8px; padding: 8px 6px; border-radius: 14px; background: var(--screen); }
   #keys { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
-  #keys button { flex: none; padding: 7px 11px; font-size: 13px; }
+  #keys button { flex: none; padding: 7px 12px; font-size: 13px; }
   form { display: flex; gap: 8px; padding: 8px 10px 10px; }
-  textarea { flex: 1; resize: none; font: 16px/1.35 inherit; font-family: inherit; color: var(--text); background: var(--surface);
-    border: 1px solid var(--border); border-radius: 12px; padding: 9px 12px; outline: none; max-height: 130px; }
-  textarea:focus { border-color: var(--accent); }
-  form button { background: var(--accent); color: var(--base); border: 0; font-weight: 600; }
+  textarea { flex: 1; resize: none; font: 16px/1.35 inherit; font-family: inherit; color: var(--ink); background: var(--over);
+    border: 0; border-radius: 18px; padding: 9px 14px; outline: none; max-height: 130px; }
+  textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--asks) 60%, transparent); }
+  form button { background: linear-gradient(#ffd19b, #ffb365); color: #371f17; font-weight: 600; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -84,15 +103,30 @@ const element = (tag, options = {}, ...children) => {
   return made;
 };
 
-function row(pane, detail) {
-  const agent = pane.agent;
-  const dot = element("i", { className: `dot ${agent?.state ?? ""}` });
-  const title = agent ? `${agent.name} · ${pane.title}` : pane.title;
-  const words = element("div", {}, element("b", { textContent: title }), element("span", { textContent: detail }));
-  return element("button", { className: "row", onclick: () => open(pane.id) }, dot, words);
-}
+const words = { blocked: "Asks you something", done: "Done", failed: "Failed", working: "Working", idle: "Idle" };
+/** An agent's name as its makers write it. */
+const nameOf = (agent) => agent.name.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+const says = (agent) => (agent.message ? agent.message.charAt(0).toUpperCase() + agent.message.slice(1) : words[agent.state]);
 
-const words = { blocked: "waits for you", done: "done", failed: "failed", working: "working", idle: "idle" };
+function row(pane, detail) {
+  const { agent } = pane;
+  const asks = agent?.state === "blocked";
+  const light = agent ? [element("i", { className: `light ${agent.state}` })] : [];
+  const title = element("div", {}, ...light, element("b", { textContent: agent ? nameOf(agent) : pane.title }), element("span", { textContent: detail }));
+  const made = element("div", { className: `row ${asks ? "asks" : ""}`, onclick: () => open(pane.id) }, title);
+  if (agent) made.append(element("p", { textContent: agent.message || !agent.ask ? says(agent) : agent.ask.question }));
+  if (!agent?.ask) return made;
+  const { detail: about, answers } = agent.ask;
+  if (about && !agent.message?.includes(about)) made.append(element("code", { textContent: about }));
+  const yes = /^(yes|allow|approve|accept|proceed|continue|run|ok)\b/i.test(answers[0]);
+  const buttons = answers.map((answer, index) => element("button", {
+    className: index === 0 && yes ? "yes" : "",
+    textContent: answer.split(" · ")[0],
+    onclick: (event) => { event.stopPropagation(); ask("reply", { pane: pane.id, answer: index + 1 }); },
+  }));
+  made.append(element("div", { className: "answers" }, ...buttons));
+  return made;
+}
 
 function show() {
   if (view) {
@@ -104,18 +138,20 @@ function show() {
   const list = $("list");
   const panes = new Map(state.panes.map((pane) => [pane.id, pane]));
   const ids = (layout) => (typeof layout === "number" ? [layout] : layout.children.flatMap(ids));
-  const waits = (pane) => ["blocked", "done", "failed"].includes(pane.agent?.state);
-  const waiting = state.panes.filter(waits);
+  const terminals = (session) => session.tabs.flatMap((tab) => ids(tab.layout)).map((id) => panes.get(id)).filter((pane) => pane?.content.kind === "terminal");
+  const urgency = ["blocked", "failed", "done"];
+  const waiting = state.sessions.flatMap((session) => terminals(session).map((pane) => ({ pane, session })))
+    .filter(({ pane }) => urgency.includes(pane.agent?.state))
+    .sort((a, b) => urgency.indexOf(a.pane.agent.state) - urgency.indexOf(b.pane.agent.state) || a.pane.agent.since - b.pane.agent.since);
   list.replaceChildren();
-  if (waiting.length) {
-    list.append(element("h2", { textContent: "Waiting for you" }));
-    for (const pane of waiting) list.append(row(pane, pane.agent.message ?? words[pane.agent.state]));
-  }
+  if (waiting.length) list.append(element("h2", { textContent: "Waiting for you" }));
+  for (const { pane, session } of waiting) list.append(row(pane, `in ${session.name}`));
   for (const session of state.sessions) {
-    const own = session.tabs.flatMap((tab) => ids(tab.layout)).map((id) => panes.get(id)).filter((pane) => pane?.content.kind === "terminal");
-    if (!own.length) continue;
+    // Nothing is said twice.
+    const others = terminals(session).filter((pane) => !waiting.some((it) => it.pane === pane));
+    if (!others.length) continue;
     list.append(element("h2", { textContent: session.branch ? `${session.name} · ${session.branch}` : session.name }));
-    for (const pane of own) list.append(row(pane, pane.agent ? pane.agent.message ?? words[pane.agent.state] : pane.cwd));
+    for (const pane of others) list.append(row(pane, pane.agent ? pane.title : pane.cwd));
   }
   list.append(element("h2", { textContent: "New" }), element("button", {
     className: "row", textContent: "Start an agent",
@@ -135,11 +171,15 @@ const frame = (tag, body) => {
 };
 const type = (text) => view?.socket.send(frame(4, new TextEncoder().encode(text)));
 
+const DUSK = { background: "#312f42", foreground: "#e8e0da", cursor: "#ffd3b2", black: "#343344", red: "#ff9398", green: "#90e7b6",
+  yellow: "#fcd08b", blue: "#9bbbf5", magenta: "#e9a7e3", cyan: "#a4dff2", white: "#e8e0da", brightBlack: "#bcaab2" };
+const DAY = { background: "#fffefa", foreground: "#373547", cursor: "#3d3953", black: "#373547", red: "#c82d40", green: "#007041",
+  yellow: "#a46311", blue: "#3a5ec0", magenta: "#a53d9f", cyan: "#006d90", white: "#807e8f", brightBlack: "#6e6c7e" };
+
 function open(pane) {
   const terminal = new Terminal({
     fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12, scrollback: 5000, disableStdin: true, allowProposedApi: true,
-    theme: { background: "#131110", foreground: "#ece6de", cursor: "#ff8a3d", black: "#24201d", red: "#f2685c", green: "#a3c46c",
-      yellow: "#f2b85f", blue: "#82aee6", magenta: "#cc98dc", cyan: "#74c7b5", white: "#ece6de", brightBlack: "#665d54" },
+    theme: matchMedia("(prefers-color-scheme: light)").matches ? DAY : DUSK,
   });
   const stream = socket(`pane/${pane}`);
   stream.binaryType = "arraybuffer";
