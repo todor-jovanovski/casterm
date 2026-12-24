@@ -15,8 +15,8 @@ use super::light::{self, glow, placed};
 use super::motion::{self, fade, glide};
 use super::places::Places;
 use super::theme::ActiveTones;
-use super::tiles::{CORNER, GAP, HEADER, Sheet};
-use super::top::{self, HEIGHT};
+use super::tiles::{CORNER, GAP, HEADER, Sheet, space_in};
+use super::top;
 use super::workspace::Workspace;
 use super::{agents, windows};
 use crate::panes;
@@ -67,6 +67,8 @@ const SHOWN: f32 = 0.85;
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Slots {
     window: Size<f32>,
+    /// How wide a tab is, at its own size.
+    width: f32,
     rows: usize,
     /// From one row to the next.
     step: f32,
@@ -75,17 +77,19 @@ struct Slots {
 }
 
 impl Slots {
-    /// Takes how many sessions there are, after which there is one more row for a new one.
-    fn of(window: Size<Pixels>, sessions: usize) -> Self {
+    /// Takes the part of the window a tab has, and how many sessions there are, after which there is one more row for a
+    /// new one.
+    fn of(window: Size<Pixels>, stage: Bounds<Pixels>, sessions: usize) -> Self {
         let window = window.map(f32::from);
         let rows = sessions + 1;
         let step = ((window.height - TOP - 6.0) / rows as f32).clamp(LOWEST, HIGHEST);
-        Self { window, rows, step, scale: (step - NAMES) / (window.height - f32::from(HEIGHT)) }
+        let scale = (step - NAMES) / f32::from(stage.size.height);
+        Self { window, width: stage.size.width.into(), rows, step, scale }
     }
 
     /// The size of a tab without the top over it.
     fn size(&self) -> Size<f32> {
-        size(self.window.width * self.scale, self.step - NAMES)
+        size(self.width * self.scale, self.step - NAMES)
     }
 
     fn at(&self, row: usize, column: usize) -> Point<f32> {
@@ -136,9 +140,7 @@ impl Above {
             terminals: HashMap::new(),
         }
     }
-}
 
-impl Above {
     /// Lets go of what is only needed while the user is here.
     pub fn forget(&mut self) {
         self.terminals.clear();
@@ -151,8 +153,10 @@ struct Small<'a> {
     /// Its place at the scale it has now, and that scale.
     at: Point<Pixels>,
     scale: f32,
-    /// How much it is chosen.
+    /// How much it is chosen, and with it all of its panes.
     lit: f32,
+    /// How far the user is in it, where only their pane is lit.
+    within: f32,
 }
 
 impl Workspace {
@@ -197,6 +201,10 @@ impl Workspace {
         }
     }
 
+    fn slots(&self, sessions: usize, window: &Window) -> Slots {
+        Slots::of(window.viewport_size(), self.stage(window), sessions)
+    }
+
     /// The window's sessions with their tabs in it.
     fn rows_above<'a>(&self, state: &'a State, cx: &App) -> Vec<(&'a Session, Vec<&'a Tab>)> {
         self.sessions(state, cx).into_iter().map(|session| (session, self.tabs(session, cx))).collect()
@@ -237,7 +245,7 @@ impl Workspace {
     fn show_picked(&mut self, window: &Window, cx: &App) {
         let state = state(cx);
         let rows = self.rows_above(&state, cx);
-        let slots = Slots::of(window.viewport_size(), rows.len());
+        let slots = self.slots(rows.len(), window);
         let row = rows.iter().position(|(_, tabs)| tabs.iter().any(|tab| self.above.picked == Pick::Tab(tab.id)));
         self.above.rolls = false;
         self.above.rolled = slots.rolled_to(row.unwrap_or(rows.len()), self.above.rolled);
@@ -253,7 +261,7 @@ impl Workspace {
     fn roll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let state = state(cx);
         let rows = self.rows_above(&state, cx);
-        let slots = Slots::of(window.viewport_size(), rows.len());
+        let slots = self.slots(rows.len(), window);
         let delta = event.delta.pixel_delta(px(20.0)).map(f32::from);
         let row = slots.row_at(event.position.y.into(), self.above.rolled).and_then(|row| rows.get(row));
         self.above.rolls = true;
@@ -280,7 +288,7 @@ impl Workspace {
     pub fn render_above(&mut self, away: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = state(cx);
         let rows = self.rows_above(&state, cx);
-        let slots = Slots::of(window.viewport_size(), rows.len());
+        let (slots, stage) = (self.slots(rows.len(), window), self.stage(window));
         let here = self.here(&state, cx).map(|(_, tab)| tab.id);
         let (is_open, picked) = (self.above.is_open, self.above.picked);
         let glides = motion::STEP.with_travel(!self.above.rolls);
@@ -297,18 +305,18 @@ impl Workspace {
                 let is_picked = is_open && picked == Pick::Tab(tab.id);
                 is_mine |= is_picked;
                 let lit = fade(("picked", tab.id), is_picked, motion::SHINE, window, cx);
+                let at = slot.origin - stage.origin * slots.scale;
                 if here == Some(tab.id) {
                     // The one the user is in grows into the window, or shrinks from it.
                     let scale = 1.0 + (slots.scale - 1.0) * away;
-                    let at = (slot.origin - point(px(0.0), HEIGHT * slots.scale)) * away;
-                    let lit = lit + (1.0 - lit) * (1.0 - away);
-                    own = Some(self.render_small(&Small { tab, at, scale, lit }, &state, window, cx));
+                    let small = Small { tab, at: at * away, scale, lit, within: 1.0 - away };
+                    own = Some(self.render_small(&small, &state, window, cx));
                 } else if slot.right() > px(LEFT)
                     && slot.bottom() > px(TOP)
                     && slot.top() < window.viewport_size().height
                 {
-                    let at = slot.origin - point(px(0.0), HEIGHT * slots.scale);
-                    let small = self.render_small(&Small { tab, at, scale: slots.scale, lit }, &state, window, cx);
+                    let small = Small { tab, at, scale: slots.scale, lit, within: 0.0 };
+                    let small = self.render_small(&small, &state, window, cx);
                     // What is scrolled away goes behind the names of the sessions.
                     let clip = Bounds::from_corners(point(px(LEFT - 40.0), px(0.0)), window.viewport_size().into());
                     others.push(clipped(small, clip));
@@ -337,17 +345,18 @@ impl Workspace {
 
     /// A tab with all of its panes, at a scale.
     fn render_small(&mut self, small: &Small, state: &State, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let Small { tab, at, scale, lit } = *small;
-        let view = window.viewport_size();
-        let space = Bounds::from_corners(point(GAP, HEIGHT), point(view.width - GAP, view.height - GAP));
+        let Small { tab, at, scale, lit, within } = *small;
+        let stage = self.stage(window);
+        let space = space_in(stage);
         let places = Places::of(&tab.layout, space, GAP);
         let onto = |place: Bounds<Pixels>| Bounds::new(at + place.origin * scale, place.size.map(|side| side * scale));
+        let lit_of = |pane| lit + (if pane == tab.active_pane { 1.0 } else { 0.0 } - lit) * within;
         let tones = *cx.tones();
         let shown = tab.layout.panes().into_iter().filter(|pane| tab.zoomed.is_none_or(|zoomed| zoomed == *pane));
         let panes: Vec<_> = shown
             .filter_map(|id| {
                 let frame = onto(if tab.zoomed.is_some() { space } else { places.place(id)? });
-                let pane = state.panes.get(&id)?;
+                let (pane, lit) = (state.panes.get(&id)?, lit_of(id));
                 let asks = pane.agent_state() == Some(AgentState::Blocked);
                 let around = if asks {
                     vec![glow(tones.asks.light.opacity(0.42), 95.0 * scale, 30.0 * scale)]
@@ -368,10 +377,7 @@ impl Workspace {
         let whole = onto(space);
         let light = glow(tones.shine.opacity(0.14 * lit), 120.0 * scale, 50.0 * scale);
         let pick = Pick::Tab(tab.id);
-        let hit = placed(Bounds::new(
-            at + point(px(0.0), HEIGHT * scale),
-            size(view.width * scale, (view.height - HEIGHT) * scale),
-        ));
+        let hit = placed(onto(stage));
         div()
             .absolute()
             .inset_0()
@@ -581,17 +587,23 @@ fn render_header(pane: &Pane, tab: &Tab, scale: f32, lit: f32, cx: &App) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{px, size};
+    use gpui_kit::{Bounds, point, px, size};
 
     use super::{LEFT, LOWEST, Slots, TOP};
 
+    /// The slots of a window without a sidebar.
+    fn slots(sessions: usize) -> Slots {
+        let window = size(px(1440.0), px(860.0));
+        Slots::of(window, Bounds::from_corners(point(px(0.0), px(54.0)), window.into()), sessions)
+    }
+
     #[test]
     fn everything_fits_until_rows_would_be_too_low_and_is_scrolled_to_then() {
-        let slots = Slots::of(size(px(1440.0), px(860.0)), 4);
-        assert_eq!((slots.tall(), slots.wide(1)), (0.0, 0.0));
-        assert!(slots.at(4, 0).y + slots.step <= 860.0);
+        let few = slots(4);
+        assert_eq!((few.tall(), few.wide(1)), (0.0, 0.0));
+        assert!(few.at(4, 0).y + few.step <= 860.0);
 
-        let slots = Slots::of(size(px(1440.0), px(860.0)), 12);
+        let slots = slots(12);
         assert_eq!(slots.step, LOWEST);
         assert_eq!(slots.rolled_to(0, 0.0), 0.0);
         // The last row, for a new session, ends where the window does.
@@ -603,7 +615,7 @@ mod tests {
 
     #[test]
     fn a_tab_out_of_view_comes_into_it() {
-        let slots = Slots::of(size(px(1440.0), px(860.0)), 4);
+        let slots = slots(4);
         let aside = slots.aside_to(9, 10, 0.0);
         assert!(aside <= slots.wide(10));
         let left = slots.at(0, 9).x - aside;

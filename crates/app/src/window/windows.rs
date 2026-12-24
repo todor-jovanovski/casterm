@@ -567,6 +567,7 @@ fn end_daemon(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::time::Duration;
 
     use casterm_proto::event::Envelope;
     use casterm_proto::{
@@ -713,6 +714,15 @@ mod tests {
         fn act_as(&mut self, act: impl FnOnce(&mut App)) {
             self.cx.update(act);
             self.settle();
+        }
+
+        /// Lets time pass, with what moves in it.
+        fn pass(&mut self, time: Duration) {
+            const FRAME: Duration = Duration::from_millis(16);
+            for _ in 0..time.div_duration_f32(FRAME) as usize {
+                self.cx.executor().advance_clock(FRAME);
+                self.settle();
+            }
         }
 
         fn change(&mut self, change: impl FnOnce(&mut State)) {
@@ -964,6 +974,16 @@ mod tests {
         // Below the last session is room for a new one.
         desk.press("cmd-e down down down enter");
         assert!(desk.within(0, |it, _, cx| it.island.read(cx).is_open()));
+    }
+
+    #[test]
+    fn keys_do_not_wait_until_the_user_has_stepped_in() {
+        let mut desk = Desk::new();
+        desk.press("cmd-e");
+        // All the way out, so that the way back takes a while.
+        desk.pass(Duration::from_secs(2));
+        desk.press("escape cmd-d");
+        assert_eq!(desk.state.tab(11).unwrap().layout.panes().len(), 2);
     }
 
     #[test]

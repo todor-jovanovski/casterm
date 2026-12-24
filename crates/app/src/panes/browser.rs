@@ -388,6 +388,7 @@ impl Render for BrowserPane {
                 self.address.update(cx, |address, cx| address.set_value(shown, window, cx));
             }
         }
+        let is_hidden = self.page.as_ref().is_some_and(|page| !page.read(cx).visible());
         let reload = if self.loading { IconName::LoaderCircle } else { IconName::RotateCw };
         v_flex()
             .size_full()
@@ -428,7 +429,20 @@ impl Render for BrowserPane {
                             .on_click(cx.listener(|this, _, _, cx| cx.open_url(&this.url))),
                     ),
             )
-            .child(div().flex_1().min_h_0().children(self.page.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    // Until the system draws the page again.
+                    .children(
+                        is_hidden
+                            .then(|| self.picture.clone())
+                            .flatten()
+                            .map(|picture| img(picture).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)),
+                    )
+                    .children(self.page.clone()),
+            )
     }
 }
 

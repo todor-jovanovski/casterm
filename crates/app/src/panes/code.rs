@@ -58,10 +58,10 @@ pub fn styled(highlighter: &SyntaxHighlighter, rows: &Range<usize>, cx: &App) ->
 pub struct Picture {
     lines: Vec<Line>,
     /// Where they begin in the editor, behind the line numbers.
-    pub left: Pixels,
-    pub line_height: Pixels,
-    pub font_size: Pixels,
-    pub font: SharedString,
+    at: Point<Pixels>,
+    line_height: Pixels,
+    font_size: Pixels,
+    font: SharedString,
 }
 
 /// More rows than a window has.
@@ -78,8 +78,14 @@ impl Picture {
         styled(&highlighter, &(first.min(rows)..(first + ROWS).min(rows)), cx)
     }
 
-    pub fn new(lines: Vec<Line>, left: Pixels, line_height: Pixels, font_size: Pixels, font: SharedString) -> Self {
-        Self { lines, left, line_height, font_size, font }
+    pub fn new(
+        lines: Vec<Line>,
+        at: Point<Pixels>,
+        line_height: Pixels,
+        font_size: Pixels,
+        font: SharedString,
+    ) -> Self {
+        Self { lines, at, line_height, font_size, font }
     }
 
     /// Paints it at a scale into the bounds there are.
@@ -89,7 +95,7 @@ impl Picture {
             TextStyle { color: window.text_style().color, font_family: self.font.clone(), ..TextStyle::default() };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for (row, line) in self.lines.iter().enumerate() {
-                let at = bounds.origin + point(self.left * scale, height * row as f32);
+                let at = bounds.origin + self.at * scale + point(px(0.0), height * row as f32);
                 if at.y > bounds.bottom() {
                     break;
                 }

@@ -27,6 +27,11 @@ pub const GAP: Pixels = px(10.0);
 pub const CORNER: Pixels = px(14.0);
 pub const HEADER: Pixels = px(38.0);
 
+/// The space of a tab's panes, in the part of the window the tab has.
+pub fn space_in(stage: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::from_corners(stage.origin + point(GAP, px(0.0)), stage.bottom_right() - point(GAP, GAP))
+}
+
 /// The panes of the tab that shows, as they were last drawn.
 #[derive(Default)]
 pub struct Drawn {
@@ -197,7 +202,7 @@ impl Workspace {
             let lit = fade("lit", is_active, motion::SHINE, window, cx);
             (frame, lit, fade("shown", !is_behind, motion::SHEET, window, cx))
         });
-        let view = self.pane_view(pane, window, cx).filter(|_| shown > 0.0)?;
+        let view = self.pane_view(pane, window, cx).filter(|_| shown > 0.0 || !is_behind)?;
         view.light.set(lit);
         let is_alone = matches!(tab.layout, Layout::Pane(_));
         let state = state(cx);

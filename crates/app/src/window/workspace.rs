@@ -10,6 +10,7 @@ use casterm_proto::{
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
+
 use gpui_kit::*;
 use serde_json::Value;
 
@@ -23,7 +24,7 @@ use super::motion::{self, fade};
 use super::sidebar::{self, Sidebar};
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
-use super::tiles::{Drawn, GAP, Resizing};
+use super::tiles::{Drawn, GAP, Resizing, space_in};
 use super::top::{self, Strip};
 use super::windows;
 use crate::panes::browser::BrowserPane;
@@ -58,6 +59,8 @@ pub struct Workspace {
 
 /// How often the window is drawn for what says since when something is so.
 const TIME_SHOWS_EVERY: Duration = Duration::from_secs(30);
+/// How far away the user still is when a tab's own panes begin to take the place of its picture.
+const NEARLY_IN: f32 = 0.012;
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -270,6 +273,12 @@ impl Workspace {
     pub fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = None;
         self.follow_focus(window, cx);
+    }
+
+    /// The part of the window a tab has: all below the top, but for the sidebar.
+    pub fn stage(&self, window: &Window) -> Bounds<Pixels> {
+        let left = if self.sidebar.is_open { sidebar::WIDTH - GAP } else { px(0.0) };
+        Bounds::from_corners(point(left, top::HEIGHT), window.viewport_size().into())
     }
 
     /// Whether the sidebar is beside the panes. From above it steps aside, since every session is in view then.
@@ -645,10 +654,13 @@ impl Render for Workspace {
         let is_in = away == 0.0 && !self.above.is_open;
         let shown = tab.filter(|_| is_in).map(|tab| tab.zoomed.map_or_else(|| tab.layout.panes(), |pane| vec![pane]));
         self.show_browsers(&shown.unwrap_or_default(), cx);
-        let view = window.viewport_size();
-        let left = if self.is_beside() { sidebar::WIDTH } else { GAP };
-        let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - GAP));
-        let tiles = tab.filter(|_| is_in).map(|tab| self.render_tiles(tab, space, window, cx));
+        // While the user steps in, the panes are there already, or keys would have nowhere to go until then. They are seen
+        // once the picture of their tab has about their size.
+        let tiles = tab.filter(|_| !self.above.is_open).map(|tab| {
+            let seen = 1.0 - (away / NEARLY_IN).min(1.0);
+            let tiles = self.render_tiles(tab, space_in(self.stage(window)), window, cx);
+            div().absolute().inset_0().opacity(seen).child(tiles)
+        });
         let above = (!is_in).then(|| self.render_above(away, window, cx));
         if is_in {
             self.above.forget();
@@ -667,8 +679,8 @@ impl Render for Workspace {
             .bg(cx.tones().ground.paint())
             .text_color(cx.tones().cool.text)
             .text_size(cx.theme().font_size)
-            .children(tiles)
             .children(above)
+            .children(tiles)
             .children(sidebar)
             .child(top)
             // Deferred, so they are drawn over web pages too.

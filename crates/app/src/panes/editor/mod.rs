@@ -60,6 +60,8 @@ pub struct Left {
 
 const MOST_HISTORY: usize = 100;
 const BAR: Pixels = px(32.0);
+/// The space the kit's editor leaves before its line numbers and above its first line.
+const EDGE: Point<Pixels> = point(px(6.0), px(8.0));
 /// A cursor that moves on within this time was nowhere.
 const STAYS: Duration = Duration::from_millis(100);
 
@@ -211,17 +213,12 @@ impl EditorPane {
         self.picture = self.text().and_then(|text| {
             let editor = text.editor.read(cx);
             let line_height = editor.line_height()?;
-            let row = (-editor.scroll_y_f64() / f64::from(f32::from(line_height))) as usize;
-            let first = editor.display_map().display_row_to_buffer_line(row);
+            let rows_above = -editor.scroll_y_f64() / f64::from(f32::from(line_height));
+            let first = editor.display_map().display_row_to_buffer_line(rows_above as usize);
             let lines = Picture::of(editor.text(), highlight_of(&text.intelligence.path), first, cx);
+            let at = EDGE + point(editor.text_origin_offset()?, line_height * -(rows_above.fract() as f32));
             let size = cx.global::<TextScale>().code(config);
-            Some(Rc::new(Picture::new(
-                lines,
-                editor.text_origin_offset()?,
-                line_height,
-                size,
-                config.font.clone().into(),
-            )))
+            Some(Rc::new(Picture::new(lines, at, line_height, size, config.font.clone().into())))
         });
     }
 
