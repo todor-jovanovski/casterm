@@ -17,16 +17,16 @@ const TAB: &str = "Runs";
 const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 /// Where a folder's project starts.
-fn project(folder: PathBuf) -> PathBuf {
+pub(crate) fn project(folder: PathBuf) -> PathBuf {
     casterm_git::checkout(&folder).unwrap_or(folder)
 }
 
-async fn find(root: PathBuf) -> Result<Vec<Run>> {
+pub(crate) async fn find(root: PathBuf) -> Result<Vec<Run>> {
     Ok(tokio::task::spawn_blocking(move || runs::find(&root, Folder::of(&root).path())).await?)
 }
 
 /// The run with a name, which its kind may be left out of when only one matches.
-fn named(runs: Vec<Run>, name: &str) -> Result<Run> {
+pub(crate) fn named(runs: Vec<Run>, name: &str) -> Result<Run> {
     if let Some(run) = runs.iter().find(|run| run.name == name) {
         return Ok(run.clone());
     }
@@ -63,21 +63,15 @@ impl Core {
         Ok(json!({ "runs": runs.collect::<Result<Vec<_>>>()? }))
     }
 
-    /// Starts a run in a pane, or under the debugger, and again where it runs already.
+    /// Starts a run in a pane, and again where it runs already.
     pub(crate) fn start(
         &self,
         name: String,
         cwd: Option<PathBuf>,
-        debug: bool,
     ) -> impl Future<Output = Result<Value>> + Send + use<> {
         let (core, root) = (self.messages.clone(), project(self.folder(cwd, None)));
-        let debugger = self.debugger.clone();
         async move {
             let run = named(find(root.clone()).await?, &name)?;
-            if debug {
-                debugger.start(&run).await?;
-                return Ok(Value::Null);
-            }
             let pane = Self::then(&core, move |core| core.start_run(run, &root)).await??;
             Ok(json!({ "pane": pane }))
         }
@@ -129,8 +123,8 @@ impl Core {
         own.flat_map(|session| session.panes()).find(|pane| self.state.panes[pane].content.run() == Some(name))
     }
 
-    /// Interrupts a run, and closes its terminal on it when it does not end.
-    pub(crate) fn stop(&mut self, name: &str, cwd: Option<PathBuf>) -> Result<()> {
+    /// Interrupts a run, closes its terminal on it when it does not end, and gives its pane.
+    pub(crate) fn stop(&mut self, name: &str, cwd: Option<PathBuf>) -> Result<PaneId> {
         let root = project(self.folder(cwd, None));
         let pane = self.run_pane(name, &root).with_context(|| format!("{name} does not run"))?;
         let terminal = self.terminal(pane)?;
@@ -149,6 +143,6 @@ impl Core {
             };
             Self::then(&core, end).await
         });
-        Ok(())
+        Ok(pane)
     }
 }

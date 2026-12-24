@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::launch::{Build, Launch, python_of};
 use crate::tools::holds;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -22,14 +23,6 @@ pub struct Run {
     /// How to start it under a debugger, where Casterm knows.
     #[serde(skip)]
     pub debug: Option<Launch>,
-}
-
-/// A debug adapter's launch request. A build runs first, when there is one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Launch {
-    pub adapter: &'static str,
-    pub build: Option<String>,
-    pub config: Value,
 }
 
 #[derive(Deserialize)]
@@ -160,12 +153,7 @@ impl Place<'_> {
         scripts
             .keys()
             .map(|script| {
-                let config = json!({
-                    "type": "pwa-node", "request": "launch", "runtimeExecutable": manager,
-                    "runtimeArgs": ["run", script], "cwd": self.folder, "console": "internalConsole",
-                    "skipFiles": ["<node_internals>/**"],
-                });
-                let debug = Launch { adapter: "node", build: None, config };
+                let debug = Launch::node(&[manager.into(), "run".into(), script.clone()], self.folder);
                 self.run(format!("npm:{}{script}", self.prefix), format!("{manager} run {script}"), Some(debug))
             })
             .collect()
@@ -187,17 +175,12 @@ impl Place<'_> {
         for entry in std::fs::read_dir(self.folder.join("src/bin")).into_iter().flatten().flatten() {
             names.extend(entry.path().file_stem().map(|name| name.to_string_lossy().into_owned()));
         }
-        let workspace = self.upward().filter(|folder| folder.join("Cargo.toml").exists()).last().unwrap_or(self.folder);
         names
             .into_iter()
             .map(|bin| {
-                let program = workspace.join("target/debug").join(&bin);
-                let debug = Launch {
-                    adapter: "lldb",
-                    build: Some(format!("cargo build -p {package} --bin {bin}")),
-                    config: json!({ "request": "launch", "program": program, "cwd": self.root }),
-                };
-                self.run(format!("cargo:{bin}"), format!("cargo run -p {package} --bin {bin}"), Some(debug))
+                let arguments = ["run", "-p", package, "--bin", &bin].map(String::from);
+                let debug = Launch::cargo(&arguments, self.root).ok();
+                self.run(format!("cargo:{bin}"), format!("cargo {}", arguments.join(" ")), debug)
             })
             .collect()
     }
@@ -211,14 +194,9 @@ impl Place<'_> {
             return Vec::new();
         }
         let framework = FRAMEWORK.captures(&text).map(|found| found[1].to_owned()).unwrap_or_default();
-        let launch = |env: Value| Launch {
-            adapter: "coreclr",
-            build: Some("dotnet build".into()),
-            config: json!({
-                "type": "coreclr", "request": "launch", "cwd": self.folder, "env": env,
-                "program": self.folder.join(format!("bin/Debug/{framework}/{name}.dll")),
-            }),
-        };
+        let library = self.folder.join(format!("bin/Debug/{framework}/{name}.dll"));
+        let build = || Some(Build::Shell("dotnet build".into()));
+        let launch = |env: Value| Launch::dotnet(&library, &[], env, self.folder, build());
         let settings = self.read("Properties/launchSettings.json");
         // The file may start with a byte order mark, which JSON does not know.
         let settings =
@@ -248,27 +226,18 @@ impl Place<'_> {
         let main = self.read("main.go").is_some_and(|text| text.contains("package main"));
         let Some(module) = module.filter(|_| main) else { return Vec::new() };
         let name = self.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let config = json!({ "request": "launch", "mode": "debug", "program": self.folder, "cwd": module });
-        let debug = Launch { adapter: "go", build: None, config };
+        let debug = Launch::go("debug", self.folder, &[], module);
         vec![self.run(format!("go:{name}"), "go run .".into(), Some(debug))]
     }
 
     fn python(&self) -> Vec<Run> {
-        let python = if self.root.join(".venv/bin/python").exists() {
-            self.root.join(".venv/bin/python").to_string_lossy().into_owned()
-        } else {
-            "python3".to_owned()
-        };
+        let python = python_of(self.folder);
         [("manage.py", "runserver"), ("main.py", ""), ("app.py", "")]
             .into_iter()
             .filter(|(file, _)| self.folder.join(file).exists())
             .map(|(file, arguments)| {
-                let config = json!({
-                    "type": "python", "request": "launch", "program": self.folder.join(file), "cwd": self.folder,
-                    "args": arguments.split_whitespace().collect::<Vec<_>>(), "python": [python],
-                    "console": "internalConsole", "justMyCode": true,
-                });
-                let debug = Launch { adapter: "python", build: None, config };
+                let words: Vec<String> = arguments.split_whitespace().map(Into::into).collect();
+                let debug = Launch::python(json!({ "program": self.folder.join(file) }), &words, self.folder);
                 let command = format!("{python} {file} {arguments}").trim_end().to_owned();
                 self.run(format!("python:{}{file}", self.prefix), command, Some(debug))
             })

@@ -5,6 +5,7 @@ mod agents;
 mod code;
 mod config;
 mod core;
+mod debugging;
 mod disk;
 mod environment;
 mod locations;

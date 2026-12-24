@@ -8,6 +8,7 @@ use casterm_lang::Language;
 use casterm_lang::text::{self, Form};
 use casterm_proto::debugger::DebuggerState;
 use casterm_proto::location::Selection;
+use casterm_proto::request::Debugging;
 use casterm_proto::{Location, Request, paths};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{
@@ -470,6 +471,13 @@ impl TextFile {
 
     pub fn toggle_breakpoint(&self, line: u32, cx: &mut App) {
         let path = self.intelligence.path.clone();
-        request(Request::Breakpoint { path, line, condition: None, log: None }, cx);
+        let state = Hub::of(cx).read(cx).debugger.clone();
+        let is_there = state.breakpoints.iter().any(|it| it.path == path && it.line == line);
+        let action = if is_there {
+            Debugging::Clear { path, line }
+        } else {
+            Debugging::Break { path, line, condition: None, log: None }
+        };
+        request(Request::Debug { cwd: None, pane: None, action }, cx);
     }
 }

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use casterm_git::{Origin, Repo, parse_diff};
-use casterm_proto::debugger::DebuggerState;
+use casterm_proto::debugger::{DebuggerState, Program};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{LineDecoration, LineDecorationProvider};
@@ -24,7 +24,8 @@ impl DebugMarks {
         let own = state.breakpoints.iter().filter(|it| it.path == path);
         let mut breakpoints: Vec<(usize, bool)> = own.map(|it| (row(it.line), it.verified)).collect();
         breakpoints.sort_unstable();
-        let stopped = state.frames.first().filter(|frame| frame.path.as_deref() == Some(path)).map(|it| row(it.line));
+        let mut places = state.programs.iter().filter_map(Program::place);
+        let stopped = places.find(|(file, _)| *file == path).map(|(_, line)| row(line));
         Self { breakpoints, stopped }
     }
 }

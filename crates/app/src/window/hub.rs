@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use casterm_proto::client::{Connection, exchange, write_line};
-use casterm_proto::debugger::DebuggerState;
+use casterm_proto::debugger::{DebuggerState, Program};
 use casterm_proto::event::{Envelope, protocol};
 use casterm_proto::{Event, PaneId, Reply, Request, State, paths};
 use futures::channel::oneshot;
@@ -60,8 +60,8 @@ pub enum HubEvent {
     Daemon(Event),
     /// A program starts under the debugger, or stops at another line.
     Debugging {
+        program: Program,
         starts: bool,
-        at: Option<(PathBuf, u32)>,
     },
     /// The user is to choose one of some places.
     Choose {
@@ -276,10 +276,13 @@ impl Hub {
         match &event {
             Event::Debugger(state) => {
                 let before = std::mem::replace(&mut self.debugger, Rc::new(state.clone()));
-                let starts = state.run.is_some() && state.run != before.run;
-                let at = stopped_at(state).filter(|at| Some(at) != stopped_at(&before).as_ref());
-                if starts || at.is_some() {
-                    cx.emit(HubEvent::Debugging { starts, at });
+                for program in &state.programs {
+                    let known = before.programs.iter().find(|known| known.root == program.root && known.runs);
+                    let starts = program.runs && known.is_none();
+                    let stops = program.place().is_some() && known.and_then(Program::place) != program.place();
+                    if starts || stops {
+                        cx.emit(HubEvent::Debugging { program: program.clone(), starts });
+                    }
                 }
             }
             Event::Reveal { path, line } => self.reveal = Some((path.clone(), *line)),
@@ -311,12 +314,6 @@ impl Hub {
         let _ = self.requests.send(Envelope { id: self.last_id, request });
         self.last_id
     }
-}
-
-/// The line a debugged program is stopped at.
-fn stopped_at(state: &DebuggerState) -> Option<(PathBuf, u32)> {
-    let top = state.frames.first()?;
-    Some((top.path.clone()?, top.line))
 }
 
 /// Keeps a connection to the daemon, starting it when none runs and connecting again when it restarts.

@@ -1,9 +1,10 @@
 //! The debugger pane: where the program is stopped, its variables, and what it wrote.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
-use casterm_proto::debugger::{DebuggerState, Frame, Variable};
-use casterm_proto::request::Step;
+use casterm_proto::debugger::{DebuggerState, Frame, Program, Variable};
+use casterm_proto::request::Debugging;
 use casterm_proto::{Event, PaneId, Request};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -13,7 +14,7 @@ use gpui_kit::*;
 
 use crate::ui::{Looks, bar, icon_button, section};
 use crate::window::config::Config;
-use crate::window::hub::{Hub, HubEvent, ask, request};
+use crate::window::hub::{self, Hub, HubEvent, ask, request};
 use crate::window::theme::ActiveTones;
 use crate::window::windows;
 
@@ -40,7 +41,7 @@ impl DebuggerPane {
             cx.subscribe(&Hub::of(cx), |this, _, event: &HubEvent, cx| {
                 let HubEvent::Daemon(Event::Debugger(state)) = event else { return };
                 // References only hold until the program goes on.
-                if state.stopped.is_none() {
+                if this.program(state, cx).is_none_or(|program| program.stopped.is_none()) {
                     this.members.clear();
                     this.evaluated.clear();
                 }
@@ -66,12 +67,30 @@ impl DebuggerPane {
         }
     }
 
+    /// The program the pane is about: that of its session's project, or one that an agent of the session debugs elsewhere.
+    fn program<'a>(&self, debugger: &'a DebuggerState, cx: &App) -> Option<&'a Program> {
+        let state = hub::state(cx);
+        let session = state.session(state.place(self.pane)?.0)?;
+        let panes = session.panes();
+        let is_near = |program: &&Program| program.agent.is_some_and(|agent| panes.contains(&agent));
+        let own = debugger.program(&session.root);
+        // Of two, the one that goes on.
+        own.filter(|it| it.runs).or_else(|| debugger.programs.iter().rev().find(is_near)).or(own)
+    }
+
+    /// Where the project of that program starts.
+    fn project(&self, cx: &App) -> Option<PathBuf> {
+        let debugger = Hub::of(cx).read(cx).debugger.clone();
+        self.program(&debugger, cx).map(|program| program.root.clone())
+    }
+
     fn evaluate(&mut self, expression: String, cx: &mut Context<Self>) {
         if expression.is_empty() {
             return;
         }
         let name = expression.clone();
-        let asked = ask(Request::Evaluate { expression, frame: 0 }, cx);
+        let action = Debugging::Eval { expression, frame: None };
+        let asked = ask(Request::Debug { cwd: self.project(cx), pane: None, action }, cx);
         cx.spawn(async move |this, cx| {
             let answer = asked.await.and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string()));
             let value = answer.unwrap_or_else(|error| Variable { name, value: error, kind: None, reference: 0 });
@@ -88,7 +107,7 @@ impl DebuggerPane {
             return cx.notify();
         }
         self.members.insert(reference, None);
-        let asked = ask(Request::Variables { reference }, cx);
+        let asked = ask(Request::Variables { cwd: self.project(cx), reference }, cx);
         cx.spawn(async move |this, cx| {
             let members = asked.await.ok().and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -130,30 +149,33 @@ impl DebuggerPane {
     }
 }
 
-fn render_controls(state: &DebuggerState, cx: &App) -> impl IntoElement + use<> {
-    let (runs, stopped) = (state.run.is_some(), state.stopped.is_some());
-    let button = |icon: IconName, tip: &'static str, step: Step, on: bool| {
-        let button = icon_button(tip, icon, tip).disabled(!on);
-        button.on_click(move |_, _, cx| request(Request::Debug { step }, cx))
+fn render_controls(program: &Program, cx: &App) -> impl IntoElement + use<> {
+    let (runs, stopped) = (program.runs, program.stopped.is_some());
+    let button = |icon: IconName, tip: &'static str, action: Debugging, on: bool| {
+        let (button, cwd) = (icon_button(tip, icon, tip).disabled(!on), Some(program.root.clone()));
+        button.on_click(move |_, _, cx| {
+            request(Request::Debug { cwd: cwd.clone(), pane: None, action: action.clone() }, cx);
+        })
     };
     // Where it is stopped, the program waits for the user as an agent would.
     let ink = if stopped { cx.tones().asks.ink } else { cx.tones().ink.faint };
-    let words: SharedString = match (&state.run, &state.stopped) {
-        (None, _) => "Nothing is being debugged".into(),
-        (Some(run), None) => format!("{run} is running").into(),
-        (Some(run), Some(why)) => format!("{run} stopped: {why}").into(),
+    let words: SharedString = match &program.stopped {
+        _ if program.name.is_empty() => "Nothing is being debugged".into(),
+        Some(why) => format!("{} stopped: {why}", program.name).into(),
+        None if runs => format!("{} is running", program.name).into(),
+        None => format!("{} has ended", program.name).into(),
     };
     bar()
         .gap_1()
         .child(if stopped || !runs {
-            button(IconName::Play, "Continue", Step::Continue, stopped)
+            button(IconName::Play, "Continue", Debugging::Continue, stopped)
         } else {
-            button(IconName::Pause, "Pause", Step::Pause, runs)
+            button(IconName::Pause, "Pause", Debugging::Pause, runs)
         })
-        .child(button(IconName::RedoDot, "Step over", Step::Over, stopped))
-        .child(button(IconName::ArrowDownToDot, "Step into", Step::Into, stopped))
-        .child(button(IconName::ArrowUpFromDot, "Step out", Step::Out, stopped))
-        .child(button(IconName::Square, "Stop", Step::Stop, runs))
+        .child(button(IconName::RedoDot, "Step over", Debugging::Over, stopped))
+        .child(button(IconName::ArrowDownToDot, "Step into", Debugging::Into, stopped))
+        .child(button(IconName::ArrowUpFromDot, "Step out", Debugging::Out, stopped))
+        .child(button(IconName::Square, "Stop", Debugging::Stop, runs))
         .child(div().px_2().truncate().text_color(ink).child(words))
 }
 
@@ -186,15 +208,17 @@ impl Focusable for DebuggerPane {
 
 impl Render for DebuggerPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = Hub::of(cx).read(cx).debugger.clone();
+        let debugger = Hub::of(cx).read(cx).debugger.clone();
+        let nothing = Program::default();
+        let program = self.program(&debugger, cx).unwrap_or(&nothing);
         let mut variables = Vec::new();
-        for variable in self.evaluated.iter().chain(&state.variables) {
+        for variable in self.evaluated.iter().chain(&program.variables) {
             self.render_variable(variable, 0, &mut variables, cx);
         }
         let frames: Vec<_> =
-            state.frames.iter().enumerate().map(|(index, frame)| render_frame(index, frame, self.pane, cx)).collect();
-        let above = state.output.rmatch_indices('\n').nth(OUTPUT_LINES).map_or(0, |(at, _)| at + 1);
-        let output = state.output[above..].to_owned();
+            program.frames.iter().enumerate().map(|(index, frame)| render_frame(index, frame, self.pane, cx)).collect();
+        let above = program.output.rmatch_indices('\n').nth(OUTPUT_LINES).map_or(0, |(at, _)| at + 1);
+        let output = program.output[above..].to_owned();
         let column =
             |id: &'static str| v_flex().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().px(px(7.0)).py_1();
         let well = || div().flex_none().mx(px(10.0)).mb(px(10.0)).rounded(px(10.0)).bg(cx.tones().well);
@@ -202,7 +226,7 @@ impl Render for DebuggerPane {
             .size_full()
             .track_focus(&self.focus)
             .text_sm()
-            .child(render_controls(&state, cx))
+            .child(render_controls(program, cx))
             .child(
                 h_flex()
                     .flex_1()

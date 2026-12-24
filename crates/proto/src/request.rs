@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agent::Report;
+use crate::debugger::Exceptions;
 use crate::terminal::Colors;
 use crate::{Location, PaneContent, PaneId, SessionId, Side, TabId};
 
@@ -44,6 +45,7 @@ pub struct Open {
     /// runs instead.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
     pub run: Option<String>,
     /// Variables a terminal's program gets besides the user's.
     #[arg(skip)]
@@ -91,14 +93,72 @@ pub enum Until {
     Text,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
-#[serde(rename_all = "kebab-case")]
-pub enum Step {
+/// What is done with a debugged program.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Subcommand)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum Debugging {
+    /// Starts a run configuration by its name, or a command, such as a test, in place of what the project debugs now.
+    Start {
+        #[serde(default)]
+        name: Option<String>,
+        /// Such as `npx vitest run cart` or `cargo test parses`.
+        #[arg(last = true)]
+        #[serde(default)]
+        command: Vec<String>,
+    },
+    /// Sets a breakpoint, in place of the one the line has.
+    Break {
+        path: PathBuf,
+        line: u32,
+        /// Stops only where this holds.
+        #[arg(long)]
+        #[serde(default)]
+        condition: Option<String>,
+        /// Writes this instead of stopping, with expressions in braces.
+        #[arg(long)]
+        #[serde(default)]
+        log: Option<String>,
+    },
+    /// Removes a breakpoint.
+    Clear { path: PathBuf, line: u32 },
+    /// Stops where exceptions are `thrown`, where they are `unhandled`, as it does without this, or at `none`.
+    Exceptions {
+        #[arg(value_enum)]
+        stop: Exceptions,
+    },
+    /// Where it is stopped, with its variables, and what it wrote since you last asked.
+    Look {
+        /// The variables of another place in the stack, by its number there.
+        #[arg(long)]
+        #[serde(default)]
+        frame: Option<usize>,
+    },
+    /// The value of an expression where it is stopped.
+    Eval {
+        expression: String,
+        /// Which place in the stack, from 0 for the top.
+        #[arg(long)]
+        #[serde(default)]
+        frame: Option<usize>,
+    },
+    /// Goes on until the next stop.
     Continue,
-    Pause,
+    /// Goes on to the next line.
     Over,
+    /// Goes on into what the line calls.
     Into,
+    /// Goes on to where this was called.
     Out,
+    /// Stops it wherever it is.
+    Pause,
+    /// Waits until it stops or ends.
+    Wait {
+        /// Seconds to wait at most.
+        #[arg(long, default_value_t = default_wait())]
+        #[serde(default = "default_wait")]
+        timeout: u64,
+    },
+    /// Ends it.
     Stop,
 }
 
@@ -243,7 +303,7 @@ pub struct Paper {
     #[arg(long)]
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// A folder of the project; the one you are in without it.
+    /// A folder of the project; yours without one.
     #[arg(long)]
     #[serde(default)]
     pub cwd: Option<PathBuf>,
@@ -290,7 +350,7 @@ pub struct NewReview {
     #[serde(default)]
     #[schemars(skip)]
     pub conversation: Option<String>,
-    /// A folder of the project; the one you are in without it.
+    /// A folder of the project; yours without one.
     #[arg(long)]
     #[serde(default)]
     pub cwd: Option<PathBuf>,
@@ -366,6 +426,7 @@ pub enum Request {
         /// Opens it beside everything in the tab, rather than beside the pane alone.
         #[arg(long)]
         #[serde(default)]
+        #[schemars(skip)]
         whole: bool,
         #[command(flatten)]
         #[serde(flatten)]
@@ -577,7 +638,7 @@ pub enum Request {
 
     /// The project's run configurations, and which are running.
     Runs {
-        /// A folder of the project; the one you are in without it.
+        /// A folder of the project; yours without one.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -585,55 +646,39 @@ pub enum Request {
     /// Starts a run configuration, or restarts it when it runs.
     Run {
         name: String,
-        /// A folder of the project; the one you are in without it.
+        /// A folder of the project; yours without one.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
-        /// Starts it under the debugger.
-        #[arg(long)]
-        #[serde(default)]
-        debug: bool,
     },
     /// Ends a run configuration that runs.
     StopRun {
         name: String,
-        /// A folder of the project; the one you are in without it.
+        /// A folder of the project; yours without one.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
     },
 
-    /// Sets a breakpoint, or removes it when it is there and nothing about it changes.
-    Breakpoint {
-        path: PathBuf,
-        line: u32,
-        /// Stops only where this holds.
-        #[arg(long)]
-        #[serde(default)]
-        condition: Option<String>,
-        /// Prints this instead of stopping, with expressions in braces.
-        #[arg(long)]
-        #[serde(default)]
-        log: Option<String>,
-    },
-    /// Continues, pauses, steps or stops the debugged program.
+    /// Debugs a program of the project, one at a time, which the user sees too. What lets it go on answers at its next
+    /// stop.
     Debug {
-        #[arg(value_enum)]
-        step: Step,
-    },
-    /// The debugged program: whether it is stopped, its stack, its variables and its output.
-    DebugState,
-    /// The value of an expression where the program is stopped.
-    Evaluate {
-        expression: String,
-        /// Which frame of the stack, from 0 for the top.
-        #[arg(long, default_value_t = 0)]
+        /// A folder of the project; yours without one.
+        #[arg(long, global = true)]
         #[serde(default)]
-        frame: usize,
+        cwd: Option<PathBuf>,
+        /// The agent's pane, beside which the user sees the program; none where the user debugs.
+        #[arg(skip)]
+        #[serde(default)]
+        #[schemars(skip)]
+        pane: Option<PaneId>,
+        #[command(subcommand)]
+        #[serde(flatten)]
+        action: Debugging,
     },
     /// A structured value's members, by the reference the debugger gave it.
     #[command(skip)]
-    Variables { reference: i64 },
+    Variables { cwd: Option<PathBuf>, reference: i64 },
 
     /// A board's columns and cards.
     Board {
@@ -665,7 +710,7 @@ pub enum Request {
         /// The note's name, or its path in the notes folder.
         name: String,
         text: String,
-        /// A folder of the project; the one you are in without it.
+        /// A folder of the project; yours without one.
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
@@ -799,6 +844,14 @@ impl Request {
         Self::Open { target: path.to_string_lossy().into_owned(), line, pane: beside, cwd: None, background: false }
     }
 
+    /// The same, but for an opened pane that leaves the focus where it is.
+    pub fn in_background(mut self) -> Self {
+        if let Self::Open { background, .. } = &mut self {
+            *background = true;
+        }
+        self
+    }
+
     pub fn open_session(path: PathBuf) -> Self {
         Self::OpenSession { path, name: None, command: Vec::new() }
     }
@@ -830,10 +883,7 @@ impl Request {
         "runs",
         "run",
         "stop-run",
-        "breakpoint",
         "debug",
-        "debug-state",
-        "evaluate",
         "board",
         "add-card",
         "move-card",

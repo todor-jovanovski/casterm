@@ -116,7 +116,8 @@ fn shorten(schema: &mut Value) {
     let Some(fields) = schema.as_object_mut() else { return };
     fields.remove("format");
     fields.remove("minimum");
-    if matches!(fields.get("default"), Some(Value::Null | Value::Bool(false))) {
+    let says_nothing = |it: &Value| matches!(it, Value::Null | Value::Bool(false)) || *it == json!([]);
+    if fields.get("default").is_some_and(says_nothing) {
         fields.remove("default");
     }
     // What may be left out may also be null, which nobody has to know.

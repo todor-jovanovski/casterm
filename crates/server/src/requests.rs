@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use casterm_proto::event::protocol;
-use casterm_proto::request::{Open, Step};
+use casterm_proto::request::Open;
 use casterm_proto::{PaneId, Request, State};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -150,19 +150,14 @@ impl Core {
             Request::Format { path } => later(async move { Ok(json!({ "text": languages.format(&path).await? })) }),
 
             Request::Runs { cwd } => later(self.runs(cwd)),
-            Request::Run { name, cwd, debug } => later(self.start(name, cwd, debug)),
-            Request::StopRun { name, cwd } => now(self.stop(&name, cwd)),
+            Request::Run { name, cwd } => later(self.start(name, cwd)),
+            Request::StopRun { name, cwd } => now(self.stop(&name, cwd).map(|_| ())),
 
-            Request::Breakpoint { path, line, condition, log } => later(async move {
-                let set = debugger.toggle(path, line, condition, log).await?;
-                Ok(json!({ "breakpoint": if set { "set" } else { "removed" } }))
-            }),
-            Request::Debug { step } => later(async move { debugger.step(step).await }),
-            Request::DebugState => now(Ok(debugger.state())),
-            Request::Evaluate { expression, frame } => {
-                later(async move { debugger.evaluate(&expression, frame).await })
+            Request::Debug { cwd, pane, action } => later(self.debug(cwd, pane, action)),
+            Request::Variables { cwd, reference } => {
+                let folder = self.folder(cwd, None);
+                later(async move { debugger.variables(&folder, reference).await })
             }
-            Request::Variables { reference } => later(async move { debugger.variables(reference).await }),
 
             Request::Board { paper } => now(self.board(paper)),
             Request::AddCard { text, column, paper } => {
@@ -193,7 +188,7 @@ impl Core {
                 self.runtime.spawn(async move {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     // Unlike the terminals' programs, these are not handed over.
-                    let _ = debugger.step(Step::Stop).await;
+                    debugger.end_all().await;
                     languages.end().await;
                     Self::then(&core, move |core| {
                         if let Err(error) = core.upgrade(program) {

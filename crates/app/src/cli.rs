@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use casterm_proto::client::Connection;
-use casterm_proto::request::{Browse, NewAgent, NewReview, Open};
+use casterm_proto::request::{Browse, Debugging, NewAgent, NewReview, Open};
 use casterm_proto::{Request, paths};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -97,6 +97,7 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
         | Request::Runs { cwd }
         | Request::Run { cwd, .. }
         | Request::StopRun { cwd, .. }
+        | Request::Variables { cwd, .. }
         | Request::Note { cwd, .. } => whole(cwd.get_or_insert_default()),
         Request::Board { paper }
         | Request::AddCard { paper, .. }
@@ -107,12 +108,19 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
             whole(paper.cwd.get_or_insert_default());
             paper.path.iter_mut().for_each(whole);
         }
-        Request::OpenSession { path, .. } | Request::Breakpoint { path, .. } => whole(path),
+        Request::OpenSession { path, .. } => whole(path),
         Request::Definition { symbol, .. } | Request::Usages { symbol, .. } | Request::Hover { symbol, .. } => {
             whole(&mut symbol.path);
         }
         Request::Diagnostics { paths, .. } => paths.iter_mut().for_each(whole),
         Request::Propose { path, text, .. } => [path, text].into_iter().for_each(whole),
+        Request::Debug { cwd, pane, action } => {
+            whole(cwd.get_or_insert_default());
+            *pane = std::env::var(paths::PANE_VAR).ok().and_then(|pane| pane.parse().ok());
+            if let Debugging::Break { path, .. } | Debugging::Clear { path, .. } = action {
+                whole(path);
+            }
+        }
         Request::Browser { action: Browse::Upload { files, .. }, .. } => files.iter_mut().for_each(whole),
         Request::Browser { action: Browse::Open { address }, .. } if here.join(&*address).is_file() => {
             *address = format!("file://{}", here.join(&*address).display());

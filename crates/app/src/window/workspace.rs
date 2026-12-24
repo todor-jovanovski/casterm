@@ -1,10 +1,10 @@
 //! A window's root: it shows the window's tab and turns commands into requests.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use casterm_proto::request::{Browse, Kind, NewAgent as StartAgent, NewReview, Open, Step};
+use casterm_proto::debugger::Program;
+use casterm_proto::request::{Browse, Debugging, Kind, NewAgent as StartAgent, NewReview, Open};
 use casterm_proto::{Ask, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
@@ -185,7 +185,7 @@ impl Workspace {
                 self.say(note.offering("Install it", move |_, cx| windows::install(&install, beside, cx)), cx);
             }
             HubEvent::Daemon(Event::Folder { path }) => self.show_folder(path.clone(), cx),
-            HubEvent::Debugging { starts, at } => self.debugging(*starts, at.as_ref(), cx),
+            HubEvent::Debugging { program, starts } => self.debugging(program, *starts, cx),
             HubEvent::Choose { title, places } => {
                 self.find(Mode::Places { title, places: places.clone() }, window, cx);
             }
@@ -230,19 +230,47 @@ impl Workspace {
         }
     }
 
-    /// Shows the debugger as a program starts under it, and the line where it stops.
-    fn debugging(&self, starts: bool, at: Option<&(PathBuf, u32)>, cx: &mut Context<Self>) {
-        let pane = self.pane(cx);
-        if starts && self.pane_of(Kind::Debug, cx).is_none() {
+    /// Shows the debugger as a program starts under it, and the line where it stops: beside the agent that debugs it, or
+    /// else where the user is, who goes there unless they are in another session.
+    fn debugging(&self, program: &Program, starts: bool, cx: &mut Context<Self>) {
+        let state = state(cx);
+        let is_here = self.here(&state, cx).is_some_and(|(here, _)| program.is_in(&here.root));
+        let own = program.agent.filter(|agent| state.panes.contains_key(agent));
+        // Where the user is in the program's own session.
+        let there = state.sessions.iter().find(|session| program.is_in(&session.root));
+        let there = there.and_then(|session| session.tab(session.active_tab)).map(|tab| tab.active_pane);
+        let beside = own.or(if is_here { self.pane(cx) } else { there });
+        let session = beside.and_then(|pane| state.session(state.place(pane)?.0));
+        let panes = session.map(Session::panes).unwrap_or_default();
+        let shows = panes.iter().any(|pane| state.panes[pane].content.kind() == Kind::Debug);
+        if starts
+            && !shows
+            && let Some(pane) = beside
+        {
             let open = Open { kind: Some(Kind::Debug), background: true, ..Open::default() };
-            request(Request::Split { pane, side: Side::Down, whole: true, open }, cx);
+            request(Request::Split { pane: Some(pane), side: Side::Down, whole: true, open }, cx);
         }
-        if let Some((path, line)) = at {
-            let state = Hub::of(cx).read(cx).debugger.clone();
-            let (run, why) = (state.run.as_deref().unwrap_or("The program"), state.stopped.as_deref());
-            self.say(Note::new(format!("{run} stopped: {}", why.unwrap_or("at a line"))), cx);
-            windows::open(Request::open(path, Some(*line), pane), cx);
+        let Some((path, line)) = program.place() else { return };
+        let show = Request::open(path, Some(line), beside);
+        let words = format!("{} stopped: {}", program.name, program.stopped.as_deref().unwrap_or("at a line"));
+        match (own, is_here) {
+            (Some(_), _) => request(show.in_background(), cx),
+            (None, true) => {
+                self.say(Note::new(words), cx);
+                windows::open(show, cx);
+            }
+            (None, false) => {
+                let note = Note::new(words).offering("Go there", move |_, cx| windows::open(show.clone(), cx));
+                self.say(note, cx);
+            }
         }
+    }
+
+    /// Has the debugger do something with the program of the session.
+    fn debug(&self, action: Debugging, cx: &mut Context<Self>) {
+        let state = state(cx);
+        let cwd = self.here(&state, cx).map(|(session, _)| session.root.clone());
+        request(Request::Debug { cwd, pane: None, action }, cx);
     }
 
     /// Brings the window to what the daemon says now.
@@ -581,11 +609,11 @@ impl Workspace {
             OpenCanvas => |this, _window, cx| this.open_tool(Kind::Canvas, cx);
             OpenBrowser => |this, _window, cx| this.open_tool(Kind::Browser, cx);
             OpenDebugger => |this, _window, cx| this.open_tool(Kind::Debug, cx);
-            DebugContinue => |_this, _window, cx| request(Request::Debug { step: Step::Continue }, cx);
-            DebugOver => |_this, _window, cx| request(Request::Debug { step: Step::Over }, cx);
-            DebugInto => |_this, _window, cx| request(Request::Debug { step: Step::Into }, cx);
-            DebugOut => |_this, _window, cx| request(Request::Debug { step: Step::Out }, cx);
-            DebugStop => |_this, _window, cx| request(Request::Debug { step: Step::Stop }, cx);
+            DebugContinue => |this, _window, cx| this.debug(Debugging::Continue, cx);
+            DebugOver => |this, _window, cx| this.debug(Debugging::Over, cx);
+            DebugInto => |this, _window, cx| this.debug(Debugging::Into, cx);
+            DebugOut => |this, _window, cx| this.debug(Debugging::Out, cx);
+            DebugStop => |this, _window, cx| this.debug(Debugging::Stop, cx);
 
             BiggerText => |_this, _window, cx| TextScale::change(1, cx);
             SmallerText => |_this, _window, cx| TextScale::change(-1, cx);

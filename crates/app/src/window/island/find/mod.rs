@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use casterm_proto::request::Debugging;
 use casterm_proto::{PaneId, Request, paths};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -401,8 +402,15 @@ impl Find {
             Act::OpenFile(path, line) => windows::open(Request::open(&path, line, pane), cx),
             Act::OpenSession(path) => windows::open(Request::open_session(path), cx),
             Act::Run(name) => {
-                let debug = matches!(self.mode, Mode::Runs { debug: true });
-                request(Request::Run { name, cwd: self.folder(cx), debug }, cx);
+                let cwd = self.folder(cx);
+                let run = match self.mode {
+                    Mode::Runs { debug: true } => {
+                        let action = Debugging::Start { name: Some(name), command: Vec::new() };
+                        Request::Debug { cwd, pane: None, action }
+                    }
+                    _ => Request::Run { name, cwd },
+                };
+                request(run, cx);
             }
         }
     }

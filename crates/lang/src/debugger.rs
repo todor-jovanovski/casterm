@@ -1,18 +1,20 @@
-//! The debugger: one debugged program at a time, through the debug adapter of its language.
+//! The debugger: one debugged program for each project, through the debug adapter of its language.
 //!
 //! js-debug makes a session of its own for each process it follows, which it asks its client to open; those are
 //! further connections here, and the one that stopped last is the one steps and values are about.
 
-use std::collections::BTreeSet;
+mod answers;
+
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use casterm_proto::debugger::{Breakpoint, DebuggerState, Frame, Variable};
-use casterm_proto::request::Step;
+use casterm_proto::PaneId;
+use casterm_proto::debugger::{Breakpoint, DebuggerState, Exceptions, Frame, Program, Variable};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio::process::Command;
@@ -20,25 +22,60 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
 use crate::languages::KNOWN;
-use crate::runs::{Launch, Run};
+use crate::launch::Launch;
 use crate::tools::Tool;
 use crate::wire::{self, Peer, lock};
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// How long a program may take to end before its adapter is ended with it.
+const ENDS_WITHIN: Duration = Duration::from_secs(1);
 /// What a program wrote last, as much as is kept.
 const OUTPUT: usize = 200_000;
+/// A program has started once it has written nothing for a moment, or after `STARTS_WITHIN` at last.
+const STARTS_WITHIN: Duration = Duration::from_secs(15);
+const STARTED: Duration = Duration::from_millis(1500);
 
 #[derive(Clone)]
 pub struct Debugger(Arc<Inner>);
 
 struct Inner {
-    session: Mutex<Option<Arc<Session>>>,
-    /// What everyone sees. Its breakpoints outlive what is debugged.
+    /// Those that go on, by where their projects start.
+    sessions: Mutex<HashMap<PathBuf, Arc<Session>>>,
+    /// What everyone sees.
     state: watch::Sender<DebuggerState>,
+    outputs: Mutex<HashMap<PathBuf, Output>>,
+}
+
+/// How much a program wrote, how much of that agents have read, and when it wrote last.
+struct Output {
+    written: usize,
+    read: usize,
+    at: Instant,
+}
+
+/// What is to be debugged.
+pub struct Start {
+    /// Where its project starts.
+    pub root: PathBuf,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub launch: Launch,
+    /// The pane of the agent that debugs it.
+    pub agent: Option<PaneId>,
+}
+
+/// How a program goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Continue,
+    Over,
+    Into,
+    Out,
 }
 
 struct Session {
+    root: PathBuf,
     port: Option<u16>,
     connections: Mutex<Vec<Arc<Connection>>>,
     /// The connection that stopped last, and the thread it stopped in.
@@ -49,23 +86,22 @@ struct Session {
 struct Connection {
     peer: Peer,
     ready: watch::Sender<bool>,
+    /// The filters the adapter has for exceptions.
+    filters: Mutex<Vec<String>>,
+    /// The places of breakpoints, by the adapter's numbers for them.
+    places: Mutex<HashMap<i64, (PathBuf, u32)>>,
 }
 
-fn write(state: &mut DebuggerState, words: &str) {
-    state.output.push_str(words);
-    let cut = state.output.ceil_char_boundary(state.output.len().saturating_sub(OUTPUT));
-    state.output.drain(..cut);
-}
-
-fn go_on(state: &mut DebuggerState) {
-    state.stopped = None;
-    state.frames.clear();
-    state.variables.clear();
+fn go_on(program: &mut Program) {
+    program.stopped = None;
+    program.frames.clear();
+    program.variables.clear();
 }
 
 impl Default for Debugger {
     fn default() -> Self {
-        Self(Arc::new(Inner { session: Mutex::default(), state: watch::Sender::default() }))
+        let (sessions, outputs) = (Mutex::default(), Mutex::default());
+        Self(Arc::new(Inner { sessions, state: watch::Sender::default(), outputs }))
     }
 }
 
@@ -83,45 +119,65 @@ impl Debugger {
         self.0.state.send_modify(change);
     }
 
-    /// Starts a run under its language's debugger, in place of what is debugged now.
-    pub async fn start(&self, run: &Run) -> Result<()> {
-        let launch = run.debug.as_ref().with_context(|| format!("{} cannot be debugged yet", run.name))?;
+    fn change_program(&self, root: &Path, change: impl FnOnce(&mut Program)) {
+        self.change(|state| {
+            if let Some(program) = state.programs.iter_mut().find(|program| program.root == root) {
+                change(program);
+            }
+        });
+    }
+
+    fn write(&self, root: &Path, words: &str) {
+        if let Some(output) = lock(&self.0.outputs).get_mut(root) {
+            (output.written, output.at) = (output.written + words.len(), Instant::now());
+        }
+        self.change_program(root, |program| {
+            program.output.push_str(words);
+            let cut = program.output.ceil_char_boundary(program.output.len().saturating_sub(OUTPUT));
+            program.output.drain(..cut);
+        });
+    }
+
+    /// Starts a program under its language's debugger, in place of the one its project debugs now.
+    pub async fn start(&self, start: Start) -> Result<()> {
+        let Start { root, name, cwd, mut launch, agent } = start;
         let adapter = KNOWN.adapters.iter().find(|it| it.name == launch.adapter).context("no such adapter")?;
-        let Some(program) = adapter.find(&run.cwd).or_else(|| from_xcode(&adapter.command[0])) else {
+        let Some(debugger) = adapter.find(&cwd).or_else(|| from_xcode(&adapter.command[0])) else {
             let install = adapter.install().unwrap_or_default();
             bail!("the debugger for {} is not installed; install it with: {install}", launch.adapter);
         };
-        self.step(Step::Stop).await.ok();
+        self.end(&root).await;
+        lock(&self.0.outputs).insert(root.clone(), Output { written: 0, read: 0, at: Instant::now() });
         self.change(|state| {
-            go_on(state);
-            state.output.clear();
-            state.run = Some(run.name.clone());
+            state.programs.retain(|program| program.root != root);
+            state.programs.push(Program { root: root.clone(), name, agent, runs: true, ..Program::default() });
         });
-        let started = self.build_and_launch(run, launch, adapter, &program).await;
+        let started = async {
+            launch.build(&cwd, |words| self.write(&root, words)).await?;
+            self.launch_adapter(&root, &cwd, launch, adapter, &debugger).await
+        };
+        let started = started.await;
         if let Err(error) = &started {
-            self.change(|state| {
-                state.run = None;
-                write(state, &format!("{error:#}\n"));
-            });
+            self.write(&root, &format!("{error:#}\n"));
+            self.change_program(&root, |program| program.runs = false);
         }
         started
     }
 
-    async fn build_and_launch(&self, run: &Run, launch: &Launch, adapter: &Tool, program: &Path) -> Result<()> {
-        if let Some(build) = &launch.build {
-            self.change(|state| write(state, &format!("$ {build}\n")));
-            let built = Command::new("sh").args(["-c", build]).current_dir(&run.cwd).output().await?;
-            if !built.status.success() {
-                let said = [built.stdout, built.stderr].concat();
-                bail!("the build failed:\n{}", String::from_utf8_lossy(&said).trim());
-            }
-        }
+    async fn launch_adapter(
+        &self,
+        root: &Path,
+        cwd: &Path,
+        launch: Launch,
+        adapter: &Tool,
+        program: &Path,
+    ) -> Result<()> {
         let port = adapter.command.iter().any(|it| it.contains("$PORT")).then(free_port).transpose()?;
         let arguments =
             adapter.command[1..].iter().map(|it| it.replace("$PORT", &port.unwrap_or_default().to_string()));
         let mut child = Command::new(program)
             .args(arguments)
-            .current_dir(&run.cwd)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(if port.is_some() { Stdio::null() } else { Stdio::piped() })
             .stderr(Stdio::null())
@@ -129,6 +185,7 @@ impl Debugger {
             .spawn()
             .context("the debugger does not start")?;
         let session = Arc::new(Session {
+            root: root.to_owned(),
             port,
             connections: Mutex::default(),
             stopped: Mutex::default(),
@@ -146,7 +203,7 @@ impl Debugger {
             }
         };
         let connection = self.listen(&session, ends);
-        *lock(&self.0.session) = Some(session.clone());
+        lock(&self.0.sessions).insert(root.to_owned(), session.clone());
         let (debugger, watched) = (self.clone(), session.clone());
         tokio::spawn(async move {
             // The adapter lives as long as its session, and the other way round.
@@ -158,7 +215,7 @@ impl Debugger {
             drop(child);
             debugger.over(&watched);
         });
-        self.launch(&connection, launch.config.clone()).await
+        self.launch(&connection, launch.config).await
     }
 
     /// Takes a connection to the adapter, whose events change the state.
@@ -167,7 +224,8 @@ impl Debugger {
         session: &Arc<Session>,
         (peer, mut received): (Peer, UnboundedReceiver<Value>),
     ) -> Arc<Connection> {
-        let connection = Arc::new(Connection { peer, ready: watch::Sender::new(false) });
+        let ready = watch::Sender::new(false);
+        let connection = Arc::new(Connection { peer, ready, filters: Mutex::default(), places: Mutex::default() });
         lock(&session.connections).push(connection.clone());
         let (debugger, session, listening) = (self.clone(), session.clone(), connection.clone());
         tokio::spawn(async move {
@@ -217,15 +275,9 @@ impl Debugger {
         for path in files {
             self.set_breakpoints(connection, &path).await?;
         }
-        let filters: Vec<&str> = abilities["exceptionBreakpointFilters"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|filter| filter["filter"].as_str())
-            // Only what nothing handles; what a program handles is its own business.
-            .filter(|filter| ["uncaught", "unhandled", "user-unhandled", "userUnhandled"].contains(filter))
-            .collect();
-        connection.ask("setExceptionBreakpoints", json!({ "filters": filters })).await.ok();
+        let filters = abilities["exceptionBreakpointFilters"].as_array().into_iter().flatten();
+        *lock(&connection.filters) = filters.filter_map(|it| it["filter"].as_str()).map(str::to_owned).collect();
+        connection.stop_at(self.state().exceptions).await.ok();
         if abilities["supportsConfigurationDoneRequest"] == true {
             connection.ask("configurationDone", json!({})).await?;
         }
@@ -264,7 +316,7 @@ impl Debugger {
     /// Opens a session of its own for a process the adapter follows.
     fn follow(&self, session: Arc<Session>, config: Value) {
         let Some(port) = session.port else { return };
-        let debugger = self.clone();
+        let (debugger, root) = (self.clone(), session.root.clone());
         // Boxed, since following a process leads back here.
         let following: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
             let followed = async {
@@ -273,7 +325,7 @@ impl Debugger {
                 debugger.launch(&connection, config).await
             };
             if let Err(error) = followed.await {
-                debugger.change(|state| write(state, &format!("{error:#}\n")));
+                debugger.write(&root, &format!("{error:#}\n"));
             }
         });
         tokio::spawn(following);
@@ -284,17 +336,35 @@ impl Debugger {
         match message["event"].as_str() {
             Some("initialized") => drop(connection.ready.send_replace(true)),
             Some("output") if body["category"] != "telemetry" => {
-                self.change(|state| write(state, body["output"].as_str().unwrap_or_default()));
+                self.write(&session.root, body["output"].as_str().unwrap_or_default());
             }
             Some("stopped") => {
                 let thread = body["threadId"].as_i64().unwrap_or(1);
                 *lock(&session.stopped) = Some((connection.clone(), thread));
-                let words = [&body["description"], &body["text"], &body["reason"]];
-                let why = words.into_iter().find_map(Value::as_str).unwrap_or("stopped").to_owned();
-                let (debugger, connection) = (self.clone(), connection.clone());
-                tokio::spawn(async move { debugger.show_stop(&connection, thread, why).await });
+                let says = |what: &str| body[what].as_str().filter(|it| !it.is_empty()).map(str::to_owned);
+                let why = says("description").or_else(|| says("reason")).unwrap_or_else(|| "stopped".into());
+                let is_exception = body["reason"] == "exception";
+                let why = match says("text").filter(|text| is_exception && !why.contains(text)) {
+                    Some(text) => format!("{why}: {text}"),
+                    None => why,
+                };
+                let (debugger, session) = (self.clone(), session.clone());
+                tokio::spawn(async move { debugger.show_stop(&session, is_exception, why).await });
             }
             Some("continued") => self.goes_on(session),
+            Some("exited") => self.change_program(&session.root, |it| it.exit_code = body["exitCode"].as_i64()),
+            // js-debug only knows whether it can set one once it has loaded the file.
+            Some("breakpoint") => {
+                let place = body["breakpoint"]["id"].as_i64().and_then(|id| lock(&connection.places).get(&id).cloned());
+                if let Some((path, line)) = place.filter(|_| body["breakpoint"]["verified"] == true) {
+                    self.change(|state| {
+                        let its = |it: &&mut Breakpoint| it.path == path && it.line == line;
+                        if let Some(breakpoint) = state.breakpoints.iter_mut().find(its) {
+                            breakpoint.verified = true;
+                        }
+                    });
+                }
+            }
             Some("terminated") => {
                 // One followed process's end is not the program's.
                 let first = lock(&session.connections).first().is_some_and(|first| Arc::ptr_eq(first, connection));
@@ -306,7 +376,18 @@ impl Debugger {
         }
     }
 
-    async fn show_stop(&self, connection: &Arc<Connection>, thread: i64, why: String) {
+    async fn show_stop(&self, session: &Session, is_exception: bool, mut why: String) {
+        let Some((connection, thread)) = lock(&session.stopped).clone() else { return };
+        if is_exception && let Ok(info) = connection.ask("exceptionInfo", json!({ "threadId": thread })).await {
+            let line = |words: &Value| words.as_str()?.lines().next().filter(|it| !it.is_empty()).map(str::to_owned);
+            // Python's comes with a note about itself.
+            let kind = line(&info["details"]["typeName"]).and_then(|it| Some(it.split("  ").next()?.to_owned()));
+            let words = line(&info["details"]["message"]).or(line(&info["description"])).or(line(&info["exceptionId"]));
+            why = match (kind, words) {
+                (Some(kind), Some(words)) if !words.contains(&kind) => format!("{kind}: {words}"),
+                (kind, words) => words.or(kind).unwrap_or(why),
+            };
+        }
         let stack = connection.ask("stackTrace", json!({ "threadId": thread, "levels": 50 })).await.unwrap_or_default();
         let frames: Vec<Frame> = stack["stackFrames"]
             .as_array()
@@ -323,105 +404,148 @@ impl Debugger {
             Some(frame) => connection.locals(frame.id).await,
             None => Vec::new(),
         };
-        self.change(|state| {
-            state.stopped = Some(why);
-            state.frames = frames;
-            state.variables = variables;
-        });
-    }
-
-    fn goes_on(&self, session: &Session) {
-        *lock(&session.stopped) = None;
-        self.change(go_on);
-    }
-
-    fn over(&self, session: &Arc<Session>) {
-        let mut now = lock(&self.0.session);
-        if now.as_ref().is_some_and(|now| Arc::ptr_eq(now, session)) {
-            *now = None;
-            self.change(|state| {
-                go_on(state);
-                state.run = None;
+        // It may have gone on meanwhile.
+        let is_still = lock(&session.stopped).as_ref().is_some_and(|(it, _)| Arc::ptr_eq(it, &connection));
+        if is_still {
+            self.change_program(&session.root, |program| {
+                program.stopped = Some(why);
+                program.frames = frames;
+                program.variables = variables;
             });
         }
     }
 
-    fn session(&self) -> Result<Arc<Session>> {
-        lock(&self.0.session).clone().context("nothing is being debugged")
+    fn goes_on(&self, session: &Session) {
+        *lock(&session.stopped) = None;
+        self.change_program(&session.root, go_on);
     }
 
-    fn stopped(&self) -> Result<(Arc<Connection>, i64)> {
-        lock(&self.session()?.stopped).clone().context("the program is running")
+    fn over(&self, session: &Arc<Session>) {
+        let mut sessions = lock(&self.0.sessions);
+        if sessions.get(&session.root).is_some_and(|now| Arc::ptr_eq(now, session)) {
+            sessions.remove(&session.root);
+            self.change_program(&session.root, |program| {
+                go_on(program);
+                program.runs = false;
+            });
+        }
     }
 
-    pub async fn step(&self, step: Step) -> Result<()> {
-        let session = self.session()?;
+    /// The program of the project a folder is in.
+    fn session(&self, folder: &Path) -> Result<Arc<Session>> {
+        let root = self.state().program(folder).map(|program| program.root.clone());
+        root.and_then(|root| lock(&self.0.sessions).get(&root).cloned()).context("nothing is being debugged")
+    }
+
+    fn stopped(&self, folder: &Path) -> Result<(Arc<Session>, Arc<Connection>, i64)> {
+        let session = self.session(folder)?;
+        let (connection, thread) = lock(&session.stopped).clone().context("the program is running")?;
+        Ok((session, connection, thread))
+    }
+
+    pub async fn step(&self, folder: &Path, step: Step) -> Result<()> {
+        let (session, connection, thread) = self.stopped(folder)?;
         let command = match step {
-            Step::Stop => {
-                let connections = lock(&session.connections).clone();
-                for connection in connections {
-                    let end = connection.ask("disconnect", json!({ "terminateDebuggee": true }));
-                    let _ = tokio::time::timeout(Duration::from_secs(2), end).await;
-                }
-                session.ended.send_replace(true);
-                return Ok(());
-            }
-            Step::Pause => {
-                let connection = lock(&session.connections).last().cloned().context("nothing runs")?;
-                let threads = connection.ask("threads", json!({})).await?;
-                let thread = threads["threads"][0]["id"].as_i64().context("the program has no threads")?;
-                return connection.ask("pause", json!({ "threadId": thread })).await.map(drop);
-            }
             Step::Continue => "continue",
             Step::Over => "next",
             Step::Into => "stepIn",
             Step::Out => "stepOut",
         };
-        let (connection, thread) = self.stopped()?;
-        connection.ask(command, json!({ "threadId": thread })).await?;
+        // Before it is asked, as the next stop may come before the answer.
         self.goes_on(&session);
+        connection.ask(command, json!({ "threadId": thread })).await.map(drop)
+    }
+
+    pub async fn pause(&self, folder: &Path) -> Result<()> {
+        let session = self.session(folder)?;
+        let connection = lock(&session.connections).last().cloned().context("nothing runs")?;
+        let threads = connection.ask("threads", json!({})).await?;
+        let thread = threads["threads"][0]["id"].as_i64().context("the program has no threads")?;
+        connection.ask("pause", json!({ "threadId": thread })).await.map(drop)
+    }
+
+    /// Ends the program of a project, if it debugs one.
+    pub async fn end(&self, folder: &Path) {
+        let Ok(session) = self.session(folder) else { return };
+        let first = lock(&session.connections).first().cloned();
+        if let Some(connection) = first {
+            let end = connection.ask("disconnect", json!({ "terminateDebuggee": true }));
+            let _ = tokio::time::timeout(ENDS_WITHIN, end).await;
+        }
+        session.ended.send_replace(true);
+        // What begins next is another one.
+        self.over(&session);
+    }
+
+    pub async fn end_all(&self) {
+        let roots: Vec<PathBuf> = lock(&self.0.sessions).keys().cloned().collect();
+        for root in roots {
+            self.end(&root).await;
+        }
+    }
+
+    /// Waits until a program stops or ends, and says whether it did in time.
+    pub async fn rests(&self, folder: &Path, within: Duration) -> bool {
+        let mut changes = self.changes();
+        let rests = |state: &DebuggerState| state.program(folder).is_none_or(|it| !it.runs || it.stopped.is_some());
+        tokio::time::timeout(within, changes.wait_for(rests)).await.is_ok()
+    }
+
+    /// Waits until a program that has just started stops, ends, or has said what it says as it starts.
+    pub async fn starts(&self, root: &Path) {
+        let began = Instant::now();
+        while began.elapsed() < STARTS_WITHIN && !self.rests(root, Duration::from_millis(100)).await {
+            let quiet = lock(&self.0.outputs).get(root).map_or(STARTED, |output| output.at.elapsed());
+            if began.elapsed() >= STARTED && quiet >= STARTED {
+                break;
+            }
+        }
+    }
+
+    pub async fn variables(&self, folder: &Path, reference: i64) -> Result<Vec<Variable>> {
+        self.stopped(folder)?.1.variables(reference).await
+    }
+
+    /// Sets a breakpoint, in place of the one its line has.
+    pub async fn set(&self, breakpoint: Breakpoint) -> Result<()> {
+        let path = breakpoint.path.clone();
+        self.change(|state| {
+            state.breakpoints.retain(|it| (&it.path, it.line) != (&breakpoint.path, breakpoint.line));
+            state.breakpoints.push(breakpoint);
+        });
+        self.tell_breakpoints(&path).await
+    }
+
+    /// Removes a breakpoint, and says whether there was one.
+    pub async fn clear(&self, path: &Path, line: u32) -> Result<bool> {
+        let mut was = false;
+        self.change(|state| {
+            let before = state.breakpoints.len();
+            state.breakpoints.retain(|it| it.path != path || it.line != line);
+            was = state.breakpoints.len() < before;
+        });
+        self.tell_breakpoints(path).await?;
+        Ok(was)
+    }
+
+    pub async fn stop_at(&self, exceptions: Exceptions) -> Result<()> {
+        self.change(|state| state.exceptions = exceptions);
+        for connection in self.connections() {
+            connection.stop_at(exceptions).await?;
+        }
         Ok(())
     }
 
-    pub async fn evaluate(&self, expression: &str, frame: usize) -> Result<Variable> {
-        let (connection, _) = self.stopped()?;
-        let frame = self.state().frames.get(frame).map(|frame| frame.id).context("no such frame")?;
-        let arguments = json!({ "expression": expression, "frameId": frame, "context": "repl" });
-        let value = connection.ask("evaluate", arguments).await?;
-        Ok(Variable {
-            name: expression.into(),
-            value: value["result"].as_str().unwrap_or_default().into(),
-            kind: value["type"].as_str().map(Into::into),
-            reference: value["variablesReference"].as_i64().unwrap_or(0),
-        })
+    fn connections(&self) -> Vec<Arc<Connection>> {
+        let sessions: Vec<Arc<Session>> = lock(&self.0.sessions).values().cloned().collect();
+        sessions.iter().flat_map(|session| lock(&session.connections).clone()).collect()
     }
 
-    pub async fn variables(&self, reference: i64) -> Result<Vec<Variable>> {
-        self.stopped()?.0.variables(reference).await
-    }
-
-    /// Sets a breakpoint, or takes it away when it is there just so.
-    pub async fn toggle(
-        &self,
-        path: PathBuf,
-        line: u32,
-        condition: Option<String>,
-        log: Option<String>,
-    ) -> Result<bool> {
-        let wanted = Breakpoint { path: path.clone(), line, condition, log, verified: true };
-        let mut set = true;
-        self.change(|state| {
-            if let Some(at) = state.breakpoints.iter().position(|it| it.path == wanted.path && it.line == line) {
-                let old = state.breakpoints.remove(at);
-                set = (&old.condition, &old.log) != (&wanted.condition, &wanted.log);
-            }
-            state.breakpoints.extend(set.then_some(wanted));
-        });
-        let connections = self.session().map(|session| lock(&session.connections).clone()).unwrap_or_default();
-        for connection in connections {
-            self.set_breakpoints(&connection, &path).await?;
+    async fn tell_breakpoints(&self, path: &Path) -> Result<()> {
+        for connection in self.connections() {
+            self.set_breakpoints(&connection, path).await?;
         }
-        Ok(set)
+        Ok(())
     }
 
     async fn set_breakpoints(&self, connection: &Connection, path: &Path) -> Result<()> {
@@ -441,13 +565,16 @@ impl Debugger {
             .collect();
         let answer =
             connection.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted })).await?;
-        self.change(|state| {
-            for (mine, set) in mine.iter().zip(answer["breakpoints"].as_array().into_iter().flatten()) {
+        for (mine, set) in mine.iter().zip(answer["breakpoints"].as_array().into_iter().flatten()) {
+            if let Some(id) = set["id"].as_i64() {
+                lock(&connection.places).insert(id, (path.to_owned(), mine.line));
+            }
+            self.change(|state| {
                 if let Some(kept) = state.breakpoints.iter_mut().find(|it| it.path == path && it.line == mine.line) {
                     kept.verified = set["verified"] == true;
                 }
-            }
-        });
+            });
+        }
         Ok(())
     }
 }
@@ -458,11 +585,26 @@ impl Connection {
         self.peer.ask(question).await
     }
 
+    async fn stop_at(&self, exceptions: Exceptions) -> Result<()> {
+        // Adapters have names of their own for the same things.
+        const THROWN: [&str; 5] = ["all", "raised", "thrown", "cpp_throw", "swift_throw"];
+        const UNHANDLED: [&str; 6] =
+            ["uncaught", "unhandled", "user-unhandled", "userUnhandled", "unrecovered-panic", "runtime-fatal-throw"];
+        let mut filters = lock(&self.filters).clone();
+        filters.retain(|it| match exceptions {
+            Exceptions::Thrown => THROWN.contains(&it.as_str()) || UNHANDLED.contains(&it.as_str()),
+            Exceptions::Unhandled => UNHANDLED.contains(&it.as_str()),
+            Exceptions::None => false,
+        });
+        self.ask("setExceptionBreakpoints", json!({ "filters": filters })).await.map(drop)
+    }
+
     async fn locals(&self, frame: i64) -> Vec<Variable> {
         let scopes = self.ask("scopes", json!({ "frameId": frame })).await.unwrap_or_default();
         let shown = scopes["scopes"].as_array().into_iter().flatten().filter(|scope| {
-            let registers = scope["name"].as_str().is_some_and(|name| name.contains("Registers"));
-            scope["expensive"] != true && scope["presentationHint"] != "registers" && !registers
+            let others =
+                scope["name"].as_str().is_some_and(|name| name.contains("Registers") || name.starts_with("Global"));
+            scope["expensive"] != true && scope["presentationHint"] != "registers" && !others
         });
         let mut found = Vec::new();
         for scope in shown.take(3) {

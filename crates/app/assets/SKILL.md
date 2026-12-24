@@ -31,8 +31,13 @@ Every command below also works from any shell, answers on standard output, and `
 
 ## Debug
 
-- `casterm breakpoint FILE LINE`, then `casterm run cargo:server --debug`; `casterm debug-state` shows where it stopped and its variables, `casterm evaluate "expression"` more, and `casterm debug over|into|out|continue|stop` goes on.
-- `casterm breakpoint FILE LINE --log "total is {total}"` prints without stopping.
+The user sees the program beside you: its line, stack, variables and output. Each project has one at a time.
+
+- `casterm debug start -- pytest -q` starts a command under the debugger, such as `npx vitest run cart`, `cargo test parses`, `go test ./cart` or `node app.js`, and `casterm debug start npm:dev` a run configuration. It answers where it stops first, which is where something goes wrong if nothing handles that, or once it has started.
+- `casterm debug break FILE LINE` stops there, `--condition "total > 5"` only where that holds, and `--log "total is {total}"` writes that and goes on. `casterm debug clear FILE LINE` removes it.
+- `casterm debug over`, `into`, `out`, `continue` and `pause` answer at the next stop with the lines around it, the stack, the variables and what the program wrote; `casterm debug wait` waits longer.
+- `casterm debug eval "cart.items[0]"` shows a value, `casterm debug look --frame 1` the variables of its caller, and `casterm debug exceptions thrown` also stops where exceptions are handled.
+- `casterm debug stop` ends it. Do that once you know enough.
 
 ## Draw
 
