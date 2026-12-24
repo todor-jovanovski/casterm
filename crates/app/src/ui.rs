@@ -215,6 +215,11 @@ pub fn keys(chord: &Keystroke, cx: &App) -> Div {
     h_flex().flex_none().gap(px(2.0)).children(caps(chord).into_iter().map(cap))
 }
 
+/// The chord of the command an action is, as it is written in a line.
+pub fn written(action: &dyn Action, cx: &App) -> Option<String> {
+    chord_of(action, cx).map(|chord| caps(&chord).concat())
+}
+
 /// The keys of the command an action is, if it has any.
 pub fn keys_of(action: &dyn Action, cx: &App) -> Option<Div> {
     chord_of(action, cx).map(|chord| keys(&chord, cx))

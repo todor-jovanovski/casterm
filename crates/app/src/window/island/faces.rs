@@ -9,7 +9,7 @@ use gpui_kit::*;
 use super::{Island, NARROW};
 use crate::ui::{elapsed, keys, keys_of};
 use crate::window::agents::{self, Offer};
-use crate::window::commands::{FindAnything, NextWaiting};
+use crate::window::commands::{FindAnything, NewAgent, NextWaiting};
 use crate::window::config::Config;
 use crate::window::theme::ActiveTones;
 use crate::window::windows;
@@ -113,9 +113,8 @@ impl Island {
             .p(px(7.0))
             .children(rows)
             .when(is_empty, |list| {
-                list.child(
-                    div().px(px(11.0)).py_2().text_color(tones.ink.soft).child("No agent is open. Start one with ⇧⌘N."),
-                )
+                let words = h_flex().px(px(11.0)).py_2().gap(px(10.0)).text_color(tones.ink.soft);
+                list.child(words.child("No agent is open. Start one:").children(keys_of(&NewAgent, cx)))
             })
     }
 
@@ -180,8 +179,9 @@ impl Island {
             );
         // The agent's own words say more than the question on its screen, which may only be whether to go on.
         let ask = agent.and_then(|agent| agent.ask.as_ref());
-        let says = agent.filter(|agent| agent.message.is_some() || ask.is_none()).map(agents::words);
-        let words = says.or_else(|| ask.map(|ask| ask.question.clone().into())).unwrap_or_default();
+        let asks = ask.filter(|_| agent.is_some_and(|agent| agent.message.is_none()));
+        let words = asks.map(|ask| ask.question.clone().into()).or_else(|| agent.map(agents::words));
+        let words = words.unwrap_or_default();
         let detail = ask.and_then(|ask| ask.detail.clone()).filter(|detail| !words.contains(detail.as_str()));
         let config = &cx.global::<Config>().window;
         let detail = detail.map(|detail| {

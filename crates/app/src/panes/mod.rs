@@ -96,7 +96,8 @@ pub fn icon(content: &PaneContent) -> IconName {
     }
 }
 
-/// How far a pane lies in the light, as whoever draws it says, for what has to look like the pane itself.
+/// How far a pane lies in the light, as whoever draws it says, for what has to look like the pane itself. As that
+/// changes, so does how much of the pane shows, for which it is drawn again.
 #[derive(Clone, Default)]
 pub struct InLight(Rc<Cell<f32>>);
 

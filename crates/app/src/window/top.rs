@@ -176,18 +176,18 @@ impl Workspace {
             .on_drop(|dragged: &DraggedPane, _, cx| request(Request::PaneToTab { pane: dragged.id }, cx))
             .on_drag_move(cx.listener(Self::drag_tab))
             .on_drop(cx.listener(Self::drop_tab))
-            .child(div().absolute().left(px(first)).opacity(1.0 - is_above).child(
-                command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar).size(px(BUTTON)),
-            ))
-            .children(session.map(|session| session.opacity(1.0 - is_above)))
-            .child(strip.opacity(1.0 - covered))
-            .child(
-                div()
-                    .absolute()
-                    .left(plus)
-                    .opacity(1.0 - covered)
-                    .child(command_button("new-tab", IconName::Plus, "New terminal", NewTerminal).size(px(BUTTON))),
-            )
+            // What is not seen is not there, or it would be in the way of who takes the window by its top.
+            .when(is_above < 1.0, |top| {
+                let sidebar = command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar);
+                let sidebar = div().absolute().left(px(first)).child(sidebar.size(px(BUTTON)));
+                top.child(sidebar.opacity(1.0 - is_above))
+                    .children(session.map(|session| session.opacity(1.0 - is_above)))
+            })
+            .when(covered < 1.0, |top| {
+                let new = command_button("new-tab", IconName::Plus, "New terminal", NewTerminal).size(px(BUTTON));
+                top.child(strip.opacity(1.0 - covered))
+                    .child(div().absolute().left(plus).opacity(1.0 - covered).child(new))
+            })
             .child(
                 h_flex()
                     .absolute()

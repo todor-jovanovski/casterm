@@ -9,16 +9,16 @@ pub use self::others::{dim, picture, round};
 mod mac {
     use block2::RcBlock;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
-    use objc2_foundation::{NSDictionary, NSError, NSNumber};
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSError, NSNumber};
     use objc2_quartz_core::CACornerMask;
     use objc2_web_kit::WKSnapshotConfiguration;
     use wry::{WebView, WebViewExtMacOS as _};
 
     use crate::window::tiles::CORNER;
 
-    /// How wide a picture of a page is, which is only seen small.
-    const WIDTH: f64 = 480.0;
+    /// How wide a picture of a page is, which is seen small, and for a moment as large as the page.
+    const WIDTH: f64 = 720.0;
 
     /// Gives a page the lower corners of the pane it fills.
     pub fn round(page: &WebView) {
@@ -36,19 +36,14 @@ mod mac {
         page.webview().setAlphaValue(shown.into());
     }
 
-    /// Takes a picture of a page as it is in view, and hands it over as a PNG.
+    /// Takes a picture of a page as it is in view, and hands it over as a TIFF, which takes the main thread no work.
     pub fn picture(page: &WebView, take: impl Fn(Vec<u8>) + 'static) {
         let Some(main) = MainThreadMarker::new() else { return };
         let taken = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
             // SAFETY: WebKit gives an image that lives as long as this call, or none.
             let Some(image) = (unsafe { image.as_ref() }) else { return };
-            let bitmap = image.TIFFRepresentation().and_then(|image| NSBitmapImageRep::imageRepWithData(&image));
-            // SAFETY: a PNG takes no properties.
-            let png = bitmap.and_then(|bitmap| unsafe {
-                bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-            });
-            if let Some(png) = png {
-                take(png.to_vec());
+            if let Some(image) = image.TIFFRepresentation() {
+                take(image.to_vec());
             }
         });
         // SAFETY: both are made and used on the main thread, and WebKit keeps the block until it has called it.

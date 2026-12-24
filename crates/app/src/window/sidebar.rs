@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::agents::{self, Offer};
-use super::commands::OpenFolder;
+use super::commands::{Cast, OpenFolder};
 use super::hub::{request, state};
 use super::island::agents_of;
 use super::light;
@@ -21,7 +21,7 @@ use super::top::{DraggedTab, HEIGHT};
 use super::windows;
 use super::workspace::{Workspace, rename_session};
 use crate::panes::TOOLS;
-use crate::ui::{DragLabel, elapsed, icon_button, keys_of, width_of};
+use crate::ui::{DragLabel, elapsed, icon_button, keys_of, width_of, written};
 
 pub const WIDTH: Pixels = px(264.0);
 /// Beside the rows, and beside what is in them.
@@ -110,8 +110,10 @@ impl Workspace {
                     cx.notify();
                 }))
         };
+        let cast = written(&Cast, cx);
         let tools = TOOLS.iter().filter(|tool| tool.kind != Kind::Terminal).map(|tool| {
-            let tip = format!("{} (⌘O {})", tool.name, tool.letter.to_uppercase());
+            let keys = cast.as_ref().map(|cast| format!(" ({cast} {})", tool.letter.to_uppercase()));
+            let tip = format!("{}{}", tool.name, keys.unwrap_or_default());
             icon_button(tool.name, tool.icon, tip)
                 .size(px(28.0))
                 .on_click(move |_, window, cx| window.dispatch_action((tool.command)(), cx))

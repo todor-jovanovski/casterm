@@ -177,10 +177,10 @@ impl BrowserPane {
     pub fn take_picture(&self, cx: &mut Context<Self>) {
         let Some(page) = self.page.as_ref().filter(|page| page.read(cx).visible()) else { return };
         let (taken, picture) = flume::bounded(1);
-        page::picture(page.read(cx).raw(), move |png| drop(taken.try_send(png)));
+        page::picture(page.read(cx).raw(), move |image| drop(taken.try_send(image)));
         cx.spawn(async move |this, cx| {
-            let Ok(png) = picture.recv_async().await else { return };
-            let picture = cx.background_spawn(async move { drawable(&png) }).await;
+            let Ok(image) = picture.recv_async().await else { return };
+            let picture = cx.background_spawn(async move { drawable(&image) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.picture = picture.or(this.picture.take());
                 cx.notify();
@@ -295,8 +295,8 @@ impl BrowserPane {
 }
 
 /// A picture as the window draws it, with blue first.
-fn drawable(png: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut pixels = image::load_from_memory(png).ok()?.into_rgba8();
+fn drawable(image: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut pixels = image::load_from_memory(image).ok()?.into_rgba8();
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }

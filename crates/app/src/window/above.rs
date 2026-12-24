@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use casterm_proto::request::Kind;
 use casterm_proto::{AgentState, Pane, PaneId, Session, SessionId, State, Tab, TabId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -36,7 +37,7 @@ pub struct Above {
     aside: HashMap<SessionId, f32>,
     /// Whether they scroll, which nothing glides behind.
     rolls: bool,
-    /// The terminals as they are drawn from here, for as long as the user is here.
+    /// The terminals as they are drawn from here, those among them that no pane shows with views of their own.
     terminals: HashMap<PaneId, Entity<SmallTerminal>>,
 }
 
@@ -397,12 +398,15 @@ impl Workspace {
 
     /// What is in a pane, small: its screen or its code, and the sign of what would say nothing at that size.
     fn render_picture(&mut self, pane: &Pane, scale: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let is_terminal = matches!(pane.content, casterm_proto::PaneContent::Terminal { .. });
-        // A terminal is shown from its start, though nobody has opened its tab yet. The others only once they were.
-        let view = if is_terminal { self.pane_view(pane.id, window, cx) } else { self.known_view(pane.id) };
-        if let Some(view) = view.as_ref().and_then(|view| view.as_a::<TerminalView>()) {
-            let small = self.above.terminals.entry(pane.id);
-            let small = small.or_insert_with(|| cx.new(|cx| SmallTerminal::new(view, scale, false, cx))).clone();
+        let view = self.known_view(pane.id);
+        if pane.content.kind() == Kind::Terminal {
+            let small = self.above.terminals.entry(pane.id).or_insert_with(|| {
+                // One in a tab nobody has opened yet is shown too, for as long as the user is here.
+                let terminal = view.and_then(|view| view.as_a());
+                let terminal = terminal.unwrap_or_else(|| cx.new(|cx| TerminalView::new(pane.id, window, cx)));
+                cx.new(|cx| SmallTerminal::new(terminal, scale, false, cx))
+            });
+            let small = small.clone();
             small.update(cx, |small, cx| small.set_scale(scale, cx));
             return small.cached(StyleRefinement::default().size_full()).into_any_element();
         }
