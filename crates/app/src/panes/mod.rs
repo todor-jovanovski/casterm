@@ -6,7 +6,6 @@ mod canvas;
 mod code;
 mod debugger;
 pub mod editor;
-mod files;
 mod git;
 mod inline;
 mod notes;
@@ -28,9 +27,10 @@ use gpui_kit::*;
 use crate::window::commands::*;
 use crate::window::theme::{ActiveTones, Fall};
 
-/// A pane that is opened by name, or by its letter after ⌘O.
+/// What is opened by name, or by its letter after ⌘O.
 pub struct Tool {
-    pub kind: Kind,
+    /// The kind of its pane; none for the files, which are in a sidebar.
+    pub kind: Option<Kind>,
     pub name: &'static str,
     pub icon: IconName,
     pub letter: char,
@@ -40,50 +40,56 @@ pub struct Tool {
 
 pub const TOOLS: [Tool; 9] = [
     Tool {
-        kind: Kind::Terminal,
+        kind: Some(Kind::Terminal),
         name: "Terminal",
         icon: IconName::SquareTerminal,
         letter: 't',
         command: || Box::new(SplitRight),
     },
-    Tool { kind: Kind::Files, name: "Files", icon: IconName::Folder, letter: 'f', command: || Box::new(OpenFiles) },
-    Tool { kind: Kind::Git, name: "Git", icon: IconName::GitBranch, letter: 'g', command: || Box::new(OpenGit) },
+    Tool { kind: None, name: "Files", icon: IconName::Folder, letter: 'f', command: || Box::new(ToggleFiles) },
+    Tool { kind: Some(Kind::Git), name: "Git", icon: IconName::GitBranch, letter: 'g', command: || Box::new(OpenGit) },
     Tool {
-        kind: Kind::Review,
+        kind: Some(Kind::Review),
         name: "Review",
         icon: IconName::FileDiff,
         letter: 'r',
         command: || Box::new(OpenReview),
     },
     Tool {
-        kind: Kind::Board,
+        kind: Some(Kind::Board),
         name: "Board",
         icon: IconName::SquareKanban,
         letter: 'b',
         command: || Box::new(OpenBoard),
     },
     Tool {
-        kind: Kind::Notes,
+        kind: Some(Kind::Notes),
         name: "Notes",
         icon: IconName::NotebookPen,
         letter: 'n',
         command: || Box::new(OpenNotes),
     },
     Tool {
-        kind: Kind::Canvas,
+        kind: Some(Kind::Canvas),
         name: "Canvas",
         icon: IconName::PencilRuler,
         letter: 'c',
         command: || Box::new(OpenCanvas),
     },
     Tool {
-        kind: Kind::Browser,
+        kind: Some(Kind::Browser),
         name: "Browser",
         icon: IconName::Globe,
         letter: 'w',
         command: || Box::new(OpenBrowser),
     },
-    Tool { kind: Kind::Debug, name: "Debugger", icon: IconName::Bug, letter: 'd', command: || Box::new(OpenDebugger) },
+    Tool {
+        kind: Some(Kind::Debug),
+        name: "Debugger",
+        icon: IconName::Bug,
+        letter: 'd',
+        command: || Box::new(OpenDebugger),
+    },
 ];
 
 pub fn icon(content: &PaneContent) -> IconName {
@@ -97,15 +103,13 @@ pub fn icon(content: &PaneContent) -> IconName {
 }
 
 fn tool_of(kind: Kind) -> Option<&'static Tool> {
-    TOOLS.iter().find(|tool| tool.kind == kind)
+    TOOLS.iter().find(|tool| tool.kind == Some(kind))
 }
 
 /// What a pane without an agent is called: a tool by its name, and anything else by what it shows.
 pub fn name(pane: &Pane) -> SharedString {
     match pane.content.kind() {
-        kind @ (Kind::Files | Kind::Git | Kind::Board | Kind::Notes | Kind::Debug) => {
-            tool_of(kind).map(|tool| tool.name.into())
-        }
+        kind @ (Kind::Git | Kind::Board | Kind::Notes | Kind::Debug) => tool_of(kind).map(|tool| tool.name.into()),
         _ => None,
     }
     .unwrap_or_else(|| pane.title.clone().into())
@@ -160,7 +164,6 @@ impl PaneView {
             PaneContent::Terminal { .. } => {
                 Self::of(cx.new(|cx| terminal::TerminalView::new(id, window, cx)), content, cx)
             }
-            PaneContent::Files => Self::of(cx.new(|cx| files::FilesPane::new(id, project(), cx)), content, cx),
             PaneContent::Git => {
                 let draft = if let Some(Left::Commit(draft)) = left { draft } else { git::Draft::default() };
                 let light = InLight::default();

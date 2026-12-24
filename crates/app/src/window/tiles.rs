@@ -93,6 +93,11 @@ struct Tile {
 }
 
 impl Workspace {
+    /// Whether something follows the pointer, which does not lag behind it.
+    pub fn is_pulled(&self, window: &Window) -> bool {
+        self.resizing.is_some() || self.sidebars.pulled.is_some() || self.drawn.window != window.viewport_size()
+    }
+
     /// Draws a tab's panes, `seen` as far as they have taken the place of its picture from above.
     pub fn render_tiles(
         &mut self,
@@ -104,8 +109,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let places = Places::of(&tab.layout, space, GAP);
         let size = window.viewport_size();
-        // What follows the pointer does not lag behind it.
-        let follows = self.resizing.is_some() || self.drawn.window != size;
+        let follows = self.is_pulled(window);
         let place = |pane| if tab.zoomed == Some(pane) { space } else { places.place(pane).unwrap_or(space) };
         let mut tiles: Vec<Tile> = tab
             .layout
@@ -148,14 +152,7 @@ impl Workspace {
             .child(light::pool(pool, light, cx))
             .children(tiles)
             .children(gaps)
-            .children(drop.map(|half| {
-                let color = cx.tones().shine;
-                placed(half).rounded(CORNER).bg(color.opacity(0.16)).shadow(vec![light::glow(
-                    color.opacity(0.22),
-                    25.0,
-                    6.0,
-                )])
-            }))
+            .children(drop.map(|half| light::landing(half, CORNER, cx)))
     }
 
     fn drag_gap(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -336,29 +333,27 @@ impl Workspace {
 /// A gap between panes, which drags them larger and smaller, and gives all of the tab the same space at a double click.
 fn render_gap(tab: TabId, gap: &Gap, cx: &mut Context<Workspace>) -> impl IntoElement + use<> {
     let id = ElementId::Name(format!("gap-{:?}-{}", gap.path, gap.index).into());
-    let handle = div().rounded(px(3.0)).group_hover("gap", |handle| handle.bg(cx.theme().primary.opacity(0.7)));
-    let (cursor, handle) = match gap.axis {
+    let dragged = gap.clone();
+    render_grip(id, gap.bounds, gap.axis, cx).on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            if event.click_count == 2 {
+                request(Request::Balance { tab }, cx);
+            } else {
+                this.resizing = Some(Resizing { tab, gap: dragged.clone() });
+            }
+            cx.stop_propagation();
+        }),
+    )
+}
+
+/// What the user takes to make what is beside it larger and smaller, which shows once the pointer is there.
+pub fn render_grip(id: impl Into<ElementId>, bounds: Bounds<Pixels>, axis: Axis, cx: &App) -> Stateful<Div> {
+    let handle = div().rounded(px(3.0)).group_hover("grip", |handle| handle.bg(cx.theme().primary.opacity(0.7)));
+    let (cursor, handle) = match axis {
         Axis::Horizontal => (CursorStyle::ResizeLeftRight, handle.w(px(4.0)).h(px(40.0))),
         Axis::Vertical => (CursorStyle::ResizeUpDown, handle.w(px(40.0)).h(px(4.0))),
     };
-    let dragged = gap.clone();
-    placed(gap.bounds)
-        .id(id)
-        .group("gap")
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor(cursor)
-        .child(handle)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                if event.click_count == 2 {
-                    request(Request::Balance { tab }, cx);
-                } else {
-                    this.resizing = Some(Resizing { tab, gap: dragged.clone() });
-                }
-                cx.stop_propagation();
-            }),
-        )
+    let grip = placed(bounds).id(id).group("grip").flex().items_center().justify_center();
+    grip.cursor(cursor).child(handle)
 }

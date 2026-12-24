@@ -6,6 +6,7 @@ use casterm_proto::{TabId, paths};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
+use super::sidebar::Bars;
 use super::windows::Place;
 
 /// A window as it comes back.
@@ -13,9 +14,8 @@ use super::windows::Place;
 pub struct Kept {
     pub tabs: Vec<TabId>,
     pub place: Option<Place>,
-    /// Whether the sidebar is there, which it is not at first.
     #[serde(default)]
-    pub shows_sidebar: bool,
+    pub bars: Bars,
     pub frame: Option<Frame>,
 }
 

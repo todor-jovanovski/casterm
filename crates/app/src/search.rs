@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use casterm_proto::paths;
 use grep::regex::RegexMatcherBuilder;
 use grep::searcher::SearcherBuilder;
 use grep::searcher::sinks::Lossy;
@@ -20,6 +21,12 @@ pub struct Place {
     pub path: PathBuf,
     pub line: u32,
     pub text: String,
+}
+
+/// Whether a folder may be a project's. One that has the user's home in it, or is that, is none: it holds all there is,
+/// and the system asks the user before it lets anyone look into some of that.
+pub fn is_project(folder: &Path) -> bool {
+    !paths::user_home().starts_with(folder)
 }
 
 /// More files or matches than anyone reads.
@@ -164,5 +171,12 @@ mod tests {
         assert_eq!(order("tb", &["src/table.rs", "src/tab_bar.rs"])[0], "src/tab_bar.rs");
         assert_eq!(order("mod git", &["panes/git/mod.rs", "panes/mod.rs"]), ["panes/git/mod.rs"]);
         assert!(order("xyz", &["main.rs"]).is_empty());
+    }
+
+    #[test]
+    fn what_holds_everything_is_no_project() {
+        let home = paths::user_home();
+        assert!(![&home, home.parent().unwrap(), Path::new("/")].into_iter().any(is_project));
+        assert!(is_project(&home.join("projects")) && is_project(Path::new("/elsewhere")));
     }
 }

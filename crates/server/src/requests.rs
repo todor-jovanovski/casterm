@@ -83,7 +83,10 @@ impl Core {
                 state.tab_mut(tab).context("no such tab")?.layout.balance();
                 Ok(())
             })),
-            Request::Open { target, line, pane, cwd } => opened(self.open_target(&target, line, pane, cwd)),
+            Request::Open { target, line, pane, cwd } => {
+                let opened = self.open_target(&target, line, pane, cwd);
+                now(opened.map(|pane| pane.map(|pane| json!({ "pane": pane }))))
+            }
 
             Request::Location { pane } => now(Ok(match self.location(pane) {
                 Some(location) => {

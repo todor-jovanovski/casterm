@@ -213,8 +213,8 @@ fn keep(cx: &mut App) {
         return;
     }
     let kept = windows.open.clone().into_iter().filter_map(|shown| {
-        let (frame, shows_sidebar) = shown.update(cx, |it, window, cx| (Frame::of(window, cx), it.sidebar.is_open))?;
-        Some(Kept { tabs: shown.tabs, place: shown.place, shows_sidebar, frame: Some(frame) })
+        let (frame, bars) = shown.update(cx, |it, window, cx| (Frame::of(window, cx), it.sidebars.bars))?;
+        Some(Kept { tabs: shown.tabs, place: shown.place, bars, frame: Some(frame) })
     });
     let kept: Vec<Kept> = kept.collect();
     let windows = cx.global_mut::<Windows>();
@@ -224,14 +224,17 @@ fn keep(cx: &mut App) {
     }
 }
 
-/// Opens another window with a new terminal and nothing else, in the folder the user is in.
+/// Opens another window with a new terminal and nothing else, in the folder the user is in. Its sidebars are where they
+/// have them in the window they are in, once they call them.
 pub fn open_another(cx: &mut App) {
-    let pane = users(cx).and_then(|users| users.pane(&state(cx)));
+    let users = users(cx);
+    let pane = users.as_ref().and_then(|users| users.pane(&state(cx)));
+    let bars = users.map(|users| users.workspace.read(cx).sidebars.bars.closed()).unwrap_or_default();
     let opened = ask(Request::new_tab(pane, Open { background: true, ..Open::default() }), cx);
     cx.spawn(async move |cx| {
         let opened = opened.await;
         cx.update(|cx| match opened {
-            Ok(opened) => show(Kept::default(), opened["pane"].as_u64(), true, cx).detach(),
+            Ok(opened) => show(Kept { bars, ..Kept::default() }, opened["pane"].as_u64(), true, cx).detach(),
             Err(error) => fail(error, cx),
         });
     })
@@ -241,7 +244,7 @@ pub fn open_another(cx: &mut App) {
 /// Opens a window: one that comes back, or another one for the tab of a new pane. Without `focus` the user stays where
 /// they are.
 fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()> {
-    let Kept { tabs, place, shows_sidebar, frame } = kept;
+    let Kept { tabs, place, bars, frame } = kept;
     let (display_id, window_bounds) = match frame {
         Some(frame) => {
             let (display, bounds) = frame.find(cx);
@@ -269,7 +272,7 @@ fn show(kept: Kept, first: Option<PaneId>, focus: bool, cx: &mut App) -> Task<()
             close(window_handle, cx);
             false
         });
-        workspace.update(cx, |it, _| it.sidebar.is_open = shows_sidebar);
+        workspace.update(cx, |it, _| it.sidebars.bars = bars);
         let island = workspace.read(cx).island.clone();
         let shown = Shown { window: window_handle, workspace: workspace.clone(), island, tabs, place, first };
         cx.global_mut::<Windows>().open.push(shown);
@@ -619,6 +622,7 @@ mod tests {
     use crate::panes::editor::EditorPane;
     use crate::window::config::Config;
     use crate::window::hub::{FromDaemon, Hub};
+    use crate::window::sidebar::{Bar, Edge};
     use crate::window::text_scale::TextScale;
     use crate::window::workspace::Workspace;
     use crate::window::{commands, take_app_commands, theme};
@@ -997,7 +1001,8 @@ mod tests {
         let mut desk = desk.reopen(|_| ());
         assert_eq!((desk.tabs(), desk.own(0)), (vec![tabs[1], tabs[0]], own.clone()));
         assert_eq!(sizes(&mut desk), [were[1], were[0]]);
-        assert_eq!([0, 1].map(|at| desk.within(at, |it, _, _| it.sidebar.is_open)), [true, false]);
+        let sessions = |desk: &mut Desk, at| desk.within(at, |it, _, _| it.sidebars.bars.is_open(Bar::Sessions));
+        assert_eq!([0, 1].map(|at| sessions(&mut desk, at)), [true, false]);
         desk.activate(1);
         assert_eq!((desk.users(), desk.state.focused()), (1, Some(110)));
 
@@ -1009,7 +1014,7 @@ mod tests {
             state.add_tab(2, None, None, 220).unwrap();
         });
         assert_eq!((desk.tabs(), desk.own(0)), (vec![12], vec![12, 21, desk.state.last_id]));
-        assert!(!desk.within(0, |it, _, _| it.sidebar.is_open));
+        assert!(!sessions(&mut desk, 0));
     }
 
     #[test]
@@ -1082,6 +1087,37 @@ mod tests {
         assert_eq!(desk.cx.read(|cx| editor.read(cx).texts(cx).len()), 1);
         desk.close("cmd-w");
         assert_eq!(desk.own(0), [11, 21]);
+    }
+
+    #[test]
+    fn the_files_take_the_keyboard_and_give_it_back() {
+        let mut desk = Desk::new();
+        let focused = |desk: &mut Desk| desk.within(0, |_, window, cx| window.focused(cx));
+        let files = |desk: &mut Desk| desk.within(0, |it, _, _| it.sidebars.bars.is_open(Bar::Files));
+        let before = focused(&mut desk);
+        assert!(!files(&mut desk));
+        // What closes a pane closes only them while the keyboard is there.
+        for (closes, stays) in [("cmd-shift-e", false), ("cmd-w", false), ("escape", true)] {
+            desk.press("cmd-shift-e");
+            assert!(files(&mut desk) && focused(&mut desk) != before, "{closes}");
+            desk.pass(Duration::from_secs(1));
+            assert_ne!(focused(&mut desk), before, "{closes}");
+            desk.press(closes);
+            assert_eq!((files(&mut desk), desk.asks(), focused(&mut desk) == before), (stays, false, true), "{closes}");
+        }
+        assert_eq!(desk.own(0), [11, 12, 21]);
+    }
+
+    #[test]
+    fn another_window_has_its_sidebars_where_the_user_put_them() {
+        let mut desk = Desk::new();
+        desk.within(0, |it, _, cx| it.move_bar(Bar::Files, cx));
+        desk.press("cmd-n");
+        let bars = [0, 1].map(|at| desk.within(at, |it, _, _| it.sidebars.bars));
+        assert_eq!(
+            bars.map(|bars| (bars.edge(Bar::Files), bars.is_open(Bar::Files))),
+            [(Edge::Left, true), (Edge::Left, false)]
+        );
     }
 
     #[test]

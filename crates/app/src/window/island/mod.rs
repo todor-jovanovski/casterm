@@ -27,7 +27,6 @@ pub use self::question::ask_which;
 use super::hub::{Hub, state};
 use super::light::{self, Shines, placed};
 use super::motion::{self, fade, rise};
-use super::sidebar;
 use super::theme::ActiveTones;
 use super::top;
 
@@ -52,7 +51,9 @@ pub struct Island {
 pub struct Around {
     /// Where its room begins in the top, and how wide that is.
     pub room: (f32, f32),
-    /// Whether the sidebar is there, in which agents say and ask what they have to.
+    /// The middle of the panes.
+    pub middle: f32,
+    /// Whether the sidebar with the sessions is there, in which agents say and ask what they have to.
     pub is_beside: bool,
     /// How many sessions there are while the user sees them from above.
     pub sessions: Option<usize>,
@@ -106,7 +107,7 @@ struct Reasons {
     is_above: bool,
     has_note: bool,
     is_pointed_at: bool,
-    /// Whether the sidebar is there. What that tells, the island leaves out, so that nothing is said twice.
+    /// Whether the sessions are in their sidebar. What that tells, the island leaves out, so that nothing is said twice.
     is_beside: bool,
     /// The agent that has asked for longest.
     asking: Option<PaneId>,
@@ -302,7 +303,6 @@ impl Island {
         let is_card = matches!(face, Face::Ask(_) | Face::List) || face == Face::Note && self.pointing.is_there;
         let is_below = self.is_tight() && is_card;
         // Over the middle of the panes, if the tabs leave room for it there. What the user opened lies over the tabs.
-        let middle = (width + if self.around.is_beside { f32::from(sidebar::WIDTH) } else { 0.0 }) / 2.0;
         let half = f32::from(self.size.width) / 2.0;
         let (room, wide) = self.around.room;
         let is_over = matches!(face, Face::Opened | Face::Above);
@@ -312,7 +312,7 @@ impl Island {
             (room + BEFORE + half, room + wide - AFTER - half)
         };
         Shape {
-            center: middle.min(high).max(low),
+            center: self.around.middle.min(high).max(low),
             top: if is_below { BELOW_TOP } else { TOP },
             size: self.size,
             corner: if is_card || face == Face::Opened { 21.0 } else { 17.0 },

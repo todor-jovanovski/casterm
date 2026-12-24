@@ -4,7 +4,7 @@ The look is Penumbra: one lamp over many sheets.
 The pane you are in lies in the light, and the others in the half shadow beside it.
 
 Under an open sky shade is blue and light is warm, and nobody has to be told which is which.
-That alone says which pane has the keyboard, so nothing has a border.
+That alone says which pane has the keyboard, so no pane has a border.
 
 This page says how things look and why.
 How strong, how large and how fast is in the code, each in one place, which [architecture.md](architecture.md#where-to-change-what) finds.
@@ -17,12 +17,12 @@ How strong, how large and how fast is in the code, each in one place, which [arc
   The light is felt more than seen, so it is never as strong as it could be.
 - **One place for whatever is not a pane.**
   The island finds, asks, answers and tells.
-  There is no status bar and no pile of notices, and no sidebar until you call it.
+  There is no status bar and no pile of notices, and no sidebars until you call them.
 - **It comes to you, and then makes room.**
   A question opens for four seconds and draws back to one line.
   It never takes the keyboard, and it never lies over a tab.
 - **Nothing is said twice.**
-  While the sidebar is there, agents ask in it, and the island only burns.
+  While the sessions are in their sidebar, agents ask there, and the island only burns.
   An editor's bar says where its file is, as the header over it has the name.
 - **Nothing is squeezed.**
   Tabs, and sheets from above, keep a size at which one can tell them apart, and what does not fit is scrolled to.
@@ -46,7 +46,7 @@ Over a web page, which the system draws, it is painted with what lies over the w
 - **Around your pane** is the widest and softest light, which goes with you from one pane to the next.
   Your pane is nearest to the lamp and casts a shadow away from it: to the left on the left, to the right on the right.
 - **Behind a pane that asks** is amber, with a line of it at the edge.
-- **Around your row in the sidebar** is the light of your pane.
+- **Around your session's sheet in the sidebar** is the light of your pane.
   On a bright ground, where it would not show, it is a shadow.
 
 What is in the shade shows less of itself.
@@ -73,7 +73,7 @@ A color that falls short is moved away from its ground until it does not, so a t
 - The interface has the system's own font, and only a question is larger, so that words stay quiet and the light does the talking.
 - Terminals and code have Commit Mono.
   It lacks a few signs agents write, such as `❯` and `✻`, which come from the font behind it.
-- The larger a thing, the rounder its corners: rows, panes, the island.
+- The larger a thing, the rounder its corners: rows, the sheets of sessions, panes, the island.
 - What is written into lies in a hollow, and what can be picked up lies on the pane.
 
 ## States
@@ -90,14 +90,14 @@ Each agent has a light, and how it burns says what its color says.
 
 ## The top
 
-From the left: the window's buttons, the sidebar's, the session's name, its tabs, a plus, the room of the island, and three buttons.
+From the left: the window's buttons, that of the sessions, the session's name, its tabs, a plus, the room of the island, and four buttons, of which the last is that of the files.
 The room takes what is left, and at least a third of the window.
 So the tabs end where it begins, and the island cannot reach them.
-In a narrow window only the last of the buttons stays.
+In a narrow window only the last two of the buttons stay.
 
-- The session's name stays beside the sidebar's button, and the tabs begin where the panes do beside the sidebar.
+- The session's name stays beside the button of the sessions, and the tabs begin where the panes do beside a sidebar at the left.
   A session and its first tab often have the same name, and next to each other they looked like two tabs.
-  The tabs begin there without the sidebar too, so calling it moves nothing in the top.
+  The tabs begin there without a sidebar too, so calling one moves nothing in the top, unless you made it wider than it is at first.
   Only a narrow window has them follow the name, with a space between.
 - A tab is its name, and the open one is lit.
   The × is there while the tab is pointed at, in space that is always kept for it, so nothing moves.
@@ -132,23 +132,42 @@ The first of these that applies is what it shows:
 - A pointer that moves over it opens it, and one that rests where it grows does not.
   Where the card opens below the bar, its room still counts as the island, or it would leave the pointer and close again.
 - While something is dragged, the pointer goes through it.
-- With the sidebar there it leaves out what agents say, but shows a question while it is pointed at.
+- With the sessions in their sidebar it leaves out what agents say, but shows a question while it is pointed at.
 - While the user looks for something, it does not burn for those who wait.
 
-## The sidebar
+## The sidebars
 
-It is not there until ⌘\ or its button calls it, and each window keeps whether it was.
-It lies on the ground, without a surface of its own.
-The row of the pane the user is in is lit as the pane is; where the pane has no agent, that is its session's name.
+There are two, the sessions and the files, and neither is there until its chord or its button calls it.
+The sessions come in at the left and the files at the right, and each goes to the other side when it is dragged there by its header, or by the menu on that.
+Two at one side share its column, the sessions above the files.
+What is between a sidebar and the panes, or between two of them, is dragged to make them larger and smaller, and a double click gives them their first size back.
+The panes always keep some room, so in a narrow window the sidebars are narrower than you made them.
 
-- **Sessions**: each with its branch, and its agents below it.
+Each window keeps its own, and a new one has them where they are in the window you came from.
+They lie on the ground, without a surface of their own.
+From above they step aside, since every session is in view then.
+
+### The sessions
+
+- **Sessions**: each is a sheet, as the panes are, with its name, its branch and its agents on it.
+  Names and agents on the bare ground ran into one list, in which nobody saw where one session ended and the next began.
+  The sheets are small and many, so unlike panes they have a line around them.
+  Yours is the one in the light, and on it the row of the agent you are in stands out.
+  One on which an agent asks burns amber at its edge.
   After the last one is a row for a new session.
-- **All agents**: those that wait for the user first, then those that work, then the idle, each with its session.
+- **All agents**: those that wait for the user first, then those that work, then the idle, each with its session, and a sheet for each of the three.
   These are the agents of every window, and going to one goes to its window.
 
-An agent that asks has its question and two answers in its row.
+An agent has one line, and a second one only for its own words, so that idle ones take little room.
+One that asks has its question and two answers there.
 The tools are at the bottom.
-From above it steps aside, since every session is in view then.
+
+### The files
+
+They are those of the session you are in, and change with it, each project with the folders you opened in it.
+The file in your pane is the chosen one.
+⇧⌘E shows them and takes the keyboard there, and gives it back as it hides them; Escape gives it back and leaves them there.
+The button leaves the keyboard where it is.
 
 ## Closing
 

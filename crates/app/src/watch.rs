@@ -21,6 +21,17 @@ pub fn folder(path: &Path, settle: Duration, cx: &App, changed: impl FnMut(&mut 
     watch(vec![(whole(path), RecursiveMode::Recursive)], |_| true, settle, cx, changed)
 }
 
+/// Watches what is in some folders, but not in the folders in those.
+pub fn listings<'a>(
+    folders: impl Iterator<Item = &'a PathBuf>,
+    settle: Duration,
+    cx: &App,
+    changed: impl FnMut(&mut App) + 'static,
+) -> Task<()> {
+    let folders = folders.filter(|folder| folder.is_dir());
+    watch(folders.map(|path| (whole(path), RecursiveMode::NonRecursive)).collect(), |_| true, settle, cx, changed)
+}
+
 /// Watches a project for what git would notice: its files, but for those it ignores, and its branches and commits.
 pub fn project(root: &Path, settle: Duration, cx: &App, changed: impl FnMut(&mut App) + 'static) -> Task<()> {
     let root = whole(root);

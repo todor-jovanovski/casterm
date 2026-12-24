@@ -16,7 +16,7 @@ pub const DAWN: Spring = pixels(900, 1.0);
 pub const SHINE: Spring = pixels(380, 1.0);
 /// Stepping back, and in.
 pub const STEP: Spring = pixels(440, 0.95);
-/// Panes and the sidebar.
+/// Panes and the sidebars.
 pub const SHEET: Spring = pixels(320, 0.9);
 /// Tabs that make room for each other.
 pub const TAB: Spring = pixels(280, 0.85);

@@ -35,13 +35,20 @@ fn capitalized(words: &str) -> String {
 
 /// An agent's own words about its state, or what it asks and what that is about, or else its state in words.
 pub fn words(agent: &Agent) -> SharedString {
+    own_words(agent).unwrap_or_else(|| state_in_words(agent.state))
+}
+
+/// What an agent says itself.
+pub fn own_words(agent: &Agent) -> Option<SharedString> {
     if let Some(message) = agent.message.as_ref().filter(|_| agent.state != AgentState::Idle) {
-        return capitalized(message).into();
+        return Some(capitalized(message).into());
     }
-    if let Some(Ask { question, detail, .. }) = &agent.ask {
-        return detail.as_ref().map_or_else(|| question.clone(), |detail| format!("{question} {detail}")).into();
-    }
-    match agent.state {
+    let Ask { question, detail, .. } = agent.ask.as_ref()?;
+    Some(detail.as_ref().map_or_else(|| question.clone(), |detail| format!("{question} {detail}")).into())
+}
+
+pub fn state_in_words(state: AgentState) -> SharedString {
+    match state {
         AgentState::Idle => "Idle",
         AgentState::Working => "Working",
         AgentState::Blocked => "Asks you something",

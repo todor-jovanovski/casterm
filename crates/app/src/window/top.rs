@@ -1,6 +1,6 @@
 //! The top: the session's name, its tabs in this window, the room of the island, and what helps to find the way.
 //!
-//! The name is beside the sidebar's button and the tabs are over the panes, so that nobody takes it for one of them.
+//! The name is beside the button of the sessions and the tabs are over the panes, so that nobody takes it for one of them.
 //! Tabs keep their size. Those that do not fit are scrolled to, so they end where the island's room begins.
 
 use std::ops::Range;
@@ -15,11 +15,11 @@ use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::commands::{Cast, NewTerminal, SeeAll, SplitRight, ToggleSidebar};
+use super::commands::{Cast, NewTerminal, SeeAll, SplitRight, ToggleFiles, ToggleSessions};
 use super::hub::{Hub, request, state};
 use super::light::{glow, placed};
 use super::motion::{self, fade};
-use super::sidebar::WIDTH as SIDE;
+use super::sidebar::{Bar, sign};
 use super::theme::ActiveTones;
 use super::tiles::DraggedPane;
 use super::windows;
@@ -30,8 +30,9 @@ pub const HEIGHT: Pixels = px(54.0);
 /// Between two things in the top, and a button in it.
 const SPACE: f32 = 4.0;
 const BUTTON: f32 = 30.0;
-/// How many buttons there are at the right end where there is room for all.
-const BUTTONS: usize = 3;
+/// How many buttons there are at the right end where there is room for all, and where there is not.
+const BUTTONS: usize = 4;
+const FEW_BUTTONS: usize = 2;
 /// Where the window's own buttons are, and where what comes after them begins.
 pub const WINDOWS_BUTTONS: Point<Pixels> = point(px(17.0), px(21.0));
 const AFTER_WINDOWS_BUTTONS: f32 = 87.0;
@@ -42,8 +43,10 @@ const BEFORE_NAME: f32 = 10.0;
 const AFTER_NAME: f32 = 23.0;
 const LONGEST_NAME: f32 = 168.0;
 const BETWEEN_TABS: f32 = 1.0;
-/// What a session's name has around it and behind it, and how far from the tabs it ends at least.
+/// What a session's name has around it and behind it, what is left of a long one at least, and how far from the tabs it
+/// ends.
 const AROUND_SESSION: f32 = 34.0;
+const LEAST_SESSION: f32 = 90.0;
 const BEFORE_TABS: f32 = 24.0;
 /// Where tabs go on beyond the end of the strip they fade, and the open one keeps away from there.
 const FADES: f32 = 34.0;
@@ -91,16 +94,18 @@ struct Parts {
 }
 
 impl Parts {
-    /// Takes the window's width, where the session's name begins, how wide that and all tabs are, and whether the sidebar
-    /// is there.
-    fn of(width: f32, start: f32, session: f32, tabs: f32, is_beside: bool) -> Self {
-        let is_narrow = width < if is_beside { 1060.0 } else { 860.0 };
-        let buttons = if is_narrow { 1 } else { BUTTONS };
+    /// Takes the window's width, where the session's name begins, how wide that and all tabs are, where the panes begin
+    /// beside a sidebar at the left, and whether one is there.
+    fn of(width: f32, start: f32, session: f32, tabs: f32, panes: f32, is_beside: bool) -> Self {
+        let is_narrow = width < if is_beside { 800.0 + panes } else { 860.0 };
+        let buttons = if is_narrow { FEW_BUTTONS } else { BUTTONS };
         let end = width - 14.0 - buttons as f32 * (BUTTON + SPACE);
         let least = (0.35 * width).clamp(150.0, 500.0);
-        // Where the panes begin beside the sidebar. The tabs begin there without it too, so calling it moves nothing.
-        let over_panes = f32::from(SIDE) + 15.0;
-        let session = if is_beside || is_narrow { session.min(over_panes - BEFORE_TABS - start) } else { session };
+        // The first tab's name begins with what is in the panes. The tabs begin there without a sidebar too, so calling
+        // it moves nothing.
+        let over_panes = panes + 15.0;
+        let shortest = (over_panes - BEFORE_TABS - start).max(LEAST_SESSION);
+        let session = if is_beside || is_narrow { session.min(shortest) } else { session };
         let after = start + session + BEFORE_TABS;
         let tabs_at = if is_narrow && !is_beside { after } else { after.max(over_panes) };
         let shown = tabs.min(end - least - BUTTON - 2.0 * SPACE - tabs_at).max(60.0);
@@ -137,7 +142,9 @@ impl Workspace {
         let session = session.min(LONGEST_NAME) + AROUND_SESSION;
         let first = if window.is_fullscreen() { 14.0 } else { AFTER_WINDOWS_BUTTONS };
         let start = first + BUTTON + 2.0 * SPACE;
-        let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.is_beside());
+        let width = window.viewport_size().width;
+        let (panes, is_beside) = (self.sidebars.bars.tabs_from(width), self.columns(window).left > px(0.0));
+        let parts = Parts::of(width.into(), start, session, all, panes.into(), is_beside);
         self.room = parts.room;
 
         let ground = *cx.tones();
@@ -167,6 +174,9 @@ impl Workspace {
             command_button("split", IconName::Columns2, "Split right", SplitRight),
             command_button("cast", IconName::Blocks, "Open a tool", Cast),
             command_button("above", IconName::LayoutGrid, "See every session", SeeAll).selected(self.above.is_open),
+            // Who points at it has their hands off the keyboard, which stays where it is.
+            command_button("files", IconName::Folder, "Files", ToggleFiles)
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_bar(Bar::Files, window, cx))),
         ];
         let hidden = buttons.len() - parts.buttons;
         // What the user opens in the island lies over the tabs.
@@ -192,7 +202,8 @@ impl Workspace {
             .on_drop(cx.listener(Self::drop_tab))
             // What is not seen is not there, or it would be in the way of who takes the window by its top.
             .when(is_above < 1.0, |top| {
-                let sidebar = command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar);
+                let sign = sign(self.sidebars.bars.edge(Bar::Sessions));
+                let sidebar = command_button("sidebar", sign, "Sessions and agents", ToggleSessions);
                 let sidebar = div().absolute().left(px(first)).child(sidebar.size(px(BUTTON)));
                 top.child(sidebar.opacity(1.0 - is_above)).child(session.opacity(1.0 - is_above))
             })
@@ -478,9 +489,12 @@ mod tests {
     #[test]
     fn tabs_never_reach_the_island() {
         for width in [640.0, 860.0, 1060.0, 1440.0, 2560.0] {
-            for is_beside in [false, true] {
+            // As wide as sidebars are, and as they may be there beside the panes.
+            for (panes, is_beside) in
+                [(264.0, false), (264.0, true), (120.0, true), (560.0_f32.min(width - 376.0), true)]
+            {
                 for (session, tabs) in [(50.0, 0.0), (80.0, 90.0), (120.0, 300.0), (LONGEST, 90.0), (LONGEST, 5000.0)] {
-                    let parts = Parts::of(width, START, session, tabs, is_beside);
+                    let parts = Parts::of(width, START, session, tabs, panes, is_beside);
                     let (room, wide) = parts.room;
                     assert!(parts.tabs + parts.shown < parts.plus && parts.plus < room, "{width} {parts:?}");
                     assert!(wide >= 150.0, "there is no room in {width}: {parts:?}");
@@ -494,11 +508,11 @@ mod tests {
     fn the_sessions_name_keeps_away_from_the_tabs() {
         for width in [640.0, 860.0, 1060.0, 1440.0] {
             for (session, is_beside) in [(50.0, false), (50.0, true), (LONGEST, false), (LONGEST, true)] {
-                let parts = Parts::of(width, START, session, 300.0, is_beside);
+                let parts = Parts::of(width, START, session, 300.0, 264.0, is_beside);
                 assert!(START + parts.session + BEFORE_TABS <= parts.tabs, "{width} {parts:?}");
             }
         }
-        let tabs = |is_beside| Parts::of(1440.0, START, 80.0, 300.0, is_beside).tabs;
+        let tabs = |is_beside| Parts::of(1440.0, START, 80.0, 300.0, 264.0, is_beside).tabs;
         assert_eq!(tabs(false), tabs(true), "the sidebar moves the tabs");
     }
 

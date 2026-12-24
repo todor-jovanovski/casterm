@@ -24,7 +24,7 @@ pub struct Open {
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<Kind>,
-    /// The file, folder or address it shows.
+    /// The file or address it shows.
     #[arg(long)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
@@ -56,7 +56,6 @@ pub struct Open {
 pub enum Kind {
     Terminal,
     Editor,
-    Files,
     Git,
     Browser,
     Board,
@@ -315,7 +314,8 @@ pub enum Request {
     /// Gives every pane of a tab the same space.
     Balance { tab: TabId },
 
-    /// Opens a file, folder or address in the pane that suits it, in the pane that already has it if one does.
+    /// Opens a file or address in the pane that suits it, in the pane that already has it if one does. A folder of the
+    /// project shows among its files, beside the panes.
     Open {
         target: String,
         #[arg(long)]

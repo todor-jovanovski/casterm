@@ -140,16 +140,21 @@ impl Core {
         Ok(id)
     }
 
-    /// Opens a file, folder or address where it belongs: in the pane that has it, or beside the one that asks.
+    /// Opens a file or address where it belongs: in the pane that has it, or beside the one that asks. A folder is in no
+    /// pane, but among the files of its project.
     pub(crate) fn open_target(
         &mut self,
         target: &str,
         line: Option<u32>,
         pane: Option<PaneId>,
         cwd: Option<PathBuf>,
-    ) -> Result<PaneId> {
+    ) -> Result<Option<PaneId>> {
         let cwd = self.folder(cwd, pane);
         let (target, named_line) = targets::with_line(target, &cwd);
+        if let Some(folder) = targets::folder(&target, &cwd) {
+            self.show_folder(folder, pane)?;
+            return Ok(None);
+        }
         let open = Open { target: Some(target), cwd: Some(cwd.clone()), ..Open::default() };
         let content = targets::content(&open, &cwd)?;
         let opened = if let Some(there) = self.pane_with(&content, pane) {
@@ -178,7 +183,24 @@ impl Core {
         {
             self.tell(&Event::Reveal { path: path.clone(), line });
         }
-        Ok(opened)
+        Ok(Some(opened))
+    }
+
+    /// Shows a folder among the files of a pane's project, where the user goes to see it.
+    fn show_folder(&mut self, folder: PathBuf, pane: Option<PaneId>) -> Result<()> {
+        let session =
+            self.session_for(None, pane).and_then(|id| self.state.session(id)).context("no session is open")?;
+        ensure!(
+            folder.starts_with(&session.root),
+            "{} is not in {}; `casterm open-session` opens it as a session",
+            folder.display(),
+            session.name
+        );
+        if let Some(pane) = pane {
+            self.arrange(|state| state.focus(pane))?;
+        }
+        self.tell(&Event::Folder { path: folder });
+        Ok(())
     }
 
     /// Shows something that is no target of its own beside a pane, or in the pane of the tab that has a review already.
@@ -230,13 +252,16 @@ impl Core {
         })
     }
 
-    /// Another pane of the tab that can show this too: a browser, a review, or an editor, which opens files as its own
-    /// tabs.
+    /// The pane of the tab that can show this too: another browser or review, or an editor, which opens files as its own
+    /// tabs, those that are opened from itself first.
     fn reusable_beside(&self, pane: PaneId, content: &PaneContent) -> Option<PaneId> {
         let kind = Some(content.kind()).filter(|kind| matches!(kind, Kind::Browser | Kind::Editor | Kind::Review))?;
         let (_, tab) = self.state.place(pane)?;
-        let panes = self.state.tab(tab)?.layout.panes();
-        panes.into_iter().find(|id| *id != pane && self.state.panes[id].content.kind() == kind)
+        let is_that = |id: &PaneId| self.state.panes[id].content.kind() == kind;
+        if kind == Kind::Editor && is_that(&pane) {
+            return Some(pane);
+        }
+        self.state.tab(tab)?.layout.panes().into_iter().find(|id| *id != pane && is_that(id))
     }
 
     pub(crate) fn new_agent(&self, agent: NewAgent) -> impl Future<Output = Result<PaneId>> + Send + use<> {

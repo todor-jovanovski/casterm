@@ -17,10 +17,11 @@ use super::agents;
 use super::closing::close_pane;
 use super::commands::*;
 use super::config::{self, Config};
+use super::files::Files;
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
 use super::island::{Around, Island, Mode, Note};
 use super::motion::{self, fade};
-use super::sidebar::{self, Sidebar};
+use super::sidebar::{Bar, Sidebars};
 use super::text_scale::TextScale;
 use super::theme::{self, ActiveTones};
 use super::tiles::{Drawn, GAP, Resizing, space_in};
@@ -38,7 +39,7 @@ pub struct Workspace {
     /// Tell the daemon where the user is, as a pane gets the focus.
     focus_watches: HashMap<PaneId, Subscription>,
     pub island: Entity<Island>,
-    pub sidebar: Sidebar,
+    pub sidebars: Sidebars,
     pub above: Above,
     pub drawn: Drawn,
     pub strip: Strip,
@@ -55,7 +56,7 @@ pub struct Workspace {
     been: HashMap<SessionId, TabId>,
     /// The question a key would answer, and since when that is the one.
     asked: Option<(PaneId, Ask, Instant)>,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
 }
 
 /// How often the window is drawn for what says since when something is so.
@@ -75,7 +76,7 @@ impl Workspace {
             }
         })
         .detach();
-        let (focus, island) = (cx.focus_handle(), cx.new(Island::new));
+        let (focus, island, files) = (cx.focus_handle(), cx.new(Island::new), cx.new(Files::new));
         let subscriptions = [
             cx.observe(&Hub::of(cx), |_, _, cx| cx.notify()),
             cx.observe_window_appearance(window, |_, window, cx| {
@@ -88,6 +89,7 @@ impl Workspace {
             }),
             cx.observe_window_bounds(window, |_, _, cx| windows::keep_soon(cx)),
             cx.subscribe_in(&island, window, |this, _, _: &DismissEvent, window, cx| this.focus_pane(window, cx)),
+            cx.subscribe_in(&files, window, |this, _, _: &DismissEvent, window, cx| this.focus_pane(window, cx)),
             // Nobody types into the window itself.
             cx.on_focus(&focus, window, Self::focus_pane),
             cx.on_focus_lost(window, Self::focus_pane),
@@ -98,7 +100,7 @@ impl Workspace {
             views: HashMap::new(),
             focus_watches: HashMap::new(),
             island,
-            sidebar: Sidebar::default(),
+            sidebars: Sidebars::new(files),
             above: Above::new(cx),
             drawn: Drawn::default(),
             strip: Strip::default(),
@@ -177,6 +179,7 @@ impl Workspace {
                 let note = Note::new(format!("{name} is missing, which knows this language"));
                 self.say(note.offering("Install it", move |_, cx| windows::install(&install, beside, cx)), cx);
             }
+            HubEvent::Daemon(Event::Folder { path }) => self.show_folder(path.clone(), cx),
             HubEvent::Debugging { starts, at } => self.debugging(*starts, at.as_ref(), cx),
             HubEvent::Choose { title, places } => {
                 self.find(Mode::Places { title, places: places.clone() }, window, cx);
@@ -292,15 +295,16 @@ impl Workspace {
         self.follow_focus(window, cx);
     }
 
-    /// The part of the window a tab has: all below the top, but for the sidebar.
+    /// The part of the window a tab has: all below the top, but for the sidebars.
     pub fn stage(&self, window: &Window) -> Bounds<Pixels> {
-        let left = if self.sidebar.is_open { sidebar::WIDTH - GAP } else { px(0.0) };
-        Bounds::from_corners(point(left, top::HEIGHT), window.viewport_size().into())
-    }
-
-    /// Whether the sidebar is beside the panes. From above it steps aside, since every session is in view then.
-    pub fn is_beside(&self) -> bool {
-        self.sidebar.is_open && !self.above.is_open
+        let size = window.viewport_size();
+        let columns = self.sidebars.bars.columns(size.width);
+        // The space around the panes is that beside a sidebar too.
+        let aside = |column: Pixels| (column - GAP).max(px(0.0));
+        Bounds::from_corners(
+            point(aside(columns.left), top::HEIGHT),
+            point(size.width - aside(columns.right), size.height),
+        )
     }
 
     /// Has editors and browsers keep what is in view, to be drawn small.
@@ -559,15 +563,13 @@ impl Workspace {
             NextWaiting => |this, _window, cx| this.go_to_waiting(cx);
             Answer => |this, _window, cx| this.let_go_on(cx);
             SeeAll => |this, window, cx| this.toggle_above(window, cx);
-            ToggleSidebar => |this, _window, cx| {
-                this.sidebar.is_open = !this.sidebar.is_open;
-                windows::keep_soon(cx);
-                cx.notify()
-            };
+            ToggleSessions => |this, window, cx| this.toggle_bar(Bar::Sessions, window, cx);
+            ToggleFiles => |this, window, cx| this.toggle_files(window, cx);
+            MoveSessions => |this, _window, cx| this.move_bar(Bar::Sessions, cx);
+            MoveFiles => |this, _window, cx| this.move_bar(Bar::Files, cx);
 
             OpenGit => |this, _window, cx| this.open_tool(Kind::Git, cx);
             OpenReview => |this, _window, cx| this.open_tool(Kind::Review, cx);
-            OpenFiles => |this, _window, cx| this.open_tool(Kind::Files, cx);
             OpenBoard => |this, _window, cx| this.open_tool(Kind::Board, cx);
             OpenNotes => |this, _window, cx| this.open_tool(Kind::Notes, cx);
             OpenCanvas => |this, _window, cx| this.open_tool(Kind::Canvas, cx);
@@ -648,6 +650,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_focus(window, cx);
         let state = state(cx);
+        let follows = self.is_pulled(window);
         let tab = self.here(&state, cx).map(|(_, tab)| tab);
         // How far the user has stepped back, which is none once they are in a tab again.
         let away = fade("away", self.above.is_open, motion::STEP, window, cx);
@@ -664,13 +667,17 @@ impl Render for Workspace {
             self.above.forget();
         }
         let sessions = self.above.is_open.then(|| self.sessions(&state, cx).len());
-        let sidebar = self.render_sidebar(window, cx);
+        let sidebars = self.render_sidebars(follows, window, cx);
         let top = self.render_top(window, cx).into_any_element();
-        let around = Around { room: self.room, is_beside: self.is_beside(), sessions, pane: self.pane(cx) };
+        let columns = self.columns(window);
+        let middle = f32::from(window.viewport_size().width + columns.left - columns.right) / 2.0;
+        let is_beside = self.is_beside(Bar::Sessions);
+        let around = Around { room: self.room, middle, is_beside, sessions, pane: self.pane(cx) };
         self.island.update(cx, |island, _| island.stand(around));
         // A click beside the panes leaves the keyboard where it is.
         let root = div().on_any_mouse_down(|_, window, _| window.prevent_default());
         let root = root.track_focus(&self.focus).key_context("Workspace");
+        let root = self.with_dragged_bars(root, cx);
         self.with_commands(root, cx)
             .size_full()
             .relative()
@@ -679,7 +686,7 @@ impl Render for Workspace {
             .text_size(cx.theme().font_size)
             .children(above)
             .children(tiles)
-            .children(sidebar)
+            .children(sidebars)
             .child(top)
             // Deferred, so they are drawn over web pages too.
             .child(deferred(self.island.clone()).with_priority(1))

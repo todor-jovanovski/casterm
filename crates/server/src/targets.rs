@@ -1,9 +1,9 @@
 //! What someone means by a word they ask to open: an address, a folder, a file with its line, or a board, notes or
 //! canvas.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use casterm_paper::Folder;
 use casterm_proto::request::{Kind, Open};
 use casterm_proto::{PaneContent, paths};
@@ -16,7 +16,10 @@ pub(crate) fn content(open: &Open, cwd: &Path) -> Result<PaneContent> {
     let target = open.target.as_deref();
     let kind = match (open.kind, target) {
         (Some(kind), _) => kind,
-        (None, Some(target)) if open.command.is_empty() => kind_of(target, cwd),
+        (None, Some(target)) if open.command.is_empty() => {
+            ensure!(folder(target, cwd).is_none(), "a folder is in no pane; `casterm open {target}` shows it");
+            kind_of(target, cwd)
+        }
         _ => Kind::Terminal,
     };
     let path = target.map(|target| cwd.join(paths::expand(target)));
@@ -26,7 +29,6 @@ pub(crate) fn content(open: &Open, cwd: &Path) -> Result<PaneContent> {
             PaneContent::Terminal { command: open.command.clone(), run: open.run.clone(), env: open.env.clone() }
         }
         Kind::Editor => PaneContent::Editor { path: path.context("an editor needs a file")? },
-        Kind::Files => PaneContent::Files,
         Kind::Git => PaneContent::Git,
         Kind::Browser => PaneContent::Browser { url: address(target.unwrap_or("about:blank")) },
         Kind::Board => PaneContent::Board { path: path.unwrap_or_else(|| folder.board()) },
@@ -86,14 +88,24 @@ fn address(target: &str) -> String {
     if is_address(target) { target.to_owned() } else { format!("http://{target}") }
 }
 
+fn is_page(target: &str) -> bool {
+    is_address(target) || target.starts_with("localhost:")
+}
+
+/// The folder a target is, if it is one.
+pub(crate) fn folder(target: &str, cwd: &Path) -> Option<PathBuf> {
+    if is_page(target) {
+        None
+    } else {
+        cwd.join(paths::expand(target)).canonicalize().ok().filter(|path| path.is_dir())
+    }
+}
+
 fn kind_of(target: &str, cwd: &Path) -> Kind {
-    if is_address(target) || target.starts_with("localhost:") {
+    if is_page(target) {
         return Kind::Browser;
     }
     let path = cwd.join(paths::expand(target));
-    if path.is_dir() {
-        return Kind::Files;
-    }
     match path.extension().and_then(|extension| extension.to_str()) {
         Some("excalidraw") => Kind::Canvas,
         Some("md") if casterm_paper::board::is_board(&path) => Kind::Board,
@@ -110,9 +122,10 @@ mod tests {
         let cwd = Path::new("/");
         assert_eq!(kind_of("https://a.io", cwd), Kind::Browser);
         assert_eq!(kind_of("localhost:5173", cwd), Kind::Browser);
-        assert_eq!(kind_of("tmp", cwd), Kind::Files);
         assert_eq!(kind_of("plan.excalidraw", cwd), Kind::Canvas);
         assert_eq!(kind_of("src/main.rs", cwd), Kind::Editor);
+        assert!(folder("tmp", cwd).is_some_and(|folder| folder.ends_with("tmp")));
+        assert!(folder("nowhere", cwd).is_none() && folder("https://a.io", cwd).is_none());
     }
 
     #[test]

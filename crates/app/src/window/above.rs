@@ -62,6 +62,8 @@ const FROM_EDGE: f32 = 12.0;
 /// A row is as high as there is room, but no smaller than one can tell tabs apart.
 const LOWEST: f32 = 116.0;
 const HIGHEST: f32 = 190.0;
+/// Tabs are as far apart as their names need, though they may be narrower.
+const NAME_OF_TAB: f32 = 112.0;
 /// What comes into view does so with a little of what is behind it.
 const CLEAR: f32 = 24.0;
 /// How much of what is in a pane shows from above.
@@ -97,7 +99,12 @@ impl Slots {
     }
 
     fn at(&self, row: usize, column: usize) -> Point<f32> {
-        point(LEFT + column as f32 * (self.size().width + BETWEEN), TOP + row as f32 * self.step)
+        point(LEFT + column as f32 * self.pitch(), TOP + row as f32 * self.step)
+    }
+
+    /// From one tab to the next.
+    fn pitch(&self) -> f32 {
+        self.size().width.max(NAME_OF_TAB) + BETWEEN
     }
 
     /// How far all rows can be scrolled, and one with some tabs.
@@ -106,7 +113,7 @@ impl Slots {
     }
 
     fn wide(&self, tabs: usize) -> f32 {
-        (tabs as f32 * (self.size().width + BETWEEN) - (self.window.width - LEFT - FROM_EDGE)).max(0.0)
+        (tabs as f32 * self.pitch() - (self.window.width - LEFT - FROM_EDGE)).max(0.0)
     }
 
     /// The row at a height in the window.
@@ -125,7 +132,7 @@ impl Slots {
     /// How far a row is scrolled so that one of its tabs is in view.
     fn aside_to(&self, column: usize, tabs: usize, aside: f32) -> f32 {
         let (width, room) = (self.size().width, self.window.width - LEFT - FROM_EDGE);
-        let left = column as f32 * (width + BETWEEN);
+        let left = column as f32 * self.pitch();
         let aside = if left < aside { left - CLEAR } else { aside.max(left + width - room + CLEAR) };
         aside.clamp(0.0, self.wide(tabs))
     }
@@ -466,7 +473,7 @@ impl Workspace {
         let is_hidden = slot.left() < px(LEFT - 1.0) || slot.bottom() < px(TOP);
         let below = Bounds::new(
             point(slot.left() + px(4.0), slot.bottom() + px(1.0)),
-            size(slot.size.width - px(6.0), px(26.0)),
+            size(slot.size.width.max(px(NAME_OF_TAB)) - px(6.0), px(26.0)),
         );
         let name = SharedString::from(top::title(tab, state));
         let ink = if is_picked { tones.ink.text } else { tones.cool.soft };

@@ -10,7 +10,7 @@ Every command below also works from any shell, answers on standard output, and `
 
 ## Show the user something
 
-- `casterm open src/main.rs --line 40` opens a file at a line beside you; it also takes folders, web addresses and `.excalidraw` files.
+- `casterm open src/main.rs --line 40` opens a file at a line beside you; it also takes web addresses and `.excalidraw` files, and shows a folder of the project among its files.
 - `casterm split --side down -- npm test` runs a command in a pane beside you, and prints the pane's id.
 - `casterm review main` shows what changed since a branch or commit beside you, where the user can revert any of it; `casterm reverted` then says what they did revert, which you should not do again.
 - `casterm location` says where the user is in the editor, for when they mean "this line" or "here".

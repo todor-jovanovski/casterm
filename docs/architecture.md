@@ -46,6 +46,10 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   The state says what runs in a terminal only after its program has written something, and a program may start without a word.
   So before a window closes anything it asks the daemon, which looks at the terminal's foreground process and at what the shell has behind its prompt.
   Agents and the command line close what they name without a question, as nobody is there to answer one.
+- **The files are in a sidebar and no pane.**
+  They show what the user's session has, which is one thing for a window, where each pane had a list of its own that took the room of a tab.
+  So `casterm open` on a folder answers with no pane, and tells the window to show it.
+  A saved pane of a kind that is gone, or that a newer version has, is left out as the state is read, and the rest of its tab stays.
 - **A web page has the keys Casterm leaves.**
   The menu bar comes before the page, so it holds only commands that count everywhere.
   Undoing and selecting everything are offered to the page first, since an editor there has its own way with both.
@@ -111,7 +115,8 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | How fast things move | `app/src/window/motion.rs` |
 | Rows, buttons, bars and keys, as they look everywhere | `app/src/ui.rs` |
 | Where panes are in a tab, and how one lies in the light | `places.rs` and `tiles.rs` in `app/src/window` |
-| The tabs and the island's room, the sidebar, and the view from above | `top.rs`, `sidebar.rs` and `above.rs` in `app/src/window` |
+| The tabs and the island's room, and the view from above | `top.rs` and `above.rs` in `app/src/window` |
+| Where the sidebars are and how large, and what is in them | `sidebar.rs`, and `sessions.rs` and `files.rs` beside it |
 | What is asked before something closes | `app/src/window/closing.rs`; what counts as running, `Pty::job` in `server/src/pty.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |

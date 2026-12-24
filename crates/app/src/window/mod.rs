@@ -1,10 +1,11 @@
-//! The windows: sessions on the left, tabs on top, and panes as tiles.
+//! The windows: tabs on top, panes as tiles, and sidebars beside them.
 
 mod above;
 mod agents;
 pub mod closing;
 pub mod commands;
 pub mod config;
+mod files;
 pub mod hub;
 pub mod island;
 mod kept;
@@ -12,6 +13,7 @@ pub mod light;
 mod menus;
 mod motion;
 mod places;
+mod sessions;
 mod sidebar;
 pub mod text_scale;
 pub mod theme;

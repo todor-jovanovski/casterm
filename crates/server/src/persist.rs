@@ -9,9 +9,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use casterm_proto::request::Kind;
-use casterm_proto::{PaneContent, PaneId, State, paths};
+use casterm_proto::{Pane, PaneContent, PaneId, State, paths};
 use casterm_term::{Engine, shell_words};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::core::Core;
 use crate::pty::{self, Pty};
@@ -54,6 +55,24 @@ pub(crate) fn saving(pane: PaneId, engine: &mut Engine) -> impl FnOnce() + Send 
     }
 }
 
+/// The state as it was saved, without the panes of a kind this version does not know, which another one may have.
+fn read_state(saved: &[u8]) -> serde_json::Result<State> {
+    let mut saved: Value = serde_json::from_slice(saved)?;
+    let mut unknown = Vec::new();
+    if let Some(panes) = saved["panes"].as_array_mut() {
+        panes.retain(|pane| match pane["id"].as_u64() {
+            Some(id) if Pane::deserialize(pane).is_err() => {
+                unknown.push(id);
+                false
+            }
+            _ => true,
+        });
+    }
+    let mut state: State = serde_json::from_value(saved)?;
+    unknown.into_iter().for_each(|pane| state.take_out(pane));
+    Ok(state)
+}
+
 fn saved_screen(pane: PaneId) -> Option<Vec<u8>> {
     lz4_flex::decompress_size_prepended(&std::fs::read(screen_file(pane)).ok()?).ok()
 }
@@ -88,7 +107,7 @@ impl Core {
     /// their saved screens, with new shells and the conversations agents can resume.
     pub(crate) fn restore(&mut self, handover: Option<Handover>) {
         let Ok(saved) = std::fs::read(paths::state()) else { return };
-        match serde_json::from_slice::<State>(&saved) {
+        match read_state(&saved) {
             Ok(state) => self.state = state,
             Err(error) => {
                 // Kept aside rather than written over: it may be what a newer Casterm wrote.
@@ -172,5 +191,42 @@ impl Core {
         paths::write(&file, serde_json::to_vec(&handover)?)?;
         let error = Command::new(&program).args(["serve", "--handover"]).arg(file).exec();
         Err(error).with_context(|| format!("{} does not start", program.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use casterm_proto::{Pane, PaneContent, Session, Side, State};
+    use serde_json::json;
+
+    use super::read_state;
+
+    #[test]
+    fn a_pane_of_another_versions_kind_goes_and_the_rest_stays() {
+        let session = |id| Session {
+            id,
+            name: format!("session {id}"),
+            root: "/".into(),
+            tabs: Vec::new(),
+            active_tab: 0,
+            branch: None,
+        };
+        let mut state = State { sessions: vec![session(1), session(2)], last_id: 100, ..State::default() };
+        for id in [10, 11, 20] {
+            let (content, title) = (PaneContent::Git, format!("pane {id}"));
+            state.panes.insert(id, Pane { id, content, title, cwd: "/".into(), agent: None, exited: None });
+        }
+        state.add_tab(1, None, None, 10).unwrap();
+        state.put_beside(10, Side::Right, 11).unwrap().active_pane = 11;
+        state.add_tab(2, None, None, 20).unwrap();
+        let mut saved = json!(state);
+        for pane in [1, 2] {
+            saved["panes"][pane]["content"] = json!({ "kind": "files" });
+        }
+        let state = read_state(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(state.panes.keys().copied().collect::<Vec<_>>(), [10]);
+        // The user is in what is left of the tab, and a session with nothing else in it is gone.
+        assert_eq!(state.sessions.iter().map(|session| session.id).collect::<Vec<_>>(), [1]);
+        assert_eq!((state.sessions[0].panes(), state.sessions[0].tabs[0].active_pane), (vec![10], 10));
     }
 }

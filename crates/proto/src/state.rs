@@ -101,7 +101,6 @@ pub enum PaneContent {
     Editor {
         path: PathBuf,
     },
-    Files,
     Git,
     Browser {
         url: String,
@@ -138,7 +137,6 @@ impl PaneContent {
         match self {
             Self::Terminal { .. } => Kind::Terminal,
             Self::Editor { .. } => Kind::Editor,
-            Self::Files => Kind::Files,
             Self::Git => Kind::Git,
             Self::Browser { .. } => Kind::Browser,
             Self::Board { .. } => Kind::Board,

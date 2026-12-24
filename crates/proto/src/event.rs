@@ -63,6 +63,10 @@ pub enum Event {
         path: PathBuf,
         line: u32,
     },
+    /// A window should show a folder of the project the user is in, among its files.
+    Folder {
+        path: PathBuf,
+    },
     /// Where the user is in the editor beside an agent, for a client that asked for that; `None` without an editor.
     Location(Option<Location>),
     /// A language server's diagnostics for a file, as LSP describes them.

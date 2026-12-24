@@ -114,13 +114,23 @@ pub fn around_island(shines: &Shines, is_card: bool, cx: &App) -> Vec<BoxShadow>
     around
 }
 
-/// Around the row in the sidebar that lies in the light, which is a shadow on a bright ground.
-pub fn around_row(cx: &App) -> Vec<BoxShadow> {
+/// Around a sheet in the sidebar, as far as it lies in the light, which is a shadow on a bright ground, and amber where an
+/// agent on it asks. There is little room for it, so it is narrower than around panes.
+pub fn around_small(strength: f32, asks: bool, cx: &App) -> Vec<BoxShadow> {
     let tones = cx.tones();
-    if tones.dark {
-        return vec![glow(tones.shine.opacity(0.13), 15.0, 2.0), brink(0.1)];
-    }
-    vec![BoxShadow::new(px(0.0), px(2.0), tones.shadow).blur_radius(px(5.0))]
+    let mut around = if tones.dark {
+        vec![glow(tones.shine.opacity(0.13 * strength), 7.0, 1.0)]
+    } else {
+        vec![BoxShadow::new(px(0.0), px(2.0), tones.shadow.opacity(strength)).blur_radius(px(5.0))]
+    };
+    around.extend(asks.then(|| glow(tones.asks.light.opacity(0.28), 6.0, 0.0)));
+    around
+}
+
+/// The place where what is dragged would land.
+pub fn landing(at: Bounds<Pixels>, corner: Pixels, cx: &App) -> Div {
+    let color = cx.tones().shine;
+    placed(at).rounded(corner).bg(color.opacity(0.16)).shadow(vec![glow(color.opacity(0.22), 25.0, 6.0)])
 }
 
 /// Something at a place of its own.

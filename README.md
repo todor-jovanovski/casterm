@@ -38,8 +38,9 @@ You need Rust and Xcode's command line tools.
 | Keys | |
 | --- | --- |
 | ⌘K | Find anything: agents, commands, sessions, files |
-| ⌘E, ⌘\ | See every session from above, show the sidebar |
-| ⌘O and a letter | Cast a pane: `g` git, `r` review, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
+| ⌘E | See every session from above |
+| ⌘\, ⌘⇧E | Show or hide the sessions, the files |
+| ⌘O and a letter | Cast a pane: `g` git, `r` review, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger; `f` shows the files |
 | ⌘T, ⌘⇧N, ⌘N | New terminal, new agent, new window |
 | ⌘⌥O | New session, at home or in a folder |
 | ⌘D, ⌘⇧D, ⌘W | Split right, split down, close |
@@ -54,7 +55,7 @@ You need Rust and Xcode's command line tools.
 
 Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.
 In a terminal, every key without ⌘ is the program's, but for Ctrl+Tab.
-Panes, tabs and sessions move by dragging.
+Panes, tabs, sessions and the sidebars move by dragging, and what is between them makes them larger and smaller.
 Nothing that runs is closed without a question.
 
 ## For agents

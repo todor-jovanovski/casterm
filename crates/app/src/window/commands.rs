@@ -103,11 +103,13 @@ commands! {
     RenameSession "rename-session" "Rename session" None, [];
     CloseSession "close-session" "Close session" None, [];
     SeeAll "see-all" "See every session from above, or go back in" None, ["cmd-e"];
-    ToggleSidebar "toggle-sidebar" "Show or hide the sidebar" None, ["cmd-\\"];
+    ToggleSessions "toggle-sessions" "Show or hide the sessions" None, ["cmd-\\"];
+    ToggleFiles "toggle-files" "Show or hide the files" None, ["cmd-shift-e"];
+    MoveSessions "move-sessions" "Move the sessions to the other side" None, [];
+    MoveFiles "move-files" "Move the files to the other side" None, [];
 
     OpenGit "open-git" "Open git" None, ["cmd-shift-g", "cmd-9"];
     OpenReview "open-review" "Review what changed since the last commit" None, [];
-    OpenFiles "open-files" "Open files" None, ["cmd-shift-e"];
     OpenBoard "open-board" "Open board" None, ["cmd-shift-b"];
     OpenNotes "open-notes" "Open notes" None, ["cmd-shift-m"];
     OpenCanvas "open-canvas" "Open canvas" None, ["cmd-shift-y"];

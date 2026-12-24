@@ -9,7 +9,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::panes::{self, TOOLS};
-use crate::search::{self, Place};
+use crate::search::{self, Place, is_project};
 use crate::ui::elapsed;
 use crate::window::agents;
 use crate::window::commands::{self, COMMANDS};
@@ -72,7 +72,9 @@ pub fn commands(cx: &App) -> (Vec<Item>, Vec<Item>) {
 /// A sign for a command: its tool's, or one for what it is about.
 fn icon_of(command: &commands::Command) -> IconName {
     let action = (command.action)();
-    if let Some(tool) = TOOLS.iter().find(|tool| (tool.command)().partial_eq(&*action) && tool.kind != Kind::Terminal) {
+    if let Some(tool) =
+        TOOLS.iter().find(|tool| (tool.command)().partial_eq(&*action) && tool.kind != Some(Kind::Terminal))
+    {
         return tool.icon;
     }
     match command.name {
@@ -82,7 +84,8 @@ fn icon_of(command: &commands::Command) -> IconName {
         "split-right" | "balance-panes" => IconName::Columns2,
         "split-down" => IconName::Rows2,
         "zoom-pane" => IconName::Maximize2,
-        "toggle-sidebar" => IconName::PanelLeft,
+        "toggle-sessions" | "move-sessions" => IconName::PanelLeft,
+        "move-files" => IconName::Folder,
         "find" | "find-in-files" => IconName::Search,
         "run" => IconName::Play,
         "debug-run" => IconName::Bug,
@@ -146,12 +149,6 @@ pub fn places(places: &[Place], group: &'static str, root: &Path) -> Vec<Item> {
         Item::new(group, IconName::TextSearch, text.clone(), act).detail(format!("{shown}:{line}"))
     };
     places.iter().map(item).collect()
-}
-
-/// Whether a folder may be a project's. One that has the user's home in it, or is that, is none: it holds all there is,
-/// and the system asks the user before it lets anyone look into some of that.
-pub fn is_project(folder: &Path) -> bool {
-    !paths::user_home().starts_with(folder)
 }
 
 const WITHOUT_PROJECT: &str = "Without a project";
@@ -251,11 +248,7 @@ fn name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use casterm_proto::paths;
-
-    use super::{is_project, typed_folders};
+    use super::typed_folders;
 
     #[test]
     fn a_typed_path_is_there_once_and_first() {
@@ -270,12 +263,5 @@ mod tests {
         assert_eq!(typed("app"), ["app", "App-one", "app-Two"]);
         assert_eq!(typed("ap"), ["App-one", "app", "app-Two"]);
         assert_eq!(typed("app/"), ["app"]);
-    }
-
-    #[test]
-    fn what_holds_everything_is_no_project() {
-        let home = paths::user_home();
-        assert!(![&home, home.parent().unwrap(), Path::new("/")].into_iter().any(is_project));
-        assert!(is_project(&home.join("projects")) && is_project(Path::new("/elsewhere")));
     }
 }
