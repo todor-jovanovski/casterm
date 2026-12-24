@@ -257,7 +257,7 @@ impl Workspace {
                 self.title = title;
             }
         }
-        self.follow_from_above(window, cx);
+        self.follow_from_above(&state, window, cx);
         self.follow_focus(window, cx);
         self.follow_asked(&state, cx);
         cx.notify();
@@ -408,11 +408,12 @@ impl Workspace {
         }
     }
 
-    fn go_to_tab(&self, place: usize, cx: &mut Context<Self>) {
+    fn go_to_tab(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) {
         let state = state(cx);
         let tabs = self.here(&state, cx).map(|(session, _)| self.tabs(session, cx)).unwrap_or_default();
         if let Some(tab) = tabs.get(place) {
             windows::go_to(tab.active_pane, cx);
+            self.step_in(window, cx);
         }
     }
 
@@ -498,6 +499,13 @@ impl Workspace {
         }
     }
 
+    /// Closes the tab that is chosen from above.
+    fn close_picked(&self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.above.picked() {
+            self.close(Request::CloseTab { tab }, cx);
+        }
+    }
+
     /// Closes a pane, a tab or what this window has of a session, once the user has said that an agent at work in it may
     /// end, and what becomes of text in it that cannot be saved.
     pub fn close(&self, closing: Request, cx: &mut Context<Self>) {
@@ -558,8 +566,14 @@ impl Workspace {
             NewAgent => |_this, _window, cx| request(Request::NewAgent(StartAgent::default()), cx);
             SplitRight => |this, _window, cx| this.split(Side::Right, cx);
             SplitDown => |this, _window, cx| this.split(Side::Down, cx);
-            ClosePane => |this, _window, cx| this.close(Request::Close { pane: this.pane(cx) }, cx);
-            CloseTab => |this, _window, cx| {
+            ClosePane => |this, _window, cx| if this.above.is_open {
+                this.close_picked(cx)
+            } else {
+                this.close(Request::Close { pane: this.pane(cx) }, cx)
+            };
+            CloseTab => |this, _window, cx| if this.above.is_open {
+                this.close_picked(cx)
+            } else {
                 this.with_here(cx, |this, _, tab, cx| this.close(Request::CloseTab { tab }, cx))
             };
             CloseSession => |this, _window, cx| {
@@ -611,10 +625,11 @@ impl Workspace {
             Minimize => |_this, window, _cx| window.minimize_window();
             ZoomWindow => |_this, window, _cx| window.zoom_window();
         }
-        .on_action(cx.listener(|this, action: &GoToTab, _, cx| this.go_to_tab(action.0, cx)))
-        .on_action(cx.listener(|this, action: &GoToSession, _, cx| {
+        .on_action(cx.listener(|this, action: &GoToTab, window, cx| this.go_to_tab(action.0, window, cx)))
+        .on_action(cx.listener(|this, action: &GoToSession, window, cx| {
             if let Some(session) = this.sessions(&state(cx), cx).get(action.0) {
                 this.go_to_session(session.id, cx);
+                this.step_in(window, cx);
             }
         }))
     }

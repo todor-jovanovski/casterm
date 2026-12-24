@@ -10,6 +10,7 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use super::agents;
 use super::hub::state;
 use super::island::Mode;
 use super::light::{self, glow, placed};
@@ -18,8 +19,8 @@ use super::places::Places;
 use super::theme::ActiveTones;
 use super::tiles::{CORNER, GAP, HEADER, Sheet, space_in};
 use super::top;
+use super::windows::{self, Place, nearest};
 use super::workspace::Workspace;
-use super::{agents, windows};
 use crate::panes;
 use crate::panes::browser::{self, BrowserPane};
 use crate::panes::editor::EditorPane;
@@ -32,6 +33,8 @@ pub struct Above {
     /// The pane they came from. Once they are in another one, they stepped in.
     from: Option<PaneId>,
     picked: Pick,
+    /// The tabs there are, as the window knew them last.
+    places: Vec<Place>,
     /// How far all rows are scrolled, and each on its own.
     rolled: f32,
     aside: HashMap<SessionId, f32>,
@@ -135,11 +138,17 @@ impl Above {
             focus: cx.focus_handle(),
             from: None,
             picked: Pick::New,
+            places: Vec::new(),
             rolled: 0.0,
             aside: HashMap::new(),
             rolls: false,
             terminals: HashMap::new(),
         }
+    }
+
+    /// The tab that is chosen, unless the empty slot is.
+    pub fn picked(&self) -> Option<TabId> {
+        if let Pick::Tab(tab) = self.picked { Some(tab) } else { None }
     }
 
     /// Lets go of what is only needed while the user is here.
@@ -168,8 +177,11 @@ impl Workspace {
         }
         let state = state(cx);
         let Some((_, tab)) = self.here(&state, cx) else { return };
+        // Whatever they looked for in the island is behind them.
+        self.island.update(cx, |island, cx| island.close(window, cx));
         (self.above.is_open, self.above.rolls) = (true, false);
         (self.above.from, self.above.picked) = (Some(tab.active_pane), Pick::Tab(tab.id));
+        self.above.places = self.places_above(&state, cx);
         self.above.focus.focus(window, cx);
         self.take_pictures(cx);
         self.show_picked(window, cx);
@@ -183,9 +195,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Steps in once the user went anywhere, whatever took them there.
-    pub fn follow_from_above(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.above.is_open && self.pane(cx) != self.above.from {
+    /// Steps in once the user went anywhere, whatever took them there. A tab that closes takes them nowhere: when it was
+    /// the chosen one, the one beside it is.
+    pub fn follow_from_above(&mut self, state: &State, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.above.is_open {
+            return;
+        }
+        let (now, pane) = (self.places_above(state, cx), self.pane(cx));
+        let were = std::mem::replace(&mut self.above.places, now.clone());
+        if let Some(at) = were.iter().position(|place| Some(place.tab) == self.above.picked())
+            && !now.iter().any(|place| place.tab == were[at].tab)
+        {
+            let left = |place: &Place| now.iter().any(|it| it.tab == place.tab).then_some(*place);
+            let (before, after) = were.split_at(at);
+            let near = nearest(were[at].session, after.iter().filter_map(left), before.iter().filter_map(left));
+            self.above.picked = near.map_or(Pick::New, |place| Pick::Tab(place.tab));
+            self.show_picked(window, cx);
+        }
+        if self.above.from.is_some_and(|from| !state.panes.contains_key(&from)) {
+            self.above.from = pane;
+        } else if pane != self.above.from {
             self.step_in(window, cx);
         }
     }
@@ -200,6 +229,12 @@ impl Workspace {
             }
             Pick::New => self.find(Mode::Folders, window, cx),
         }
+    }
+
+    fn places_above(&self, state: &State, cx: &App) -> Vec<Place> {
+        let rows = self.rows_above(state, cx).into_iter();
+        rows.flat_map(|(session, tabs)| tabs.into_iter().map(|tab| Place { tab: tab.id, session: session.id }))
+            .collect()
     }
 
     fn slots(&self, sessions: usize, window: &Window) -> Slots {

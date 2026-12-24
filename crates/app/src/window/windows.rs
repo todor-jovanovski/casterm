@@ -60,9 +60,9 @@ struct Shown {
 /// Where a window is.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Place {
-    tab: TabId,
+    pub tab: TabId,
     /// The tab's session, where the window stays when the tab goes.
-    session: SessionId,
+    pub session: SessionId,
 }
 
 impl Place {
@@ -70,6 +70,17 @@ impl Place {
         let session = state.sessions.iter().find(|session| session.tab(tab).is_some())?;
         Some(Self { tab, session: session.id })
     }
+}
+
+/// Where to go when a tab of a session is gone, of the tabs that were after it and before it: to the next one or else
+/// back, and in the same session if that has any left.
+pub fn nearest(
+    session: SessionId,
+    after: impl Iterator<Item = Place>,
+    before: impl DoubleEndedIterator<Item = Place>,
+) -> Option<Place> {
+    let near: Vec<Place> = after.chain(before.rev()).collect();
+    near.iter().find(|place| place.session == session).or(near.first()).copied()
 }
 
 impl Shown {
@@ -87,14 +98,12 @@ impl Shown {
         state.tab(self.place?.tab).map(|tab| tab.active_pane)
     }
 
-    /// Where the window goes when the tab it shows is gone: to the one after it or else before it, in the same session
-    /// if there is one.
+    /// Where the window goes when the tab it shows is gone.
     fn nearest(&self, state: &State) -> Option<Place> {
         let gone = self.place?;
         let (before, after) = self.tabs.split_at(self.tabs.iter().position(|tab| *tab == gone.tab)?);
-        let near = after.iter().chain(before.iter().rev()).filter_map(|tab| Place::at(*tab, state));
-        let near: Vec<Place> = near.collect();
-        near.iter().find(|place| place.session == gone.session).or(near.first()).copied()
+        let place = |tab: &TabId| Place::at(*tab, state);
+        nearest(gone.session, after.iter().filter_map(place), before.iter().filter_map(place))
     }
 }
 
@@ -1073,6 +1082,32 @@ mod tests {
         // Below the last session is room for a new one.
         desk.press("cmd-e down down down enter");
         assert!(desk.within(0, |it, _, cx| it.island.read(cx).is_open()));
+    }
+
+    #[test]
+    fn from_above_tabs_are_closed_and_gone_to() {
+        let mut desk = Desk::new();
+        let is_above = |desk: &mut Desk| desk.within(0, |it, _, _| it.above.is_open);
+        // The chosen one closes, not the one the user came from, and they stay above.
+        desk.press("cmd-e right cmd-w");
+        assert_eq!((is_above(&mut desk), desk.own(0), desk.tabs()), (true, vec![11, 21], vec![11]));
+        // So they do as that one closes too, and what is chosen is there.
+        desk.press("cmd-w");
+        assert_eq!((is_above(&mut desk), desk.own(0), desk.tabs()), (true, vec![21], vec![21]));
+        desk.press("enter");
+        assert_eq!((is_above(&mut desk), desk.tabs()), (false, vec![21]));
+        // The tab the user is in can be gone to like any other.
+        desk.press("cmd-e cmd-1");
+        assert!(!is_above(&mut desk));
+    }
+
+    #[test]
+    fn stepping_back_closes_what_was_open_in_the_island() {
+        let mut desk = Desk::new();
+        desk.press("cmd-k cmd-e");
+        assert!(!desk.within(0, |it, _, cx| it.island.read(cx).is_open()));
+        desk.press("escape cmd-d");
+        assert_eq!(desk.state.tab(11).unwrap().layout.panes().len(), 2);
     }
 
     #[test]
