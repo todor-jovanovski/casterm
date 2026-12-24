@@ -193,7 +193,7 @@ impl Island {
         let answers = agents::answers(pane, state, Offer::All, self.around.pane, cx);
         card(self.card_width(480.0, window))
             .child(header)
-            .child(headline(words).line_clamp(3))
+            .child(headline(words).text_ellipsis().line_clamp(3))
             .children(detail)
             .children(answers.map(|answers| answers.mt(px(5.0)).flex_wrap()))
     }

@@ -325,7 +325,7 @@ impl Workspace {
             .child(div().flex_none().text_size(px(12.0)).text_color(ink.faint).child(elapsed(agent.since)));
         let says = says.map(|says| {
             let line = div().ml(px(LIGHT)).text_size(px(12.0)).line_height(px(LINE)).text_color(says_in).child(says);
-            if lines == 1 { line.truncate() } else { line.line_clamp(lines) }
+            if lines == 1 { line.truncate() } else { line.text_ellipsis().line_clamp(lines) }
         });
         let content = div()
             .id(("agent", id))

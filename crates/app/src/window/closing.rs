@@ -10,6 +10,15 @@ use super::windows;
 use super::workspace::Workspace;
 use crate::panes;
 
+/// A pane that is about to close.
+struct Closing<'a> {
+    pane: &'a Pane,
+    /// The program that runs in it.
+    runs: Option<String>,
+    /// How many files an editor has open besides the one it is named by.
+    other_files: usize,
+}
+
 /// What closes, for the question that is asked before.
 enum Closes {
     Pane,
@@ -63,7 +72,9 @@ fn once_meant(closes: Closes, panes: Vec<PaneId>, closing: Vec<Request>, cx: &mu
 /// Closes some panes with what runs in each.
 fn close_with(closes: Closes, panes: Vec<PaneId>, running: Vec<Option<String>>, closing: Vec<Request>, cx: &mut App) {
     let known = state(cx);
-    let there = panes.iter().zip(running).filter_map(|(pane, runs)| Some((known.panes.get(pane)?, runs)));
+    let there = panes.iter().zip(running).filter_map(|(id, runs)| {
+        Some(Closing { pane: known.panes.get(id)?, runs, other_files: windows::other_files(*id, cx) })
+    });
     let question = question(&closes, &there.collect::<Vec<_>>());
     let going = panes.clone();
     let close = move |cx: &mut App| {
@@ -80,24 +91,33 @@ fn close_with(closes: Closes, panes: Vec<PaneId>, running: Vec<Option<String>>, 
     }
 }
 
-/// What the user is asked before some panes close, each with the program that runs in it, and what it is about. Nothing
-/// where all of them are terminals at rest.
-fn question(closes: &Closes, panes: &[(&Pane, Option<String>)]) -> Option<(String, String)> {
+/// What the user is asked before some panes close, and what it is about. Nothing where all of them are terminals at rest.
+fn question(closes: &Closes, panes: &[Closing]) -> Option<(String, String)> {
     let (mut at_work, mut ending, mut others) = (Vec::new(), Vec::new(), Vec::new());
     let is_at_work = |agent: &Agent| matches!(agent.state, AgentState::Working | AgentState::Blocked);
-    for (pane, runs) in panes {
+    for Closing { pane, runs, other_files } in panes {
         match (&pane.agent, runs) {
             (Some(agent), _) if is_at_work(agent) => at_work.push(agents::name(agent).to_string()),
             (Some(agent), _) => ending.push(agents::name(agent).to_string()),
             (None, Some(program)) => ending.push(program.clone()),
             (None, None) if matches!(pane.content, PaneContent::Terminal { .. }) => {}
-            (None, None) => others.push(panes::name(pane).to_string()),
+            (None, None) => {
+                others.push(panes::name(pane).to_string());
+                match other_files {
+                    0 => {}
+                    1 => others.push("another file".into()),
+                    more => others.push(format!("{more} other files")),
+                }
+            }
         }
     }
     let first = at_work.first().or(ending.first()).or(others.first())?;
     let question = match (closes, panes) {
         (Closes::Session(name), _) => format!("Close the session {name}?"),
-        (_, [(Pane { agent: None, .. }, Some(program))]) => format!("Close the terminal that runs {program}?"),
+        (_, [Closing { pane: Pane { agent: None, .. }, runs: Some(program), .. }]) => {
+            format!("Close the terminal that runs {program}?")
+        }
+        (_, [Closing { other_files: more @ 1.., .. }]) => format!("Close the editor with {} files?", more + 1),
         (_, [_]) => format!("Close {first}?"),
         _ => "Close this tab with everything in it?".into(),
     };
@@ -112,7 +132,7 @@ fn question(closes: &Closes, panes: &[(&Pane, Option<String>)]) -> Option<(Strin
     if !ending.is_empty() {
         says.push(said(&ending, "ends with it.", "end with it."));
     }
-    let proposes = panes.iter().any(|(pane, _)| matches!(pane.content, PaneContent::Proposal { .. }));
+    let proposes = panes.iter().any(|it| matches!(it.pane.content, PaneContent::Proposal { .. }));
     match others.len() {
         _ if proposes => says.push("The agent hears that you closed its edit.".into()),
         0 => {}
@@ -139,7 +159,7 @@ fn said(names: &[String], of_one: &str, of_many: &str) -> String {
 mod tests {
     use casterm_proto::{Agent, AgentState, Pane, PaneContent};
 
-    use super::{Closes, question};
+    use super::{Closes, Closing, question};
 
     fn pane(content: PaneContent, title: &str, agent: Option<AgentState>) -> Pane {
         let agent = agent.map(|state| Agent {
@@ -159,23 +179,43 @@ mod tests {
         pane(content, "~/project", agent)
     }
 
+    fn at(pane: &Pane, runs: Option<String>, other_files: usize) -> Closing<'_> {
+        Closing { pane, runs, other_files }
+    }
+
+    #[test]
+    fn an_editor_is_asked_about_with_all_its_files() {
+        let editor = pane(PaneContent::Editor { path: "/main.rs".into() }, "main.rs", None);
+        let asked = |closes, panes: &[Closing]| question(&closes, panes).unwrap();
+        assert_eq!(asked(Closes::Pane, &[at(&editor, None, 0)]).0, "Close main.rs?");
+        let (question, detail) = asked(Closes::Pane, &[at(&editor, None, 2)]);
+        assert_eq!(question, "Close the editor with 3 files?");
+        assert_eq!(detail, "main.rs and 2 other files close. Nothing runs in them, and you can open them again.");
+        let works = terminal(Some(AgentState::Working));
+        let (_, detail) = asked(Closes::Tab, &[at(&works, None, 0), at(&editor, None, 1)]);
+        assert!(detail.ends_with("which ends. main.rs and another file close too."), "{detail}");
+    }
+
     #[test]
     fn only_terminals_at_rest_close_without_a_question() {
         let rests = terminal(None);
-        assert_eq!(question(&Closes::Pane, &[(&rests, None)]), None);
-        assert_eq!(question(&Closes::Session("casterm".into()), &[(&rests, None), (&rests, None)]), None);
+        let question = |closes: Closes, panes: &[(&Pane, Option<&str>)]| {
+            let closing = panes.iter().map(|(pane, runs)| at(pane, runs.map(Into::into), 0));
+            question(&closes, &closing.collect::<Vec<_>>())
+        };
+        assert_eq!(question(Closes::Pane, &[(&rests, None)]), None);
+        assert_eq!(question(Closes::Session("casterm".into()), &[(&rests, None), (&rests, None)]), None);
 
         let (idle, works) = (terminal(Some(AgentState::Idle)), terminal(Some(AgentState::Working)));
         let git = pane(PaneContent::Git, "git", None);
-        let asked = |closes, panes: &[(&Pane, Option<String>)]| question(&closes, panes).unwrap();
-        let runs = |program: &str| Some(program.to_owned());
+        let asked = |closes, panes: &[_]| question(closes, panes).unwrap();
         assert_eq!(
-            asked(Closes::Pane, &[(&idle, runs("node"))]),
+            asked(Closes::Pane, &[(&idle, Some("node"))]),
             ("Close Claude?".into(), "Claude ends with it.".into())
         );
-        assert_eq!(asked(Closes::Pane, &[(&rests, runs("cargo"))]).0, "Close the terminal that runs cargo?");
+        assert_eq!(asked(Closes::Pane, &[(&rests, Some("cargo"))]).0, "Close the terminal that runs cargo?");
         assert_eq!(asked(Closes::Tab, &[(&git, None)]).0, "Close Git?");
-        let all = [(&works, runs("node")), (&rests, runs("cargo")), (&rests, None), (&git, None)];
+        let all = [(&works, Some("node")), (&rests, Some("cargo")), (&rests, None), (&git, None)];
         let (question, detail) = asked(Closes::Tab, &all);
         assert_eq!(question, "Close this tab with everything in it?");
         assert_eq!(detail, "Claude is in the middle of its work, which ends. cargo ends with it. Git closes too.");

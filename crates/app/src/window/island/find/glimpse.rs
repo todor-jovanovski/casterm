@@ -80,9 +80,9 @@ impl Find {
                             .child(title(name))
                             .children(agent.map(|agent| div().text_color(tones.ink.faint).child(elapsed(agent.since)))),
                     )
-                    .children(
-                        agent.map(|agent| div().text_color(tones.ink.soft).line_clamp(2).child(agents::words(agent))),
-                    )
+                    .children(agent.map(|agent| {
+                        div().text_color(tones.ink.soft).text_ellipsis().line_clamp(2).child(agents::words(agent))
+                    }))
                     .child(
                         div()
                             .flex_1()

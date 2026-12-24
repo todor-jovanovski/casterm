@@ -285,9 +285,14 @@ impl Workspace {
         self.arrange_bars(|bars| bars.place_mut(bar).is_open ^= true, cx);
         // The keyboard would be in something nobody sees.
         let is_gone = !self.sidebars.bars.is_open(bar);
-        if bar == Bar::Files && is_gone && self.sidebars.files.focus_handle(cx).contains_focused(window, cx) {
+        if bar == Bar::Files && is_gone && self.is_in_files(window, cx) {
             self.focus_pane(window, cx);
         }
+    }
+
+    /// Whether the keyboard is in the files.
+    pub fn is_in_files(&self, window: &Window, cx: &App) -> bool {
+        self.sidebars.files.focus_handle(cx).contains_focused(window, cx)
     }
 
     /// Shows the files or hides them, for who uses the keyboard, which goes there with them.

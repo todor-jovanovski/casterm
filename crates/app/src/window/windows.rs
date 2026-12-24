@@ -18,7 +18,7 @@ use super::kept::{self, Frame, Kept};
 use super::top;
 use super::workspace::Workspace;
 use crate::panes::Left;
-use crate::panes::editor::ask_to_save;
+use crate::panes::editor::{EditorPane, ask_to_save};
 
 #[derive(Default)]
 struct Windows {
@@ -347,6 +347,18 @@ pub fn go_to(pane: PaneId, cx: &mut App) {
         }
     }
     hub::focus(pane, cx);
+    // They may be in the pane already, with the keyboard in the files.
+    cx.defer(|cx| {
+        if let Some(users) = users(cx) {
+            let _ = users.update(cx, |it, window, cx| it.focus_pane(window, cx));
+        }
+    });
+}
+
+/// How many files an editor has open besides the one it shows, as far as a window has shown it.
+pub fn other_files(pane: PaneId, cx: &App) -> usize {
+    let views = cx.global::<Windows>().open.iter().filter_map(|shown| shown.workspace.read(cx).known_view(pane));
+    views.filter_map(|view| view.as_a::<EditorPane>()).map(|editor| editor.read(cx).other_files()).max().unwrap_or(0)
 }
 
 /// Takes the user to a session, in the window they are in if that has any of it.
@@ -1106,6 +1118,22 @@ mod tests {
             assert_eq!((files(&mut desk), desk.asks(), focused(&mut desk) == before), (stays, false, true), "{closes}");
         }
         assert_eq!(desk.own(0), [11, 12, 21]);
+    }
+
+    #[test]
+    fn the_files_keep_the_keyboard_unless_the_user_goes_to_a_pane() {
+        let mut desk = Desk::new();
+        let focused = |desk: &mut Desk| desk.within(0, |_, window, cx| window.focused(cx));
+        let in_pane = focused(&mut desk);
+        desk.press("cmd-shift-e");
+        let in_files = focused(&mut desk);
+        assert_ne!(in_files, in_pane);
+        desk.press("cmd-k escape");
+        assert_eq!(focused(&mut desk), in_files);
+        // Also to the one they are in already.
+        let pane = desk.state.focused().unwrap();
+        desk.act_as(|cx| super::go_to(pane, cx));
+        assert_eq!(focused(&mut desk), in_pane);
     }
 
     #[test]

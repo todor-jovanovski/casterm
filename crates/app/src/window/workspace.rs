@@ -88,7 +88,12 @@ impl Workspace {
                 }
             }),
             cx.observe_window_bounds(window, |_, _, cx| windows::keep_soon(cx)),
-            cx.subscribe_in(&island, window, |this, _, _: &DismissEvent, window, cx| this.focus_pane(window, cx)),
+            cx.subscribe_in(&island, window, |this, _, _: &DismissEvent, window, cx| {
+                // It has given the keyboard back already where that was in the files.
+                if !this.is_in_files(window, cx) {
+                    this.focus_pane(window, cx);
+                }
+            }),
             cx.subscribe_in(&files, window, |this, _, _: &DismissEvent, window, cx| this.focus_pane(window, cx)),
             // Nobody types into the window itself.
             cx.on_focus(&focus, window, Self::focus_pane),

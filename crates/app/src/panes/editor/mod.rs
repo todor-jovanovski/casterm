@@ -243,6 +243,11 @@ impl EditorPane {
         self.position(path).is_some()
     }
 
+    /// How many files are open besides the one that shows.
+    pub fn other_files(&self) -> usize {
+        self.files.len().saturating_sub(1)
+    }
+
     fn with_text(&mut self, path: &Path, cx: &mut Context<Self>, act: impl FnOnce(&mut TextFile, &mut App)) {
         if let Some(text) = self.position(path).and_then(|at| self.files[at].text_mut()) {
             act(text, cx);
