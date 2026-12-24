@@ -461,7 +461,6 @@ impl Render for BrowserPane {
         if touched.is_some() {
             window.request_animation_frame();
         }
-        let is_hidden = self.page.as_ref().is_some_and(|page| !page.read(cx).visible());
         let reload = if self.loading { IconName::LoaderCircle } else { IconName::RotateCw };
         v_flex()
             .size_full()
@@ -511,12 +510,13 @@ impl Render for BrowserPane {
                     .overflow_hidden()
                     // Until the system draws the page again.
                     .children(
-                        is_hidden
+                        (!self.in_view)
                             .then(|| self.picture.clone())
                             .flatten()
                             .map(|picture| img(picture).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)),
                     )
-                    .children(self.page.clone().map(|page| {
+                    // Not while it goes on aside, from where this would bring it back too soon.
+                    .children(self.page.clone().filter(|_| self.in_view).map(|page| {
                         let view = match self.size {
                             Some(size) => div().flex_none().w(size.width).h(size.height).mx_auto(),
                             None => div().size_full(),
