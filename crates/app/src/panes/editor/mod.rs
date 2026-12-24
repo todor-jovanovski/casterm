@@ -26,6 +26,7 @@ pub use self::file::{editor_for, highlight_of, read, wraps};
 use super::code::Picture;
 use super::terminal::letters_at;
 use crate::ui::{Pill, icon_button, nothing, pill};
+use crate::window::closing::close_pane;
 use crate::window::commands::*;
 use crate::window::config::Config;
 use crate::window::hub::{Hub, HubEvent, ServerState, request, state};
@@ -329,8 +330,12 @@ impl EditorPane {
         }
     }
 
-    /// Closes a file, once the user has said what becomes of text that cannot be saved.
+    /// Closes a file, once the user has said what becomes of text that cannot be saved. With the last one the pane closes,
+    /// as any other does.
     fn close(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.len() == 1 {
+            return close_pane(self.pane, cx);
+        }
         self.save(path, window, cx);
         if !self.position(path).is_some_and(|at| self.files[at].is_dirty()) {
             return self.forget(path, cx);

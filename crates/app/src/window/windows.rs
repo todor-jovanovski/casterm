@@ -523,7 +523,7 @@ pub fn quit_all(cx: &mut App) {
 /// Does something the user may not mean, once they have said that they do.
 pub fn once_agreed(
     question: String,
-    detail: &'static str,
+    detail: impl Into<SharedString> + 'static,
     yes: &'static [&'static str; 1],
     act: impl FnOnce(&mut App) + 'static,
     cx: &mut App,
@@ -604,6 +604,7 @@ fn end_daemon(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -634,6 +635,8 @@ mod tests {
         state_first: bool,
         /// The agents that were answered.
         replied: Vec<PaneId>,
+        /// What runs in panes.
+        running: HashMap<PaneId, String>,
     }
 
     impl Desk {
@@ -679,7 +682,16 @@ mod tests {
                 take_app_commands(cx);
                 start(project, file, cx);
             });
-            let mut desk = Self { cx, state, asked, says, folder, state_first: false, replied: Vec::new() };
+            let mut desk = Self {
+                cx,
+                state,
+                asked,
+                says,
+                folder,
+                state_first: false,
+                replied: Vec::new(),
+                running: HashMap::new(),
+            };
             desk.tell();
             desk.cx.run_until_parked();
             // The daemon may say it again before it hears what the windows want.
@@ -741,6 +753,9 @@ mod tests {
                     state.put_beside(pane.unwrap(), side, id).unwrap().active_pane = id;
                 }
                 Request::PaneToTab { pane } => state.pane_to_tab(pane).unwrap(),
+                Request::Running { panes } => {
+                    return json!(panes.iter().map(|pane| self.running.get(pane)).collect::<Vec<_>>());
+                }
                 Request::Close { pane: Some(pane) } => {
                     state.take_out(pane);
                     state.panes.remove(&pane);
@@ -806,6 +821,25 @@ mod tests {
             let window = self.windows()[self.users()];
             self.cx.simulate_keystrokes(window, keys);
             self.settle();
+        }
+
+        /// Presses keys that close something, and says that this is meant.
+        fn close(&mut self, keys: &str) {
+            self.press(keys);
+            self.agree();
+        }
+
+        /// Takes the first answer to a question, once it can have been read.
+        fn agree(&mut self) {
+            assert!(self.asks(), "nothing is asked");
+            self.pass(Duration::from_secs(1));
+            self.press("enter");
+        }
+
+        /// Whether the user is asked something, or has opened something else in the island, in the window they are in.
+        fn asks(&mut self) -> bool {
+            let users = self.users();
+            self.within(users, |it, _, cx| it.island.read(cx).is_open())
         }
 
         fn activate(&mut self, window: usize) {
@@ -898,14 +932,14 @@ mod tests {
 
         // The daemon goes on to a tab of the other window, which stays where it is.
         desk.activate(1);
-        desk.press("cmd-w");
+        desk.close("cmd-w");
         assert_eq!((desk.tabs(), desk.users()), (vec![11, own], 1));
-        desk.press("cmd-w");
+        desk.close("cmd-w");
         assert_eq!(desk.tabs(), [11]);
         // The last window stays, and goes on to what there is.
         desk.activate(0);
-        desk.press("cmd-w");
-        desk.press("cmd-w");
+        desk.close("cmd-w");
+        desk.close("cmd-w");
         assert_eq!(desk.tabs(), [21]);
     }
 
@@ -987,32 +1021,67 @@ mod tests {
         desk.activate(0);
         desk.cx.dispatch_action(window, commands::CloseSession);
         desk.settle();
+        desk.agree();
         assert_eq!((desk.own(0), desk.own(1)), (vec![21], vec![own]));
     }
 
     #[test]
-    fn closing_an_agent_at_work_asks_first() {
+    fn nothing_closes_that_the_user_does_not_mean_to_close() {
         let mut desk = Desk::new();
-        let agent = Agent {
-            name: "claude".into(),
-            state: AgentState::Working,
-            message: None,
-            ask: None,
-            progress: None,
-            since: 0,
-            resume: None,
+        let shell = PaneContent::Terminal { command: Vec::new(), run: None, env: Default::default() };
+        desk.change(|state| state.panes.get_mut(&120).unwrap().content = shell);
+        desk.running.insert(120, "cargo".into());
+        let close = |desk: &mut Desk| {
+            desk.within(0, |it, _, cx| it.close(Request::CloseTab { tab: 12 }, cx));
+            desk.settle();
         };
-        desk.change(|state| state.panes.get_mut(&110).unwrap().agent = Some(agent));
-        let asks = |desk: &mut Desk| desk.within(0, |it, _, cx| it.island.read(cx).is_open());
-        desk.press("cmd-shift-w");
-        assert_eq!((asks(&mut desk), desk.own(0)), (true, vec![11, 12, 21]));
+        close(&mut desk);
+        assert!(desk.asks());
         desk.press("escape");
-        assert_eq!((asks(&mut desk), desk.own(0)), (false, vec![11, 12, 21]));
-        desk.press("cmd-shift-w enter");
-        assert_eq!((asks(&mut desk), desk.own(0)), (false, vec![12, 21]));
-        // Nobody works in this one.
-        desk.press("cmd-shift-w");
-        assert_eq!(desk.own(0), [21]);
+        assert_eq!((desk.asks(), desk.own(0)), (false, vec![11, 12, 21]));
+
+        // Whoever goes on typing into what was there has not read the question.
+        close(&mut desk);
+        desk.pass(Duration::from_secs(1));
+        desk.press("l s enter enter");
+        assert_eq!((desk.asks(), desk.own(0)), (true, vec![11, 12, 21]));
+        desk.agree();
+        assert_eq!((desk.asks(), desk.own(0)), (false, vec![11, 21]));
+
+        // A tool is asked about too, by whichever way it closes.
+        for keys in ["cmd-w", "cmd-shift-w"] {
+            desk.press(keys);
+            assert_eq!((desk.asks(), desk.own(0)), (true, vec![11, 21]), "{keys}");
+            desk.press("escape");
+        }
+    }
+
+    #[test]
+    fn a_terminal_at_rest_closes_at_once() {
+        let mut desk = Desk::new();
+        let shell = PaneContent::Terminal { command: Vec::new(), run: None, env: Default::default() };
+        desk.change(|state| state.panes.get_mut(&120).unwrap().content = shell);
+        desk.within(0, |it, _, cx| it.close(Request::CloseTab { tab: 12 }, cx));
+        desk.settle();
+        assert_eq!((desk.asks(), desk.own(0)), (false, vec![11, 21]));
+    }
+
+    #[test]
+    fn the_last_file_of_an_editor_closes_its_pane_and_is_asked_about() {
+        let folder = tempfile::tempdir().unwrap();
+        let (one, two) = (folder.path().join("one.txt"), folder.path().join("two.txt"));
+        std::fs::write(&one, "one\n").unwrap();
+        std::fs::write(&two, "two\n").unwrap();
+        let mut desk = Desk::new();
+        desk.change(|state| state.panes.get_mut(&120).unwrap().content = PaneContent::Editor { path: one.clone() });
+        desk.press("cmd-2");
+        let editor = desk.editor(0, 120);
+        desk.within(0, |_, window, cx| editor.update(cx, |editor, cx| editor.show(&two, window, cx)));
+        desk.press("cmd-w");
+        assert_eq!((desk.asks(), desk.own(0)), (false, vec![11, 12, 21]));
+        assert_eq!(desk.cx.read(|cx| editor.read(cx).texts(cx).len()), 1);
+        desk.close("cmd-w");
+        assert_eq!(desk.own(0), [11, 21]);
     }
 
     #[test]
@@ -1089,10 +1158,10 @@ mod tests {
         let mut desk = Desk::new();
         let is_above = |desk: &mut Desk| desk.within(0, |it, _, _| it.above.is_open);
         // The chosen one closes, not the one the user came from, and they stay above.
-        desk.press("cmd-e right cmd-w");
+        desk.close("cmd-e right cmd-w");
         assert_eq!((is_above(&mut desk), desk.own(0), desk.tabs()), (true, vec![11, 21], vec![11]));
         // So they do as that one closes too, and what is chosen is there.
-        desk.press("cmd-w");
+        desk.close("cmd-w");
         assert_eq!((is_above(&mut desk), desk.own(0), desk.tabs()), (true, vec![21], vec![21]));
         desk.press("enter");
         assert_eq!((is_above(&mut desk), desk.tabs()), (false, vec![21]));

@@ -62,6 +62,11 @@ impl Core {
             Request::MovePane { pane, target, side } => now(self.arrange(|state| state.move_pane(pane, target, side))),
             Request::PaneToTab { pane } => now(self.arrange(|state| state.pane_to_tab(pane))),
             Request::SwapPanes { a, b } => now(self.arrange(|state| state.swap_panes(a, b))),
+            Request::Running { panes } => now(Ok(panes.into_iter().map(|pane| self.runs_in(pane)).collect::<Vec<_>>())),
+            // The user's pane is no stand-in for one that is gone.
+            Request::Close { pane: Some(gone) } if !self.state.panes.contains_key(&gone) => {
+                now(Err::<(), _>(anyhow!("no such pane")))
+            }
             Request::Close { pane } => now(self.pane_or_focused(pane).map(|pane| self.close_pane(pane))),
             Request::Restart { pane } => now(self.restart(pane)),
             Request::Clear { pane } => now(self.terminal(pane).map(|terminal| terminal.clear())),

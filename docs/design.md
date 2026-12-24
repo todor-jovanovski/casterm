@@ -32,6 +32,8 @@ How strong, how large and how fast is in the code, each in one place, which [arc
   What a key starts is done at once, and what is seen of it comes after.
 - **Nothing is approved unread.**
   An answer counts only for a question that was there to be read.
+- **Nothing ends by accident.**
+  Whatever closes is asked about first, but for a terminal in which nothing runs.
 
 ## Light
 
@@ -101,7 +103,6 @@ In a narrow window only the last of the buttons stays.
   The × is there while the tab is pointed at, in space that is always kept for it, so nothing moves.
 - Tabs that do not fit are scrolled to, and fade at the end where there are more.
   The open one is always in view, with a little of the one beside it.
-- Closing a tab with an agent at work in it asks first, since the × is one click away and ends the agent.
 - The session's name opens the view from above.
 
 ## The island
@@ -113,7 +114,7 @@ The first of these that applies is what it shows:
 | --- | --- |
 | ⌘K, ⌘P, ⇧⌘F, ⌘R and whatever else is searched or typed | Find: a box, what it finds in groups, and a look at what is behind the chosen row |
 | ⌘O | The tools, each with its letter |
-| Something has to be known first, such as what becomes of text that cannot be saved | The question, whose first answer Enter takes |
+| Something has to be known first, such as whether an agent may end, or what becomes of text that cannot be saved | The question, whose first answer Enter takes |
 | The daemon is away | A line for as long as it is |
 | From above | How many sessions there are, and how to move |
 | Something happened | One line for four seconds, with what can be done about it |
@@ -148,6 +149,18 @@ The row of the pane the user is in is lit as the pane is; where the pane has no 
 An agent that asks has its question and two answers in its row.
 The tools are at the bottom.
 From above it steps aside, since every session is in view then.
+
+## Closing
+
+A key or a × that is hit by accident must not end an agent.
+So whatever closes a pane, a tab or a session asks first, unless all that closes are terminals at rest: at their prompt, with nothing behind it, or with a program that has ended.
+
+- The question says what ends, and which agents are in the middle of their work.
+- Enter agrees only once it has been there for a moment in which nothing else was typed.
+  Whoever goes on typing after a wrong key has not seen the question, and their Enter was meant for the agent.
+- Closing one of several files in an editor asks nothing, as it is saved and one click away.
+  The last one closes the pane, which is asked about.
+- Closing a window or quitting ends nothing, and so asks nothing.
 
 ## From above
 

@@ -42,6 +42,10 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   A terminal's program gets Tab, Escape and the function keys too; only Ctrl+Tab is Casterm's.
   The kit has Tab move the focus in the whole window, so terminals and the island take it back, and a click in the window's frame leaves the keyboard where it is.
   A program that asked for no keyboard protocol gets what terminals have always sent, though the engine would send it the codes of newer ones, which a shell types out.
+- **What would end with a pane is looked up as it closes.**
+  The state says what runs in a terminal only after its program has written something, and a program may start without a word.
+  So before a window closes anything it asks the daemon, which looks at the terminal's foreground process and at what the shell has behind its prompt.
+  Agents and the command line close what they name without a question, as nobody is there to answer one.
 - **A web page has the keys Casterm leaves.**
   The menu bar comes before the page, so it holds only commands that count everywhere.
   Undoing and selecting everything are offered to the page first, since an editor there has its own way with both.
@@ -108,6 +112,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | Rows, buttons, bars and keys, as they look everywhere | `app/src/ui.rs` |
 | Where panes are in a tab, and how one lies in the light | `places.rs` and `tiles.rs` in `app/src/window` |
 | The tabs and the island's room, the sidebar, and the view from above | `top.rs`, `sidebar.rs` and `above.rs` in `app/src/window` |
+| What is asked before something closes | `app/src/window/closing.rs`; what counts as running, `Pty::job` in `server/src/pty.rs` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |
 | Saving, and what happens as a file changes on disk | `save` and `follow_disk` in `app/src/panes/editor` |

@@ -55,6 +55,7 @@ You need Rust and Xcode's command line tools.
 Find anything lists every command with its keys, and `[keys]` in the settings (⌘,) changes them.
 In a terminal, every key without ⌘ is the program's, but for Ctrl+Tab.
 Panes, tabs and sessions move by dragging.
+Nothing that runs is closed without a question.
 
 ## For agents
 

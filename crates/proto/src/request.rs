@@ -281,6 +281,9 @@ pub enum Request {
     PaneToTab { pane: PaneId },
     /// Lets two panes trade places.
     SwapPanes { a: PaneId, b: PaneId },
+    /// What runs in each of some panes and would end with it: its program's name, or nothing for one at rest.
+    #[command(skip)]
+    Running { panes: Vec<PaneId> },
     /// Closes a pane, ending its program.
     Close {
         /// Your own pane without one.

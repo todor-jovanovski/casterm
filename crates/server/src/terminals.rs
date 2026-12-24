@@ -265,6 +265,17 @@ impl Core {
         }
     }
 
+    /// What runs in a pane and would end with it; nothing in a shell at its prompt, nor where the program has ended. It is
+    /// asked for as it matters, since a program may start without a word.
+    pub(crate) fn runs_in(&self, id: PaneId) -> Option<String> {
+        let (terminal, pane) = (self.terminals.get(&id)?, self.state.panes.get(&id)?);
+        match pane.exited {
+            Some(_) => None,
+            None if pane.content.is_shell() => terminal.pty.job(),
+            None => Some(pane.title.clone()),
+        }
+    }
+
     fn exited(&mut self, id: PaneId, code: i32) {
         self.settle_waits_on_exit(id, code);
         let Some(pane) = self.state.panes.get_mut(&id) else { return };

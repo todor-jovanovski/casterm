@@ -2,6 +2,7 @@
 
 mod above;
 mod agents;
+pub mod closing;
 pub mod commands;
 pub mod config;
 pub mod hub;

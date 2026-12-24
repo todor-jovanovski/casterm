@@ -92,8 +92,23 @@ pub fn icon(content: &PaneContent) -> IconName {
     }
     match content.kind() {
         Kind::Proposal => IconName::FilePen,
-        kind => TOOLS.iter().find(|tool| tool.kind == kind).map_or(IconName::FileCode, |tool| tool.icon),
+        kind => tool_of(kind).map_or(IconName::FileCode, |tool| tool.icon),
     }
+}
+
+fn tool_of(kind: Kind) -> Option<&'static Tool> {
+    TOOLS.iter().find(|tool| tool.kind == kind)
+}
+
+/// What a pane without an agent is called: a tool by its name, and anything else by what it shows.
+pub fn name(pane: &Pane) -> SharedString {
+    match pane.content.kind() {
+        kind @ (Kind::Files | Kind::Git | Kind::Board | Kind::Notes | Kind::Debug) => {
+            tool_of(kind).map(|tool| tool.name.into())
+        }
+        _ => None,
+    }
+    .unwrap_or_else(|| pane.title.clone().into())
 }
 
 /// How far a pane lies in the light, as whoever draws it says, for what has to look like the pane itself. As that

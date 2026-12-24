@@ -110,6 +110,16 @@ impl Pty {
         }
     }
 
+    /// The program a shell runs, in the foreground or else behind its prompt; none while it only waits for a command.
+    pub fn job(&self) -> Option<String> {
+        let running = self.running();
+        if !running.is_first {
+            return Some(running.name().to_owned());
+        }
+        let behind = system::children(self.pid).into_iter().find_map(system::arguments);
+        behind.map(|arguments| Running { arguments, ..running }.name().to_owned())
+    }
+
     fn foreground(&self) -> Option<i32> {
         // SAFETY: the descriptor is open.
         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
@@ -202,7 +212,7 @@ fn wait(pid: i32) -> i32 {
 #[cfg(target_os = "macos")]
 mod system {
     use std::ffi::{CStr, OsStr};
-    use std::mem::{MaybeUninit, size_of};
+    use std::mem::{MaybeUninit, size_of, size_of_val};
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
@@ -224,6 +234,16 @@ mod system {
         let path_end = rest.iter().position(|byte| *byte == 0)?;
         let start = path_end + rest[path_end..].iter().position(|byte| *byte != 0)?;
         Some(rest[start..].split(|byte| *byte == 0).take(count).map(|a| String::from_utf8_lossy(a).into()).collect())
+    }
+
+    pub fn children(pid: i32) -> Vec<i32> {
+        let mut children = vec![0; 256];
+        let size = size_of_val(children.as_slice()) as i32;
+        // SAFETY: the buffer is as large as the call is told.
+        unsafe { libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), size) };
+        // Places it did not fill are zero.
+        children.retain(|child| *child > 0);
+        children
     }
 
     pub fn folder(pid: i32) -> Option<PathBuf> {
@@ -254,7 +274,45 @@ mod system {
         )
     }
 
+    pub fn children(pid: i32) -> Vec<i32> {
+        let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+        children.split_whitespace().filter_map(|child| child.parse().ok()).collect()
+    }
+
     pub fn folder(pid: i32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::{Program, Pty};
+    use crate::terminals::DEFAULT_SIZE;
+
+    #[test]
+    fn a_shell_runs_something_until_it_is_at_its_prompt_with_nothing_behind_it() {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-i").env("PS1", "> ");
+        let shell = Pty::start(Program { command, cwd: "/".into() }, DEFAULT_SIZE, |_| ()).unwrap();
+        let becomes = |job: Option<&str>| {
+            let since = Instant::now();
+            while shell.job().as_deref() != job {
+                assert!(since.elapsed() < Duration::from_secs(10), "{:?} is not {job:?}", shell.job());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        becomes(None);
+        shell.write(*b"sleep 600\n");
+        becomes(Some("sleep"));
+        shell.write(*b"\x03");
+        becomes(None);
+        shell.write(*b"sleep 600 &\n");
+        becomes(Some("sleep"));
+        shell.write(*b"kill $!\n");
+        becomes(None);
+        shell.hang_up();
     }
 }

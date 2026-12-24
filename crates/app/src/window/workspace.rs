@@ -5,9 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use casterm_proto::request::{Kind, NewAgent as StartAgent, NewReview, Open, Step};
-use casterm_proto::{
-    AgentState, Ask, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths,
-};
+use casterm_proto::{Ask, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
 
@@ -16,6 +14,7 @@ use serde_json::Value;
 
 use super::above::Above;
 use super::agents;
+use super::closing::close_pane;
 use super::commands::*;
 use super::config::{self, Config};
 use super::hub::{self, Hub, HubEvent, ask_for_text, request, state};
@@ -473,7 +472,7 @@ impl Workspace {
     pub fn open_tool(&self, kind: Kind, cx: &mut Context<Self>) {
         let here = self.pane(cx);
         match self.pane_of(kind, cx) {
-            Some(pane) if Some(pane) == here => self.close(Request::Close { pane: here }, cx),
+            Some(pane) if Some(pane) == here => close_pane(pane, cx),
             Some(pane) => windows::go_to(pane, cx),
             None => {
                 let open = Open { kind: Some(kind), ..Open::default() };
@@ -506,43 +505,6 @@ impl Workspace {
         }
     }
 
-    /// Closes a pane, a tab or what this window has of a session, once the user has said that an agent at work in it may
-    /// end, and what becomes of text in it that cannot be saved.
-    pub fn close(&self, closing: Request, cx: &mut Context<Self>) {
-        let state = state(cx);
-        let (panes, closing) = match closing {
-            Request::Close { pane } => (pane.into_iter().collect(), vec![closing]),
-            Request::CloseTab { tab } => {
-                (state.tab(tab).map(|tab| tab.layout.panes()).unwrap_or_default(), vec![closing])
-            }
-            Request::CloseSession { session } => {
-                let Some(session) = state.session(session) else { return };
-                let (panes, tabs) = (self.panes(session, cx), self.tabs(session, cx));
-                let is_whole = tabs.len() == session.tabs.len();
-                let tabs = tabs.into_iter().map(|tab| Request::CloseTab { tab: tab.id });
-                (panes, if is_whole { vec![closing] } else { tabs.collect() })
-            }
-            _ => (Vec::new(), vec![closing]),
-        };
-        let at_work = panes.iter().filter_map(|pane| state.panes.get(pane)?.agent.as_ref());
-        let at_work = at_work.filter(|agent| matches!(agent.state, AgentState::Working | AgentState::Blocked));
-        let at_work: Vec<SharedString> = at_work.map(agents::name).collect();
-        let close = move |cx: &mut App| closing.into_iter().for_each(|closing| request(closing, cx));
-        let close = move |cx: &mut App| windows::once_settled(move |pane| panes.contains(&pane), close, cx);
-        let question = match at_work.as_slice() {
-            [] => return close(cx),
-            [name] => format!("{name} is not done yet. Close it anyway?"),
-            names => format!("{} agents are not done yet. Close them anyway?", names.len()),
-        };
-        windows::once_agreed(
-            question,
-            "Closing ends an agent in the middle of its work.",
-            &["Close anyway"],
-            close,
-            cx,
-        );
-    }
-
     /// Registers what each command does; the panes' own are registered in the panes.
     fn with_commands(&self, root: Div, cx: &mut Context<Self>) -> Div {
         macro_rules! on {
@@ -569,7 +531,7 @@ impl Workspace {
             ClosePane => |this, _window, cx| if this.above.is_open {
                 this.close_picked(cx)
             } else {
-                this.close(Request::Close { pane: this.pane(cx) }, cx)
+                this.pane(cx).into_iter().for_each(|pane| close_pane(pane, cx))
             };
             CloseTab => |this, _window, cx| if this.above.is_open {
                 this.close_picked(cx)
