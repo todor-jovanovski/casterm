@@ -16,6 +16,7 @@ anyhow.workspace = true
 casterm-proto.workspace = true
 encoding_rs.workspace = true
 futures.workspace = true
+libc.workspace = true
 notify.workspace = true
 regex.workspace = true
 serde.workspace = true

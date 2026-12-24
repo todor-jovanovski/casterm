@@ -1124,6 +1124,7 @@ dependencies = [
  "casterm-proto",
  "encoding_rs",
  "futures",
+ "libc",
  "notify",
  "regex",
  "serde",

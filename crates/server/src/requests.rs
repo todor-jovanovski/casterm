@@ -200,8 +200,17 @@ impl Core {
                 return;
             }
             Request::Shutdown => {
-                self.shut_down();
-                DONE
+                let core = self.messages.clone();
+                self.runtime.spawn(async move {
+                    // They would outlive their debuggers.
+                    debugger.end_all().await;
+                    Self::then(&core, |core| {
+                        core.shut_down();
+                        let _ = answer.send(Ok(Value::Null));
+                    })
+                    .await
+                });
+                return;
             }
 
             Request::Shows { pane, content, title } => now(self.arrange(|state| {

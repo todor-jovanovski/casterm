@@ -82,6 +82,8 @@ pub enum Step {
 
 struct Session {
     root: PathBuf,
+    /// The process that ran already as the debugger came to it.
+    attached_to: Option<i32>,
     port: Option<u16>,
     connections: Mutex<Vec<Arc<Connection>>>,
     /// The connection that stopped last, and the thread it stopped in.
@@ -204,6 +206,7 @@ impl Debugger {
     ) -> Result<()> {
         let session = Arc::new(Session {
             root: root.to_owned(),
+            attached_to: config["processId"].as_i64().and_then(|process| process.try_into().ok()),
             port,
             connections: Mutex::default(),
             stopped: Mutex::default(),
@@ -545,6 +548,11 @@ impl Debugger {
         if let Some(connection) = first {
             let end = connection.ask("disconnect", json!({ "terminateDebuggee": true }));
             let _ = tokio::time::timeout(ENDS_WITHIN, end).await;
+        }
+        // A debugger that lets go of a process it did not start may leave that where it was stopped, for ever.
+        if let Some(process) = session.attached_to {
+            // SAFETY: a signal to a process that is gone does nothing.
+            unsafe { libc::kill(process, libc::SIGKILL) };
         }
         session.ended.send_replace(true);
         // What begins next is another one.
