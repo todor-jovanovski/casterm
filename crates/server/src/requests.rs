@@ -128,6 +128,9 @@ impl Core {
             Request::Hover { symbol, patience } => {
                 later(async move { languages.hover(&symbol, patience.time()).await })
             }
+            Request::Rename { symbol, to, patience } => {
+                later(async move { languages.rename(&symbol, &to, patience.time()).await })
+            }
             Request::Diagnostics { paths, patience } => {
                 later(async move { languages.diagnostics(&paths, patience.time()).await })
             }

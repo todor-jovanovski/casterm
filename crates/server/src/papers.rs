@@ -27,7 +27,9 @@ impl Core {
 
     pub(crate) fn board(&self, paper: Paper) -> Result<Value> {
         let path = self.board_file(paper);
-        Ok(json!({ "path": path, "columns": Board::load(&path)?.columns }))
+        let board = Board::load(&path)?;
+        let text = format!("{}\n\nIts file is {}", board.outline(), path.display());
+        Ok(json!({ "text": text, "path": path, "columns": board.columns }))
     }
 
     pub(crate) fn change_board(&self, paper: Paper, change: impl FnOnce(&mut Board) -> Result<()>) -> Result<Value> {
@@ -45,7 +47,9 @@ impl Core {
     pub(crate) fn canvas(&self, paper: Paper) -> Result<Value> {
         let path = self.canvas_file(paper);
         let scene = Scene::load(&path)?;
-        Ok(json!({ "path": path, "elements": scene.visible().collect::<Vec<_>>() }))
+        let outline = Some(scene.outline()).filter(|it| !it.is_empty()).unwrap_or_else(|| "Nothing is on it".into());
+        let text = format!("{outline}\n\nIts file is {}", path.display());
+        Ok(json!({ "text": text, "path": path, "elements": scene.visible().collect::<Vec<_>>() }))
     }
 
     pub(crate) fn draw(&self, elements: Value, erase: &[String], paper: Paper) -> Result<Value> {
@@ -55,7 +59,8 @@ impl Core {
         let only_erases = elements.as_array().is_some_and(Vec::is_empty) && !erase.is_empty();
         let ids = if only_erases { Vec::new() } else { scene.draw(elements)? };
         scene.save(&path)?;
-        Ok(json!({ "path": path, "drawn": ids }))
+        let drawn = if ids.is_empty() { "Erased".into() } else { format!("Drew {}", ids.join(", ")) };
+        Ok(json!({ "text": drawn, "path": path, "drawn": ids }))
     }
 
     pub(crate) fn canvas_image(&self, paper: Paper) -> Result<Value> {
@@ -64,6 +69,6 @@ impl Core {
         let name = path.with_extension("png");
         let file = paths::home().join("canvas-images").join(name.file_name().context("a file")?);
         paths::write(&file, image)?;
-        Ok(json!({ "image": file }))
+        Ok(json!({ "text": file, "image": file }))
     }
 }

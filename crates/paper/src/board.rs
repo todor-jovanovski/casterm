@@ -62,6 +62,18 @@ impl Board {
         }
     }
 
+    /// Its columns with their cards, as one reads them.
+    pub fn outline(&self) -> String {
+        let columns = self.columns.iter().map(|column| {
+            let cards = column.cards.iter().map(|card| {
+                let done = if card.done { "[x] " } else { "" };
+                format!("\n- {done}{}", card.text.replace('\n', "\n  "))
+            });
+            format!("{}:{}", column.name, cards.collect::<String>())
+        });
+        columns.collect::<Vec<_>>().join("\n")
+    }
+
     pub fn save(&self, path: &Path) -> Result<()> {
         paths::write(path, self.to_markdown()).with_context(|| format!("cannot write {}", path.display()))
     }

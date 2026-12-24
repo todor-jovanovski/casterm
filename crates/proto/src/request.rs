@@ -168,13 +168,15 @@ pub enum Debugging {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 pub struct Symbol {
     pub path: PathBuf,
-    /// The line it is on, from 1.
+    /// Its line, from 1.
     pub line: u32,
-    /// The name as the line writes it.
+    /// As the line writes it.
     pub name: String,
     /// Which one it is where the line has the name more than once, from 1.
     #[arg(long)]
     #[serde(default)]
+    // They are hardly ever two symbols, so agents' tools do without.
+    #[schemars(skip)]
     pub occurrence: Option<u32>,
 }
 
@@ -640,6 +642,17 @@ pub enum Request {
         #[serde(flatten)]
         patience: Patience,
     },
+    /// Renames a symbol wherever it is used, in every file.
+    Rename {
+        #[command(flatten)]
+        #[serde(flatten)]
+        symbol: Symbol,
+        /// Its new name.
+        to: String,
+        #[command(flatten)]
+        #[serde(flatten)]
+        patience: Patience,
+    },
     /// The errors and warnings language servers report for files.
     Diagnostics {
         #[arg(required = true)]
@@ -738,7 +751,7 @@ pub enum Request {
         #[serde(default)]
         cwd: Option<PathBuf>,
     },
-    /// The elements on a canvas, as Excalidraw describes them.
+    /// What is on a canvas, a line for each element with its id.
     Canvas {
         #[command(flatten)]
         #[serde(flatten)]
@@ -923,6 +936,7 @@ impl Request {
         "definition",
         "usages",
         "hover",
+        "rename",
         "diagnostics",
         "runs",
         "run",

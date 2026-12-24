@@ -287,6 +287,30 @@ impl Scene {
         self.elements.iter().find(|element| element.id == id)
     }
 
+    /// What is on it, a line for each element with its id, for whoever reads it to draw more.
+    pub fn outline(&self) -> String {
+        let written = |id: &str| self.visible().find(|text| text.container_id.as_deref() == Some(id));
+        let label = |id: &str| written(id).map(|label| format!(" \"{}\"", label.text.trim())).unwrap_or_default();
+        let lines = self.visible().filter(|element| element.container_id.is_none()).map(|element| {
+            let Element { id, x, y, width, height, .. } = element;
+            let kind = format!("{:?}", element.shape).to_lowercase();
+            let tied = |end: &Option<Binding>, word: &str| {
+                end.as_ref().map(|end| format!(" {word} {}", end.element_id)).unwrap_or_default()
+            };
+            let (from, to) = (tied(&element.start_binding, "from"), tied(&element.end_binding, "to"));
+            let place = format!(" at {x:.0},{y:.0}");
+            match element.shape {
+                Shape::Text => format!("{id}: text \"{}\"{place}", element.text.trim()),
+                _ if element.is_line() => format!("{id}: {kind}{}{from}{to}{place}", label(id)),
+                _ => {
+                    let fill = element.fill().map(|color| format!(", {color}")).unwrap_or_default();
+                    format!("{id}: {kind}{}{place}, {width:.0}x{height:.0}{fill}", label(id))
+                }
+            }
+        });
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
     pub fn visible(&self) -> impl DoubleEndedIterator<Item = &Element> {
         self.elements.iter().filter(|element| !element.is_deleted)
     }
@@ -508,6 +532,9 @@ mod tests {
         let arrow = scene.element("ab").unwrap();
         assert_eq!((arrow.x, arrow.y), (106.0, 30.0));
         assert_eq!(arrow.points[1], [188.0, 0.0]);
+        let lines =
+            ["a: rectangle \"API\" at 0,0, 100x60", "b: ellipse at 300,0, 100x60", "ab: arrow from a to b at 106,30"];
+        assert_eq!(scene.outline(), lines.join("\n"));
 
         let shape = scene.elements.iter_mut().find(|element| element.id == "b").unwrap();
         shape.y = 200.0;

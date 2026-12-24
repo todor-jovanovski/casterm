@@ -132,6 +132,20 @@ pub fn places(answer: &Value, read: impl Fn(&Path) -> Result<String>) -> Places 
     Places { text, places, elsewhere }
 }
 
+/// The edits of a rename for each file, in either of the ways servers give them.
+pub fn edits_by_file(edit: &Value) -> Vec<(PathBuf, Vec<Value>)> {
+    let list = |edits: &Value| edits.as_array().cloned().unwrap_or_default();
+    let documents = edit["documentChanges"].as_array().into_iter().flatten();
+    let documents =
+        documents.filter_map(|it| Some((path_of(it["textDocument"]["uri"].as_str()?)?, list(&it["edits"]))));
+    let files: Vec<_> = documents.collect();
+    if !files.is_empty() {
+        return files;
+    }
+    let changes = edit["changes"].as_object().into_iter().flatten();
+    changes.filter_map(|(uri, edits)| Some((path_of(uri)?, list(edits)))).collect()
+}
+
 pub fn hover(answer: &Value) -> String {
     fn words(contents: &Value) -> String {
         match contents {
@@ -193,6 +207,16 @@ mod tests {
         assert_eq!(position(text, &go(Some(2))).unwrap(), json!({ "line": 1, "character": 20 }));
         assert!(position(text, &go(Some(4))).is_err());
         assert!(position("one\n", &go(None)).is_err());
+    }
+
+    #[test]
+    fn a_renames_edits_are_by_file_however_they_come() {
+        let edit = json!({ "newText": "b" });
+        let old = json!({ "changes": { "file:///a.rs": [edit, edit], "csharp:/metadata/x": [edit] } });
+        assert_eq!(edits_by_file(&old), [("/a.rs".into(), vec![edit.clone(), edit.clone()])]);
+        let new = json!({ "documentChanges": [{ "textDocument": { "uri": "file:///a.rs" }, "edits": [edit] }] });
+        assert_eq!(edits_by_file(&new), [("/a.rs".into(), vec![edit])]);
+        assert!(edits_by_file(&Value::Null).is_empty());
     }
 
     #[test]

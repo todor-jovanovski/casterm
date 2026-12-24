@@ -109,9 +109,10 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
             paper.path.iter_mut().for_each(whole);
         }
         Request::OpenSession { path, .. } => whole(path),
-        Request::Definition { symbol, .. } | Request::Usages { symbol, .. } | Request::Hover { symbol, .. } => {
-            whole(&mut symbol.path);
-        }
+        Request::Definition { symbol, .. }
+        | Request::Usages { symbol, .. }
+        | Request::Hover { symbol, .. }
+        | Request::Rename { symbol, .. } => whole(&mut symbol.path),
         Request::Diagnostics { paths, .. } => paths.iter_mut().for_each(whole),
         Request::Propose { path, text, .. } => [path, text].into_iter().for_each(whole),
         Request::Debug { cwd, pane, action } => {

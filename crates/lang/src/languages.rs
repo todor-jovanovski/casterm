@@ -15,9 +15,9 @@ use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
-use casterm_proto::Event;
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use casterm_proto::request::Symbol;
+use casterm_proto::{Event, paths};
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ use self::answers::CheckedFile;
 use self::progress::Progress;
 use self::server::{Ended, Loading, Project, Server};
 pub use self::server::{path_of, uri};
+use crate::text;
 use crate::tools::{self, Tool};
 use crate::wire::lock;
 
@@ -358,6 +359,38 @@ impl Languages {
         let more = json!({});
         let found = twice(|| self.ask_about(symbol, wait, "textDocument/hover", &more)).await;
         answered(found.map(|found| json!({ "text": answers::hover(&found) })))
+    }
+
+    /// Renames a symbol wherever it is used. Its files change on disk, where whatever shows them follows.
+    pub async fn rename(&self, symbol: &Symbol, to: &str, wait: Duration) -> Result<Value> {
+        let more = json!({ "newName": to });
+        let found = twice(|| self.ask_about(symbol, wait, "textDocument/rename", &more)).await;
+        answered(found.and_then(|edit| self.change_files(&edit, &symbol.name, to)))
+    }
+
+    /// Makes the edits of a rename, in all of its files or, where one is not as the server knows it, in none.
+    fn change_files(&self, edit: &Value, from: &str, to: &str) -> Result<Value> {
+        let mut changed = Vec::new();
+        for (path, edits) in answers::edits_by_file(edit) {
+            let (text, form) =
+                text::read(&std::fs::read(&path)?).with_context(|| format!("{} is no text", path.display()))?;
+            ensure!(
+                text == self.text(&path)?,
+                "{} has changes that are not saved yet; ask again in a moment",
+                path.display()
+            );
+            let new = edits::apply(&text, &json!(edits)).context("the language server gave no edits")?;
+            let new = form.write(&new).map_err(|error| anyhow!("{}: {error}", path.display()))?;
+            changed.push((path, new, edits.len()));
+        }
+        ensure!(!changed.is_empty(), "the language server finds nothing to rename");
+        let places: usize = changed.iter().map(|(.., places)| places).sum();
+        let files: Vec<String> = changed.iter().map(|(path, ..)| path.display().to_string()).collect();
+        for (path, new, _) in changed {
+            paths::write(&path, new)?;
+        }
+        let text = format!("Renamed {from} to {to} in {places} places of these files:\n{}", files.join("\n"));
+        Ok(json!({ "text": text, "files": files }))
     }
 
     /// The problems in some files.
