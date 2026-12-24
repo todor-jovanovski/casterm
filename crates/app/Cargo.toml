@@ -17,6 +17,7 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 casterm-git.workspace = true
 casterm-lang.workspace = true
 casterm-paper.workspace = true

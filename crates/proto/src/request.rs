@@ -116,6 +116,109 @@ pub struct Symbol {
     pub occurrence: Option<u32>,
 }
 
+/// What is done with a page. What is on it is named by references such as `e5`, which `look` gives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Subcommand)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum Browse {
+    /// Goes to an address, in a pane that opens beside you if there is none, and answers with the page.
+    Open {
+        address: String,
+    },
+    /// The page as a tree of what is on it, with references such as e5 for what can be used.
+    Look {
+        /// Only what this element holds.
+        #[arg(long)]
+        #[serde(default)]
+        r#ref: Option<String>,
+        /// Only what has these words, with what is around it.
+        #[arg(long)]
+        #[serde(default)]
+        find: Option<String>,
+        /// Waits until the page says this.
+        #[arg(long)]
+        #[serde(default)]
+        until: Option<String>,
+    },
+    /// Clicks an element.
+    Click {
+        r#ref: String,
+        #[arg(long)]
+        #[serde(default)]
+        double: bool,
+        /// Opens its context menu.
+        #[arg(long)]
+        #[serde(default)]
+        right: bool,
+    },
+    /// Holds the pointer over an element.
+    Hover {
+        r#ref: String,
+    },
+    /// Puts text in a field, in place of what is in it.
+    Type {
+        r#ref: String,
+        text: String,
+        /// Presses Enter after it.
+        #[arg(long)]
+        #[serde(default)]
+        submit: bool,
+    },
+    /// Presses a key, such as Enter, Escape, ArrowDown or Meta+K, in an element or where the page has its focus.
+    Press {
+        key: String,
+        #[arg(long)]
+        #[serde(default)]
+        r#ref: Option<String>,
+    },
+    /// Chooses options of a list, by their words.
+    Select {
+        r#ref: String,
+        #[arg(required = true)]
+        options: Vec<String>,
+    },
+    /// Ticks a checkbox, or unticks it.
+    Check {
+        r#ref: String,
+        #[arg(long)]
+        #[serde(default)]
+        off: bool,
+    },
+    /// Scrolls to an element, or the page up, down, or to its top or bottom.
+    Scroll {
+        to: String,
+    },
+    /// Drags an element onto another.
+    Drag {
+        r#ref: String,
+        to: String,
+    },
+    /// Gives files to the field or the button that asks for them.
+    Upload {
+        r#ref: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    Back,
+    Forward,
+    Reload,
+    /// Gives the page a view of another size, such as 390x844, whatever its pane has, until it is `pane` again.
+    Resize {
+        size: String,
+    },
+    /// A picture of the page as it is in view, or of an element.
+    Screenshot {
+        #[arg(long)]
+        #[serde(default)]
+        r#ref: Option<String>,
+    },
+    /// What the page wrote to its console, and which of its requests failed, since you last asked.
+    Logs,
+    /// The value of JavaScript in the page: an expression, or statements with a `return`, which may `await`.
+    Eval {
+        script: String,
+    },
+}
+
 /// How long a question about code may take.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Args)]
 pub struct Patience {
@@ -329,6 +432,10 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         cwd: Option<PathBuf>,
+        /// Leaves the focus where it is.
+        #[arg(long)]
+        #[serde(default)]
+        background: bool,
     },
 
     /// Where the user is in the editor beside you: the file, the line, what is selected and the file's errors.
@@ -593,36 +700,19 @@ pub enum Request {
         paper: Paper,
     },
 
-    /// The page in a browser pane: its address, title, text, and its controls with references for `browser-act`.
-    BrowserRead {
+    /// Uses the page in your session's browser pane, which the user sees too. Whatever changes it answers with what did.
+    Browser {
         /// The browser pane, or any pane of its session; yours without one.
-        #[arg(long, env = "CASTERM_PANE")]
+        #[arg(long, env = "CASTERM_PANE", global = true)]
         #[serde(default)]
         pane: Option<PaneId>,
-    },
-    /// Clicks a control of the page or types into it, by the reference `browser-read` gave it.
-    BrowserAct {
-        reference: u32,
-        /// Types this instead of clicking.
-        #[arg(long)]
+        /// What to answer when the page asks something in a dialog: `no`, or the words it wants. Yes without it.
+        #[arg(long, global = true)]
         #[serde(default)]
-        text: Option<String>,
-        /// Presses Enter after typing.
-        #[arg(long)]
-        #[serde(default)]
-        submit: bool,
-        /// The browser pane, or any pane of its session; yours without one.
-        #[arg(long, env = "CASTERM_PANE")]
-        #[serde(default)]
-        pane: Option<PaneId>,
-    },
-    /// Runs JavaScript in the page and answers with its value.
-    BrowserEval {
-        script: String,
-        /// The browser pane, or any pane of its session; yours without one.
-        #[arg(long, env = "CASTERM_PANE")]
-        #[serde(default)]
-        pane: Option<PaneId>,
+        dialog: Option<String>,
+        #[command(subcommand)]
+        #[serde(flatten)]
+        action: Browse,
     },
 
     /// Lets phones and browsers on your network reach Casterm, and answers with the address to open.
@@ -706,7 +796,7 @@ pub enum SnapshotFormat {
 impl Request {
     /// Opens a file or folder beside a pane, or in a tab of its own without one.
     pub fn open(path: &Path, line: Option<u32>, beside: Option<PaneId>) -> Self {
-        Self::Open { target: path.to_string_lossy().into_owned(), line, pane: beside, cwd: None }
+        Self::Open { target: path.to_string_lossy().into_owned(), line, pane: beside, cwd: None, background: false }
     }
 
     pub fn open_session(path: PathBuf) -> Self {
@@ -721,7 +811,6 @@ impl Request {
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.
     pub const TOOLS: &'static [&'static str] = &[
         "state",
-        "new-tab",
         "split",
         "close",
         "focus",
@@ -752,8 +841,6 @@ impl Request {
         "canvas",
         "draw",
         "canvas-image",
-        "browser-read",
-        "browser-act",
-        "browser-eval",
+        "browser",
     ];
 }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use casterm_proto::request::{Kind, NewAgent as StartAgent, NewReview, Open, Step};
+use casterm_proto::request::{Browse, Kind, NewAgent as StartAgent, NewReview, Open, Step};
 use casterm_proto::{Ask, Event, Pane, PaneId, Request, Session, SessionId, Side, State, Tab, TabId, paths};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, WindowExt};
@@ -206,16 +206,17 @@ impl Workspace {
         self.views.contains_key(&pane)
     }
 
-    /// Has the page in a browser pane answer an agent.
+    /// Has the page in a browser pane do what an agent asks, answering to dialogs what it says.
     pub fn answer(
         &mut self,
         pane: PaneId,
-        asked: Request,
+        action: Browse,
+        dialog: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<Value, String>> {
         match self.pane_view(pane, window, cx).and_then(|view| view.as_a::<BrowserPane>()) {
-            Some(browser) => browser.update(cx, |browser, cx| browser.answer(asked, cx)),
+            Some(browser) => browser.update(cx, |browser, cx| browser.answer(action, dialog, cx)),
             None => Task::ready(Err("the browser pane was closed".into())),
         }
     }

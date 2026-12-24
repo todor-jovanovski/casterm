@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use casterm_proto::request::{Kind, NewAgent, Open};
-use casterm_proto::{Event, Pane, PaneContent, PaneId, Session, SessionId, Side, TabId, paths};
+use casterm_proto::request::{Browse, Kind, NewAgent, Open};
+use casterm_proto::{Event, Pane, PaneContent, PaneId, Request, Session, SessionId, Side, TabId, paths};
 
-use crate::core::Core;
+use crate::core::{Answer, Core};
 use crate::targets;
 
 /// The share of a tab that two panes fit in side by side, with room for lines of code in each.
@@ -148,22 +148,27 @@ impl Core {
         line: Option<u32>,
         pane: Option<PaneId>,
         cwd: Option<PathBuf>,
+        background: bool,
     ) -> Result<Option<PaneId>> {
         let cwd = self.folder(cwd, pane);
         let (target, named_line) = targets::with_line(target, &cwd);
         if let Some(folder) = targets::folder(&target, &cwd) {
-            self.show_folder(folder, pane)?;
+            self.show_folder(folder, pane.filter(|_| !background))?;
             return Ok(None);
         }
-        let open = Open { target: Some(target), cwd: Some(cwd.clone()), ..Open::default() };
+        let open = Open { target: Some(target), cwd: Some(cwd.clone()), background, ..Open::default() };
         let content = targets::content(&open, &cwd)?;
         let opened = if let Some(there) = self.pane_with(&content, pane) {
-            self.state.focus(there)?;
+            if !background {
+                self.state.focus(there)?;
+            }
             there
         } else if let Some(pane) = pane {
             match self.reusable_beside(pane, &content) {
                 Some(reused) => {
-                    self.state.focus(reused)?;
+                    if !background {
+                        self.state.focus(reused)?;
+                    }
                     let pane = self.state.panes.get_mut(&reused).context("no such pane")?;
                     pane.title = targets::title(&content);
                     pane.content = content;
@@ -262,6 +267,35 @@ impl Core {
             return Some(pane);
         }
         self.state.tab(tab)?.layout.panes().into_iter().find(|id| *id != pane && is_that(id))
+    }
+
+    /// Hands what an agent does with a page to the window that draws the browser pane it means: a pane itself, one in its
+    /// tab, or one in its session. The user stays where they are, also as the first one opens.
+    pub(crate) fn browse(&mut self, pane: Option<PaneId>, dialog: Option<String>, action: Browse, answer: Answer) {
+        let near = pane.filter(|pane| self.state.panes.contains_key(pane)).or_else(|| self.state.focused());
+        let browser = match near.and_then(|near| self.browser_near(near)) {
+            Some(browser) => Ok(browser),
+            None if matches!(action, Browse::Open { .. }) => {
+                let (beside, side) = near.map_or((None, Side::Right), |near| {
+                    let (beside, side) = self.room_beside(near);
+                    (Some(beside), side)
+                });
+                let open = Open { kind: Some(Kind::Browser), background: true, ..Open::default() };
+                self.split(beside, side, false, open).map_err(|error| format!("{error:#}"))
+            }
+            None => Err("this session has no browser pane; `open` opens one".into()),
+        };
+        match browser {
+            Ok(browser) => self.ask_window(Request::Browser { pane: Some(browser), dialog, action }, answer),
+            Err(error) => drop(answer.send(Err(error))),
+        }
+    }
+
+    fn browser_near(&self, pane: PaneId) -> Option<PaneId> {
+        let (session, tab) = self.state.place(pane)?;
+        let beside = self.state.tab(tab)?.layout.panes();
+        let mut near = std::iter::once(pane).chain(beside).chain(self.state.session(session)?.panes());
+        near.find(|id| self.state.panes[id].content.kind() == Kind::Browser)
     }
 
     pub(crate) fn new_agent(&self, agent: NewAgent) -> impl Future<Output = Result<PaneId>> + Send + use<> {

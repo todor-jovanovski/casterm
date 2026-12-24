@@ -127,6 +127,16 @@ pub fn around_small(strength: f32, asks: bool, cx: &App) -> Vec<BoxShadow> {
     around
 }
 
+/// What an agent has just used of a page, with the light of one that works around it. A shadow would lie over it too.
+pub fn touched(at: Bounds<Pixels>, strength: f32, cx: &App) -> Div {
+    let color = agents::lamp(AgentState::Working, cx).map_or(cx.tones().shine, |lamp| lamp.light);
+    let ring = |width: f32, out: f32, share: f32| {
+        let line = placed(at.dilate(px(out))).rounded(px(4.0 + out)).border(px(width));
+        line.border_color(color.opacity(share * strength))
+    };
+    div().absolute().inset_0().child(ring(5.0, 7.0, 0.3)).child(ring(2.0, 2.0, 0.95))
+}
+
 /// The place where what is dragged would land.
 pub fn landing(at: Bounds<Pixels>, corner: Pixels, cx: &App) -> Div {
     let color = cx.tones().shine;

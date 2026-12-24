@@ -83,8 +83,8 @@ impl Core {
                 state.tab_mut(tab).context("no such tab")?.layout.balance();
                 Ok(())
             })),
-            Request::Open { target, line, pane, cwd } => {
-                let opened = self.open_target(&target, line, pane, cwd);
+            Request::Open { target, line, pane, cwd, background } => {
+                let opened = self.open_target(&target, line, pane, cwd, background);
                 now(opened.map(|pane| pane.map(|pane| json!({ "pane": pane }))))
             }
 
@@ -176,9 +176,7 @@ impl Core {
             Request::Draw { elements, erase, paper } => now(self.draw(elements, &erase, paper)),
             Request::CanvasImage { paper } => now(self.canvas_image(paper)),
 
-            Request::BrowserRead { .. } | Request::BrowserAct { .. } | Request::BrowserEval { .. } => {
-                return self.ask_window(request, answer);
-            }
+            Request::Browser { pane, dialog, action } => return self.browse(pane, dialog, action, answer),
 
             Request::RemoteOn { bind } => later(self.remote_on(bind)),
             Request::RemoteOff => {

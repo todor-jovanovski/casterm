@@ -46,6 +46,11 @@ Every command below also works from any shell, answers on standard output, and `
 
 ## Use the page in the browser pane
 
-- `casterm open localhost:5173`, then `casterm browser-read` for its text and its controls by number.
-- `casterm browser-act 3` clicks control 3, and `casterm browser-act 1 --text "shoes" --submit` types into control 1.
-- `casterm browser-eval "document.title"` runs JavaScript.
+The user sees the page too, and what you do in it. It goes on while they are elsewhere.
+
+- `casterm browser open localhost:5173` goes to a page, in a pane beside you, and answers with what is on it: a line for each thing, with a reference such as `e5` for what can be used.
+- `casterm browser click e5`, `type e3 "shoes" --submit`, `select e7 Large`, `check e8`, `press Escape`, `hover e4`, `scroll down`, `drag e4 e9`, `upload e11 a.png`, `back` and `reload` act on it, wait until it is ready and until it has settled, and answer with what changed, what failed and what the page wrote as errors.
+- `casterm browser look` shows the whole page again, `--find "Total"` only what has those words, and `--until "Saved"` waits for them first.
+- `casterm browser screenshot` answers with a picture's file, for when the looks matter; `resize 390x844` gives the page a phone's view, and `resize pane` its own again.
+- `casterm browser logs` gives the console and the failed requests, and `casterm browser eval "document.title"` runs JavaScript, which may `await`.
+- Dialogs of the page get a yes; `--dialog no`, or the words it wants, says otherwise.

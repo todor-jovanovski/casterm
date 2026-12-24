@@ -180,6 +180,6 @@ impl TerminalView {
             return cx.open_url(&link.target);
         }
         let target = link.target.clone();
-        windows::open(Request::Open { target, line: None, pane: Some(self.pane), cwd: None }, cx);
+        windows::open(Request::Open { target, line: None, pane: Some(self.pane), cwd: None, background: false }, cx);
     }
 }

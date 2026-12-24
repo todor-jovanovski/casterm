@@ -3,6 +3,7 @@
 use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use casterm_proto::client::Connection;
 use casterm_proto::event::Envelope;
 use casterm_proto::{Request, paths};
@@ -66,13 +67,48 @@ fn tools() -> Vec<Value> {
         shorten(&mut input);
         // Of a struct the request's fields come from, not of the request.
         input.as_object_mut()?.remove("description");
-        Some(json!({
-            "name": name.replace('-', "_"),
-            "description": variant["description"].take(),
-            "inputSchema": input,
-        }))
+        let mut description = variant["description"].as_str().unwrap_or_default().to_owned();
+        if let Some(Value::Array(actions)) = input.as_object_mut()?.remove("oneOf") {
+            description.push_str(&join(&mut input, actions)?);
+        }
+        Some(json!({ "name": name.replace('-', "_"), "description": description, "inputSchema": input }))
     });
     tools.collect()
+}
+
+/// Puts the fields of a request's actions side by side, since a tool's schema may not begin with alternatives, and says
+/// for each action which of them it takes: `click ref [double]: Clicks an element.`
+fn join(input: &mut Value, actions: Vec<Value>) -> Option<String> {
+    let mut fields: Map<String, Value> = Map::new();
+    let (mut names, mut lines) = (Vec::new(), String::new());
+    for mut action in actions {
+        let name = action["properties"]["action"]["const"].as_str()?.to_owned();
+        let needed: Vec<&str> = action["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let own = action["properties"].as_object()?.keys().filter(|field| *field != "action");
+        // What an action needs comes first, as on the command line.
+        let (first, then): (Vec<&String>, Vec<&String>) = own.partition(|field| needed.contains(&field.as_str()));
+        let then = then.into_iter().map(|field| format!(" [{field}]"));
+        let takes: String = first.into_iter().map(|field| format!(" {field}")).chain(then).collect();
+        let about = action["description"].as_str().map(|about| format!(": {about}")).unwrap_or_default();
+        lines.push_str(&format!("\n- {name}{takes}{about}"));
+        for (field, schema) in std::mem::take(action["properties"].as_object_mut()?) {
+            match fields.get_mut(&field) {
+                // What it is for depends on the action, which says so.
+                Some(known) if known["description"] != schema["description"] => {
+                    known.as_object_mut()?.remove("description");
+                }
+                Some(_) => {}
+                None => drop(fields.insert(field, schema)),
+            }
+        }
+        names.push(name);
+    }
+    fields.insert("action".into(), json!({ "type": "string", "enum": names }));
+    fields.extend(std::mem::take(input["properties"].as_object_mut()?));
+    input["properties"] = fields.into();
+    input["type"] = "object".into();
+    input["required"] = json!(["action"]);
+    Some(lines)
 }
 
 /// Drops what a schema says without telling an agent anything, since every session pays for the tools' schemas.
@@ -96,7 +132,8 @@ fn shorten(schema: &mut Value) {
     for (name, value) in fields {
         match (name.as_str(), value) {
             ("properties", Value::Object(properties)) => properties.values_mut().for_each(shorten),
-            ("anyOf" | "oneOf", Value::Array(choices)) => {
+            ("oneOf", Value::Array(choices)) => choices.iter_mut().for_each(shorten),
+            ("anyOf", Value::Array(choices)) => {
                 choices.retain(|choice| choice["type"] != "null");
                 choices.iter_mut().for_each(shorten);
             }
@@ -107,12 +144,19 @@ fn shorten(schema: &mut Value) {
 }
 
 fn call(params: &Value, tools: &[Value]) -> Value {
-    let (text, failed) = match ask(params, tools) {
-        Ok(Value::Null) => ("Done".into(), false),
-        Ok(answer) => (as_text(&answer).map_or_else(|| answer.to_string(), str::to_owned), false),
-        Err(error) => (format!("{error:#}"), true),
+    let (text, image, failed) = match ask(params, tools) {
+        Ok(Value::Null) => ("Done".into(), None, false),
+        Ok(answer) => {
+            let text = as_text(&answer).map_or_else(|| answer.to_string(), str::to_owned);
+            (text, answer["image"].as_str().and_then(|file| std::fs::read(file).ok()), false)
+        }
+        Err(error) => (format!("{error:#}"), None, true),
     };
-    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    if let Some(image) = image {
+        content.push(json!({ "type": "image", "data": BASE64_STANDARD.encode(image), "mimeType": "image/png" }));
+    }
+    json!({ "content": content, "isError": failed })
 }
 
 fn ask(params: &Value, tools: &[Value]) -> Result<Value> {

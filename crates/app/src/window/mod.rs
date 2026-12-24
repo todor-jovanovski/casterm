@@ -11,7 +11,7 @@ pub mod island;
 mod kept;
 pub mod light;
 mod menus;
-mod motion;
+pub mod motion;
 mod places;
 mod sessions;
 mod sidebar;

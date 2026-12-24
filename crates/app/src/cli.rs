@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use casterm_proto::client::Connection;
-use casterm_proto::request::{NewAgent, NewReview, Open};
+use casterm_proto::request::{Browse, NewAgent, NewReview, Open};
 use casterm_proto::{Request, paths};
 use clap::{Parser, Subcommand};
 use serde_json::Value;
@@ -73,8 +73,13 @@ fn skill(install: bool) -> Result<()> {
 }
 
 fn ask(request: Request) -> Result<()> {
-    let answer = Connection::open_or_start(&paths::socket())?.ask(in_this_folder(request)?)?;
-    print(&answer)
+    let is_last = request == Request::Shutdown;
+    match Connection::open_or_start(&paths::socket())?.ask(in_this_folder(request)?) {
+        Ok(answer) => print(&answer),
+        // A daemon that is gone before its answer arrives has ended as well.
+        Err(_) if is_last => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Fills in the current folder, which the daemon cannot know, and makes paths whole.
@@ -108,6 +113,10 @@ pub fn in_this_folder(mut request: Request) -> Result<Request> {
         }
         Request::Diagnostics { paths, .. } => paths.iter_mut().for_each(whole),
         Request::Propose { path, text, .. } => [path, text].into_iter().for_each(whole),
+        Request::Browser { action: Browse::Upload { files, .. }, .. } => files.iter_mut().for_each(whole),
+        Request::Browser { action: Browse::Open { address }, .. } if here.join(&*address).is_file() => {
+            *address = format!("file://{}", here.join(&*address).display());
+        }
         _ => {}
     }
     Ok(request)

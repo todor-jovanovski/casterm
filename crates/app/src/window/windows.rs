@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use casterm_proto::request::{Kind, Open};
+use casterm_proto::request::Open;
 use casterm_proto::{Event, PaneId, Request, SessionId, State, Tab, TabId, paths};
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -460,29 +460,17 @@ pub fn take_over(pane: PaneId, window: AnyWindowHandle, cx: &mut App) -> Option<
     others.into_iter().find_map(|other| other.update(cx, |other, _| other.give_up(pane)))?.leave(cx)
 }
 
-/// Has a browser pane answer what an agent asks of its page, in the window that has it or else in the user's.
+/// Has a browser pane do what an agent asks of its page, in the window that has it or else in the user's.
 fn answer(id: u64, asked: &Request, cx: &mut App) {
-    let (Request::BrowserRead { pane } | Request::BrowserAct { pane, .. } | Request::BrowserEval { pane, .. }) = asked
-    else {
-        return;
-    };
-    let state = state(cx);
-    let is_browser = |id: &PaneId| state.panes.get(id).is_some_and(|pane| pane.content.kind() == Kind::Browser);
-    // The one asked for, or the one in the session of who asks.
-    let session = pane.and_then(|pane| state.place(pane)).map_or(state.active_session, |(session, _)| session);
-    let near = state.session(session).map(|session| session.panes()).unwrap_or_default();
-    let browser = pane.iter().copied().chain(near).find(is_browser);
-    let answer = browser.and_then(|browser| {
-        let open = cx.global::<Windows>().open.clone();
-        let tab = state.place(browser).map(|(_, tab)| tab);
-        let has = open.iter().find(|shown| shown.workspace.read(cx).has(browser));
-        let owns = open.iter().find(|shown| tab.is_some_and(|tab| shown.tabs.contains(&tab)));
-        let window = has.or(owns).or(open.last())?;
-        window.update(cx, |it, window, cx| it.answer(browser, asked.clone(), window, cx))
+    let Request::Browser { pane: Some(browser), dialog, action } = asked else { return };
+    let tab = state(cx).place(*browser).map(|(_, tab)| tab);
+    let open = cx.global::<Windows>().open.clone();
+    let has = open.iter().find(|shown| shown.workspace.read(cx).has(*browser));
+    let owns = open.iter().find(|shown| tab.is_some_and(|tab| shown.tabs.contains(&tab)));
+    let answer = has.or(owns).or(open.last()).and_then(|window| {
+        window.update(cx, |it, window, cx| it.answer(*browser, action.clone(), dialog.clone(), window, cx))
     });
-    let answer = answer.unwrap_or_else(|| {
-        Task::ready(Err("this session has no browser pane; open one with `casterm open <address>`".into()))
-    });
+    let answer = answer.unwrap_or_else(|| Task::ready(Err("no window can show the page".into())));
     cx.spawn(async move |cx| {
         let result = answer.await;
         cx.update(|cx| request(Request::Answer { id, result }, cx));
@@ -581,7 +569,7 @@ pub fn once_settled(goes: impl Fn(PaneId) -> bool + 'static, act: impl FnOnce(&m
 
 /// Asks the user something in the window they are in, which comes forward should it be minimized, and goes on with their
 /// answer.
-fn ask_user<T: 'static, A: Future<Output = T> + 'static>(
+pub fn ask_user<T: 'static, A: Future<Output = T> + 'static>(
     ask: impl FnOnce(&mut Window, &mut App) -> A + 'static,
     then: impl FnOnce(T, &mut App) + 'static,
     cx: &mut App,

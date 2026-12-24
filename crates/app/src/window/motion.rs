@@ -23,6 +23,8 @@ pub const TAB: Spring = pixels(280, 0.85);
 
 /// How long something takes to be seen that was not there.
 pub const APPEARS: Duration = Duration::from_millis(210);
+/// How long the light stays on what an agent used of a page, which is long enough to look there.
+pub const TOUCH: Duration = Duration::from_millis(1100);
 
 /// A spring for lengths, which is still once nobody sees it move.
 const fn pixels(response: u64, damping: f32) -> Spring {

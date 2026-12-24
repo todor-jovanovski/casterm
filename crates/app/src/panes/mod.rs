@@ -9,7 +9,6 @@ pub mod editor;
 mod git;
 mod inline;
 mod notes;
-mod page;
 mod patch;
 mod proposal;
 mod review;
