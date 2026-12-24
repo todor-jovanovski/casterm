@@ -195,7 +195,9 @@ impl Render for DebuggerPane {
             state.frames.iter().enumerate().map(|(index, frame)| render_frame(index, frame, self.pane, cx)).collect();
         let above = state.output.rmatch_indices('\n').nth(OUTPUT_LINES).map_or(0, |(at, _)| at + 1);
         let output = state.output[above..].to_owned();
-        let column = |id: &'static str| v_flex().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().py_1();
+        let column =
+            |id: &'static str| v_flex().id(id).flex_1().min_w_0().h_full().overflow_y_scroll().px(px(7.0)).py_1();
+        let well = || div().flex_none().mx(px(10.0)).mb(px(10.0)).rounded(px(10.0)).bg(cx.tones().well);
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -210,26 +212,16 @@ impl Render for DebuggerPane {
                     .child(column("variables").child(section("Variables", cx)).children(variables)),
             )
             .child(
-                div()
+                well()
                     .id("output")
-                    .flex_none()
                     .h(relative(0.4))
                     .overflow_y_scroll()
                     .track_scroll(&self.output)
-                    .border_t_1()
-                    .border_color(cx.tones().line)
                     .p_3()
                     .font_family(cx.global::<Config>().window.font.clone())
                     .text_color(cx.theme().muted_foreground)
                     .child(output),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .p_1()
-                    .border_t_1()
-                    .border_color(cx.tones().line)
-                    .child(Input::new(&self.input).small().appearance(false)),
-            )
+            .child(well().p_1().child(Input::new(&self.input).small().appearance(false)))
     }
 }

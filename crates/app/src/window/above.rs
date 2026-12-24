@@ -442,7 +442,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_none()
-                            .max_w(relative(0.8))
+                            .max_w(relative(0.6))
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink)

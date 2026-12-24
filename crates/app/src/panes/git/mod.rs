@@ -112,7 +112,7 @@ impl GitPane {
         });
         let message = cx.new(|cx| {
             let message = TextareaState::new(window, cx).auto_grow(3, 10).default_value(draft.message);
-            message.placeholder("What this commit does (⌘↩ commits)")
+            message.placeholder("What it does (⌘↩ commits)")
         });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search messages"));
         let patch = Patch::new(light, cx);
