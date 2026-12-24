@@ -8,6 +8,7 @@ mod effects;
 mod engine;
 mod frame;
 mod input;
+pub mod keys;
 mod links;
 
 pub use effects::Effect;

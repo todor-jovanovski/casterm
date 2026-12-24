@@ -1,12 +1,12 @@
 //! Everything the user can do by name or by chord. A command is one line here: its action, its title in Find
 //! and its chords. JetBrains' chords where an IDE has the command, a terminal's where terminals do.
 
+use casterm_term::keys::{single, types};
 /// The kit's own, so that they do in a terminal what they do in text and on web pages.
 pub use gpui_kit::component::input::{Copy, Cut, Paste, Redo, Search as Find, SelectAll, Undo};
 use gpui_kit::*;
 
 use super::config::Config;
-use crate::keyboard::{single, types};
 
 pub struct Command {
     /// Its name in `config.toml`.

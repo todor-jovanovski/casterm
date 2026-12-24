@@ -21,8 +21,6 @@ const STATUS_LINES: usize = 24;
 const SETTLED_AFTER: Duration = Duration::from_millis(900);
 /// A question that is there for less than this has been read by nobody.
 const READ_AFTER: Duration = Duration::from_millis(300);
-/// How long a program has for a key before the next one comes.
-const BETWEEN_KEYS: Duration = Duration::from_millis(40);
 
 impl Core {
     /// An agent's word about itself, which outranks what its screen looks like.
@@ -177,20 +175,13 @@ impl Core {
             bail!("the agent asks something else now");
         };
         let keys = question.keys_to(answer - 1);
-        let keys = keys.iter().map(|key| terminal.engine.encode_key(key)).collect::<Result<Vec<_>, _>>()?;
-        let input = terminal.pty.input();
         terminal.check_at = Some(now + SETTLED_AFTER);
+        self.press_keys(id, &keys)?;
         // It is answered once, whatever the agent makes of that.
         if let Some(agent) = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()) {
             agent.ask = None;
         }
         self.changed();
-        self.runtime.spawn(async move {
-            for key in keys {
-                let _ = input.send_async(key).await;
-                tokio::time::sleep(BETWEEN_KEYS).await;
-            }
-        });
         Ok(())
     }
 }

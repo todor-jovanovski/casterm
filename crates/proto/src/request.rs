@@ -40,6 +40,7 @@ pub struct Open {
     /// Leaves the focus where it is.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(skip)]
     pub background: bool,
     /// Makes the terminal a run of this name, which keeps its pane when it ends. A new tab's run opens among the other
     /// runs instead.
@@ -50,6 +51,7 @@ pub struct Open {
     /// Variables a terminal's program gets besides the user's.
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
     pub env: BTreeMap<String, String>,
 }
 
@@ -89,7 +91,7 @@ pub enum Until {
     Agent,
     /// The pane has written nothing for a second.
     Quiet,
-    /// The pane shows some text.
+    /// The pane's last lines have some text.
     Text,
 }
 
@@ -306,6 +308,7 @@ pub struct Paper {
     /// A folder of the project; yours without one.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(skip)]
     pub cwd: Option<PathBuf>,
 }
 
@@ -330,6 +333,7 @@ pub struct NewAgent {
     /// Leaves the focus where it is.
     #[arg(long)]
     #[serde(default)]
+    #[schemars(skip)]
     pub background: bool,
 }
 
@@ -365,6 +369,17 @@ pub struct NewReview {
 pub enum Request {
     /// Every session, tab and pane, with what each agent is doing.
     State,
+    /// What is open in your session, with the ids of its panes, and which other sessions there are.
+    Panes {
+        /// Shows the panes of the others too.
+        #[arg(long)]
+        #[serde(default)]
+        all: bool,
+        /// A pane of the session; yours without one.
+        #[arg(long, env = "CASTERM_PANE")]
+        #[serde(default)]
+        pane: Option<PaneId>,
+    },
 
     /// Opens a folder as a session, or goes to the session that has it.
     OpenSession {
@@ -496,6 +511,7 @@ pub enum Request {
         /// Leaves the focus where it is.
         #[arg(long)]
         #[serde(default)]
+        #[schemars(skip)]
         background: bool,
     },
 
@@ -531,7 +547,7 @@ pub enum Request {
         pane: Option<PaneId>,
     },
 
-    /// Types into a pane's program.
+    /// Types into a pane's program, and answers with what it shows then.
     Send {
         pane: PaneId,
         text: String,
@@ -539,6 +555,13 @@ pub enum Request {
         #[arg(long)]
         #[serde(default)]
         enter: bool,
+    },
+    /// Presses keys in a pane's program, one after the other, and answers with what it shows then.
+    Press {
+        pane: PaneId,
+        /// Such as Enter, Escape, Down, Ctrl+C or y.
+        #[arg(required = true)]
+        keys: Vec<String>,
     },
     /// What a terminal shows, or its last lines with its scrollback.
     Read {
@@ -552,7 +575,7 @@ pub enum Request {
         #[serde(default)]
         ansi: bool,
     },
-    /// Waits for something to happen in a pane.
+    /// Waits for something to happen in a pane, and answers with what it shows then.
     Wait {
         pane: PaneId,
         #[arg(long, value_enum)]
@@ -643,7 +666,7 @@ pub enum Request {
         #[serde(default)]
         cwd: Option<PathBuf>,
     },
-    /// Starts a run configuration, or restarts it when it runs.
+    /// Starts a run configuration, or restarts it when it runs, and answers with what it wrote as it started.
     Run {
         name: String,
         /// A folder of the project; yours without one.
@@ -844,9 +867,13 @@ impl Request {
         Self::Open { target: path.to_string_lossy().into_owned(), line, pane: beside, cwd: None, background: false }
     }
 
-    /// The same, but for an opened pane that leaves the focus where it is.
+    /// The same, but leaving the user where they are, for whoever opens something that they have not asked for.
     pub fn in_background(mut self) -> Self {
-        if let Self::Open { background, .. } = &mut self {
+        if let Self::Open { background, .. }
+        | Self::NewTab { open: Open { background, .. }, .. }
+        | Self::Split { open: Open { background, .. }, .. }
+        | Self::NewAgent(NewAgent { background, .. }) = &mut self
+        {
             *background = true;
         }
         self
@@ -863,7 +890,7 @@ impl Request {
 
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.
     pub const TOOLS: &'static [&'static str] = &[
-        "state",
+        "panes",
         "split",
         "close",
         "focus",
@@ -872,6 +899,7 @@ impl Request {
         "review",
         "reverted",
         "send",
+        "press",
         "read",
         "wait",
         "notify",

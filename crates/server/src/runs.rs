@@ -16,6 +16,10 @@ const TAB: &str = "Runs";
 /// How long a run may take to end after it is interrupted, before its terminal closes on it.
 const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
+/// A run has started once it has written nothing for a moment, or after `STARTS_WITHIN` at last.
+const STARTED: Duration = Duration::from_millis(1500);
+const STARTS_WITHIN: Duration = Duration::from_secs(15);
+
 /// Where a folder's project starts.
 pub(crate) fn project(folder: PathBuf) -> PathBuf {
     casterm_git::checkout(&folder).unwrap_or(folder)
@@ -23,6 +27,19 @@ pub(crate) fn project(folder: PathBuf) -> PathBuf {
 
 pub(crate) async fn find(root: PathBuf) -> Result<Vec<Run>> {
     Ok(tokio::task::spawn_blocking(move || runs::find(&root, Folder::of(&root).path())).await?)
+}
+
+/// Runs as an agent reads them.
+fn listed(runs: &[Value], root: &Path) -> String {
+    let lines = runs.iter().map(|run| {
+        let [name, command, cwd] = ["name", "command", "cwd"].map(|what| run[what].as_str().unwrap_or_default());
+        let within = Path::new(cwd).strip_prefix(root).ok().filter(|path| !path.as_os_str().is_empty());
+        let within = within.map(|path| format!(" in {}", path.display())).unwrap_or_default();
+        let runs = run["pane"].as_u64().map(|pane| format!(", which is running in pane {pane}")).unwrap_or_default();
+        format!("{name}: {command}{within}{runs}")
+    });
+    let lines: Vec<String> = lines.collect();
+    if lines.is_empty() { "Nothing to run was found".into() } else { lines.join("\n") }
 }
 
 /// The run with a name, which its kind may be left out of when only one matches.
@@ -60,7 +77,8 @@ impl Core {
             }
             Ok(value)
         });
-        Ok(json!({ "runs": runs.collect::<Result<Vec<_>>>()? }))
+        let values = runs.collect::<Result<Vec<_>>>()?;
+        Ok(json!({ "text": listed(&values, root), "runs": values }))
     }
 
     /// Starts a run in a pane, and again where it runs already.
@@ -72,8 +90,13 @@ impl Core {
         let (core, root) = (self.messages.clone(), project(self.folder(cwd, None)));
         async move {
             let run = named(find(root.clone()).await?, &name)?;
+            let name = run.name.clone();
             let pane = Self::then(&core, move |core| core.start_run(run, &root)).await??;
-            Ok(json!({ "pane": pane }))
+            let mut started = Self::settled(&core, pane, STARTED, STARTS_WITHIN).await?;
+            started["text"] =
+                json!(format!("{name} is in pane {pane}.\n\n{}", started["text"].as_str().unwrap_or_default()));
+            started["pane"] = json!(pane);
+            Ok(started)
         }
     }
 

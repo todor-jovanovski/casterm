@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::core::{Answer, Core};
+use crate::terminals::Terminal;
 
 enum Outcome {
     Now(Result<Value>),
@@ -38,6 +39,7 @@ impl Core {
         let (languages, debugger) = (self.languages.clone(), self.debugger.clone());
         let outcome = match request {
             Request::State => now(Ok(&self.state)),
+            Request::Panes { all, pane } => now(Ok(json!({ "text": self.overview(pane, all) }))),
 
             Request::OpenSession { path, name, command } => {
                 let open = Open { command, ..Open::default() };
@@ -69,7 +71,7 @@ impl Core {
             }
             Request::Close { pane } => now(self.pane_or_focused(pane).map(|pane| self.close_pane(pane))),
             Request::Restart { pane } => now(self.restart(pane)),
-            Request::Clear { pane } => now(self.terminal(pane).map(|terminal| terminal.clear())),
+            Request::Clear { pane } => now(self.terminal(pane).map(Terminal::clear_to_prompt)),
             Request::Focus { pane } => now(self.arrange(|state| state.focus(pane))),
             Request::Zoom { pane } => {
                 let pane = self.pane_or_focused(pane);
@@ -100,13 +102,8 @@ impl Core {
             Request::Reverted { conversation, pane } => now(Ok(self.take_reverted(conversation, pane))),
             Request::Propose { path, text, pane } => return self.propose(path, text, pane, answer),
 
-            Request::Send { pane, text, enter } => now(self.terminal(pane).and_then(|terminal| {
-                terminal.pty.write(terminal.engine.encode_paste(&text)?);
-                if enter {
-                    terminal.pty.write(*b"\r");
-                }
-                Ok(())
-            })),
+            Request::Send { pane, text, enter } => return self.type_into(pane, &text, enter, answer),
+            Request::Press { pane, keys } => return self.press(pane, &keys, answer),
             Request::Read { pane, lines, ansi } => {
                 now(self.terminal(pane).and_then(|terminal| Ok(json!({ "text": terminal.engine.text(lines, ansi)? }))))
             }

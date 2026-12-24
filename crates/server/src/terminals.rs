@@ -4,17 +4,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use anyhow::Result;
 use casterm_proto::request::SnapshotFormat;
 use casterm_proto::stream::Frame;
 use casterm_proto::terminal::Size;
 use casterm_proto::{Event, PaneContent, PaneId};
-use casterm_term::{Effect, Engine};
+use casterm_term::{Effect, Engine, KeyPress};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::agents::plain_title;
 use crate::core::{Core, now};
 use crate::pty::{FromProgram, Pty};
+
+/// How long a program has for a key before the next one comes.
+const BETWEEN_KEYS: Duration = Duration::from_millis(40);
 
 pub(crate) struct Terminal {
     pub engine: Engine,
@@ -161,6 +165,11 @@ impl Terminal {
     pub fn clear(&mut self) {
         self.show(&Frame::Output(Engine::CLEAR.to_vec()));
         self.engine.write(Engine::CLEAR);
+    }
+
+    /// Clears it and has the shell write its prompt again.
+    pub fn clear_to_prompt(&mut self) {
+        self.clear();
         if !self.engine.full_screen() {
             self.pty.write(*b"\x0c");
         }
@@ -196,6 +205,20 @@ impl Viewer {
 }
 
 impl Core {
+    /// Presses keys in a terminal, one at a time as a person does, and says how long that takes.
+    pub(crate) fn press_keys(&mut self, pane: PaneId, keys: &[KeyPress]) -> Result<Duration> {
+        let terminal = self.terminal(pane)?;
+        let keys = keys.iter().map(|key| terminal.engine.encode_key(key)).collect::<Result<Vec<_>, _>>()?;
+        let (input, takes) = (terminal.pty.input(), BETWEEN_KEYS * keys.len() as u32);
+        self.runtime.spawn(async move {
+            for key in keys {
+                let _ = input.send_async(key).await;
+                tokio::time::sleep(BETWEEN_KEYS).await;
+            }
+        });
+        Ok(takes)
+    }
+
     /// Does what is due for a terminal: looking at its agent, keeping its screen, and squeezing what it keeps.
     pub(crate) fn attend(&mut self, id: PaneId, now: Instant) {
         let Some(terminal) = self.terminals.get_mut(&id) else { return };

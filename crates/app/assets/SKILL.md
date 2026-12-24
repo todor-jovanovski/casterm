@@ -11,17 +11,18 @@ Every command below also works from any shell, answers on standard output, and `
 ## Show the user something
 
 - `casterm open src/main.rs --line 40` opens a file at a line beside you; it also takes web addresses and `.excalidraw` files, and shows a folder of the project among its files.
-- `casterm split --side down -- npm test` runs a command in a pane beside you, and prints the pane's id.
 - `casterm review main` shows what changed since a branch or commit beside you, where the user can revert any of it; `casterm reverted` then says what they did revert, which you should not do again.
 - `casterm location` says where the user is in the editor, for when they mean "this line" or "here".
 - `casterm notify "Ready" --body "The migration is done"` tells the user, wherever they are.
 
 ## Run things
 
-- `casterm runs` lists what the project can run; `casterm run npm:dev` starts one, or restarts it, in the Runs tab, where it keeps running.
-- `casterm read PANE --lines 50` reads a pane; `casterm wait PANE --until exit` or `--until text --text "Ready"` waits for it.
-- `casterm send PANE "text" --enter` types into a pane.
-- `casterm new-agent --prompt "..." --worktree fix-login --background` starts another agent on a branch of its own.
+- `casterm runs` lists what the project can run; `casterm run npm:dev` starts one, or restarts it, in the Runs tab, where it goes on, and answers with its pane and what it wrote as it started.
+- `casterm split --side down -- npm test` runs a command in a pane beside you, and prints the pane's id.
+- `casterm send PANE "text" --enter` types into a pane, and `casterm press PANE Down Enter` or `Ctrl+C` presses keys there; both answer with what it shows then.
+- `casterm read PANE --lines 50` reads a pane; `casterm wait PANE --until exit` or `--until text --text "Ready"` waits for it, and answers with its last lines.
+- `casterm panes` lists what is open, with the ids of the panes.
+- `casterm new-agent --prompt "..." --worktree fix-login` starts another agent on a branch of its own; `casterm wait PANE --until agent` waits for it.
 
 ## Ask about code
 

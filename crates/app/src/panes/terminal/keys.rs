@@ -1,9 +1,8 @@
 //! The window's keys and mouse buttons as the terminal engine knows them.
 
+use casterm_term::keys::{named, on_us_keyboard, single};
 use casterm_term::{Button, Key, KeyAction, KeyPress, Mods};
 use gpui_kit::{Keystroke, Modifiers, MouseButton};
-
-use crate::keyboard::{single, types};
 
 pub fn mods(modifiers: Modifiers) -> Mods {
     let mut mods = Mods::empty();
@@ -59,65 +58,6 @@ pub fn press(keystroke: &Keystroke, shift: bool, action: KeyAction, option_as_al
     let foreign = text.as_deref().and_then(single).filter(|typed| !alt && !typed.is_ascii());
     let own = foreign.and_then(|typed| typed.to_lowercase().next()).unwrap_or(own);
     KeyPress { key, mods, text, unshifted: Some(own), action }
-}
-
-fn named(key: &str) -> Option<Key> {
-    Some(match key {
-        "enter" => Key::Enter,
-        "tab" => Key::Tab,
-        "backspace" => Key::Backspace,
-        "escape" => Key::Escape,
-        "delete" => Key::Delete,
-        "insert" => Key::Insert,
-        "up" => Key::ArrowUp,
-        "down" => Key::ArrowDown,
-        "left" => Key::ArrowLeft,
-        "right" => Key::ArrowRight,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "pageup" => Key::PageUp,
-        "pagedown" => Key::PageDown,
-        "f1" => Key::F1,
-        "f2" => Key::F2,
-        "f3" => Key::F3,
-        "f4" => Key::F4,
-        "f5" => Key::F5,
-        "f6" => Key::F6,
-        "f7" => Key::F7,
-        "f8" => Key::F8,
-        "f9" => Key::F9,
-        "f10" => Key::F10,
-        "f11" => Key::F11,
-        "f12" => Key::F12,
-        _ => return None,
-    })
-}
-
-/// The key with a character on a US keyboard, and what it types without Shift and with it.
-fn on_us_keyboard(character: char) -> Option<(Key, char, char)> {
-    if character == ' ' {
-        return Some((Key::Space, ' ', ' '));
-    }
-    let (plain, shifted) = types(character)?;
-    // The engine numbers letters and digits in their order.
-    let nth = |first: Key, from: char| Key::try_from(first as i32 + plain as i32 - from as i32).ok();
-    let key = match plain {
-        'a'..='z' => nth(Key::A, 'a')?,
-        '0'..='9' => nth(Key::Digit0, '0')?,
-        '-' => Key::Minus,
-        '=' => Key::Equal,
-        '[' => Key::BracketLeft,
-        ']' => Key::BracketRight,
-        '\\' => Key::Backslash,
-        ';' => Key::Semicolon,
-        '\'' => Key::Quote,
-        '`' => Key::Backquote,
-        ',' => Key::Comma,
-        '.' => Key::Period,
-        '/' => Key::Slash,
-        _ => return None,
-    };
-    Some((key, plain, shifted))
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ mod debugging;
 mod disk;
 mod environment;
 mod locations;
+mod overview;
 mod papers;
 mod persist;
 mod programs;
