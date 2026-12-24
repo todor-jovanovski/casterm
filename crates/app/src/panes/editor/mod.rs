@@ -458,21 +458,23 @@ impl EditorPane {
     }
 
     fn render_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let files = self.files.iter().enumerate();
-        let tabs: Vec<_> = files.map(|(index, file)| self.render_tab(file, index == self.active, cx)).collect();
+        let files = h_flex().id("files").flex_1().min_w_0().h_full();
+        let files = match self.files.as_slice() {
+            // The pane's header or the tab has the name of one that is alone, but not where it is.
+            [only] => {
+                let place = div().px_2().truncate().text_color(cx.tones().ink.faint);
+                files.child(place.child(only.folder.clone()))
+            }
+            files_of => {
+                let tabs = files_of.iter().enumerate();
+                let tabs = tabs.map(|(index, file)| self.render_tab(file, index == self.active, cx));
+                files.overflow_x_scroll().children(tabs)
+            }
+        };
         let markdown = self.files.get(self.active).is_some_and(OpenFile::is_markdown);
         let preview = self.text().is_some_and(|text| text.preview);
         let (errors, warnings) = self.text().map_or((0, 0), |text| text.problems);
-        // The pane's header has the name of one that is alone, but not where it is.
-        let folder = match self.files.as_slice() {
-            [only] => only.path.parent().map(|folder| {
-                let root = casterm_git::checkout(folder).unwrap_or_default();
-                let within = folder.strip_prefix(&root).unwrap_or(folder).display().to_string();
-                let faint = div().flex_none().max_w(relative(0.5)).truncate().text_color(cx.tones().ink.faint);
-                faint.pl_2().children((!within.is_empty()).then(|| format!("{within} /")))
-            }),
-            _ => None,
-        };
+
         let count = |icon: IconName, count: usize, color: Hsla| {
             (count > 0).then(|| {
                 h_flex().gap_1().text_xs().text_color(color).child(Icon::new(icon).xsmall()).child(count.to_string())
@@ -483,8 +485,7 @@ impl EditorPane {
             .h(BAR)
             .px(px(7.0))
             .gap_2()
-            .children(folder)
-            .child(h_flex().id("files").flex_1().min_w_0().h_full().overflow_x_scroll().children(tabs))
+            .child(files)
             .children(self.render_servers(cx))
             .children(count(IconName::CircleX, errors, cx.theme().danger))
             .children(count(IconName::TriangleAlert, warnings, cx.theme().warning))

@@ -8,7 +8,7 @@ use casterm_lang::Language;
 use casterm_lang::text::{self, Form};
 use casterm_proto::debugger::DebuggerState;
 use casterm_proto::location::Selection;
-use casterm_proto::{Location, Request};
+use casterm_proto::{Location, Request, paths};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::input::{
     EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent, LineDecorationCollection,
@@ -24,6 +24,8 @@ use crate::window::hub::{Hub, request};
 
 pub struct OpenFile {
     pub path: PathBuf,
+    /// Where it is, as people read it.
+    pub folder: SharedString,
     pub content: Content,
     /// Saves it once the user pauses.
     pub saving: Task<()>,
@@ -98,7 +100,8 @@ impl OpenFile {
             Err(why) => Content::Unreadable(why.into()),
         };
         let (saving, watch) = (Task::ready(()), Self::watch(path, window, cx));
-        let mut file = Self { path: path.to_owned(), content, saving, _watch: watch, _followed: None };
+        let folder = path.parent().map(place_of).unwrap_or_default().into();
+        let mut file = Self { path: path.to_owned(), folder, content, saving, _watch: watch, _followed: None };
         let own = path.to_owned();
         file._followed = file.text().map(|text| {
             let typed = cx.subscribe_in(&text.editor, window, move |pane, _, event: &InputEvent, window, cx| {
@@ -172,6 +175,15 @@ impl OpenFile {
 
     pub fn is_markdown(&self) -> bool {
         self.path.extension().is_some_and(|ending| ending == "md" || ending == "markdown")
+    }
+}
+
+/// The way to a folder from the project it is in, or else from the user's home.
+fn place_of(folder: &Path) -> String {
+    let above = casterm_git::checkout(folder).and_then(|root| root.parent().map(Path::to_owned));
+    match above.and_then(|above| folder.strip_prefix(above).ok()) {
+        Some(way) => way.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join(" / "),
+        None => paths::short(folder),
     }
 }
 
