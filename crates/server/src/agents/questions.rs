@@ -14,8 +14,12 @@ pub struct Question {
 }
 
 const MARKS: &str = "❯›→▶●◉>";
-/// Lines that belong to an answer, such as what it means, before the next one.
-const LINES_BETWEEN: usize = 4;
+/// What sets apart a column beside the answers, which shows what one of them would look like.
+const BESIDE: &str = "▏│┃║";
+/// Where a frame's edge begins, into which some agents write names and keys.
+const CORNERS: &str = "╭╰┌└┏┗╔╚";
+/// Lines that belong to an answer, such as what it means and what it would look like, before the next one.
+const LINES_BETWEEN: usize = 12;
 /// Lines below the answers, such as how to choose. An agent that asks does so at the end of its screen, and what has
 /// marks and numbers above that is something it said.
 const LINES_BELOW: usize = 6;
@@ -35,6 +39,8 @@ struct Line<'a> {
 
 impl<'a> Line<'a> {
     fn of(line: &'a str) -> Self {
+        let beside = line.char_indices().find(|(at, c)| BESIDE.contains(*c) && line[..*at].ends_with("  "));
+        let line = beside.map(|(at, _)| line[..at].trim_end()).filter(|own| !own.is_empty()).unwrap_or(line);
         let rest = line.trim_start();
         let mut column = line.chars().count() - rest.chars().count();
         let marked = rest.strip_prefix(|c| MARKS.contains(c)).filter(|rest| rest.starts_with(' '));
@@ -92,9 +98,10 @@ fn inside_frame(line: &str) -> &str {
     if trimmed.starts_with(is_frame) { trimmed.trim_matches(is_frame) } else { line }
 }
 
-/// Whether a line is empty, or only drawn to set things apart.
+/// Whether a line is empty, or only drawn to set things apart, as a frame's edge is with whatever is written into it.
 fn is_blank(line: &str) -> bool {
-    line.chars().all(|c| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c) || c == '-')
+    line.trim_start().starts_with(|c| CORNERS.contains(c))
+        || line.chars().all(|c| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c) || c == '-')
 }
 
 /// The lines of the answers around the marked one, whether they are numbered, and which of them has the mark.
@@ -224,6 +231,51 @@ mod tests {
         let question = Question::read(screen).unwrap();
         assert_eq!((question.ask.question.as_str(), question.ask.detail), ("Which color?", None));
         assert_eq!(question.ask.answers, ["Red", "Blue"]);
+    }
+
+    #[test]
+    fn an_edge_has_names_and_what_an_answer_looks_like_is_none() {
+        // Castro's form, with what an answer looks like beside the answers, and in a narrow pane below its own.
+        let wide = "\
+ ● Asks  Storage, Answer
+
+╭─ Storage  Answer  Send ─────────────────────────────────────── or just type ─╮
+│                                                                              │
+│ Where should the calls be kept?                                              │
+│                                                                              │
+│ ❯ 1. In memory  recommended        ▏ const limits = new Map<string, Limit>();│
+│      As now. A restart forgets     ▏                                         │
+│      them.                         ▏                                         │
+│   2. In Redis                      ▏                                         │
+│   3. Something else…               ▏                                         │
+│                                                                              │
+╰─ ↑↓ choose  ↵ pick  ⇥ add a note  esc stop ──────────────────────────────────╯
+  harbor  main                                                         7.5k/300k";
+        let question = Question::read(wide).unwrap();
+        assert_eq!(question.ask.question, "Where should the calls be kept?");
+        assert_eq!(question.ask.detail.as_deref(), Some("● Asks  Storage, Answer"));
+        assert_eq!(question.ask.answers, ["In memory  recommended", "In Redis", "Something else…"]);
+        assert_eq!(keys(&question, 1), [Key::Digit2]);
+
+        let narrow = "\
+╭─ Storage  Answer  Send ──────── or just type ─╮
+│                                               │
+│ Where should the calls be kept?               │
+│                                               │
+│ ❯ 1. In memory  recommended                   │
+│      As now. A restart forgets them, and each │
+│      server counts for itself.                │
+│      ▏ const limits = new Map<                │
+│      ▏     string, Limit>();                  │
+│      ▏ const more = 1;                        │
+│   2. In Redis                                 │
+│                                               │
+╰─ ↑↓ choose  ↵ pick  esc stop ─────────────────╯";
+        let question = Question::read(narrow).unwrap();
+        assert_eq!(
+            (question.ask.answers.as_slice(), question.ask.detail),
+            (["In memory  recommended".to_owned(), "In Redis".to_owned()].as_slice(), None)
+        );
     }
 
     #[test]
