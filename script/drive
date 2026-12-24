@@ -2,6 +2,7 @@
 # Runs the window unseen on a throwaway home and drives it, for looking at a change:
 #   script/drive start [folder]
 #   script/drive "key cmd-k" "type split" "screenshot /tmp/shot.png"
+#   script/drive stop
 # The commands are GPUI Kit's (https://gpui-kit.com/docs/driver). A hidden window only draws while it is driven, so
 # wait before a screenshot.
 set -eu
@@ -10,14 +11,34 @@ export CASTERM_HOME="${CASTERM_HOME:-/tmp/casterm-drive}"
 SOCKET="$CASTERM_HOME/driver.sock"
 mkdir -p "$CASTERM_HOME"
 
+# Goes by the home and never by a name: the user's own Casterm may run the very session this is called from.
+end_window() {
+  if [ -f "$CASTERM_HOME/window.pid" ]; then kill -9 "$(cat "$CASTERM_HOME/window.pid")" 2>/dev/null || true; fi
+  rm -f "$SOCKET" "$CASTERM_HOME/window.pid"
+}
+
+if [ "${1:-}" = stop ]; then
+  # First, or it would start another daemon.
+  end_window
+  if [ -S "$CASTERM_HOME/casterm.sock" ]; then ./target/debug/casterm shutdown >/dev/null; fi
+  exit 0
+fi
+
 if [ "${1:-}" = start ]; then
   shift
   cargo build -q -p casterm --features driver
-  if [ -f "$CASTERM_HOME/window.pid" ]; then kill -9 "$(cat "$CASTERM_HOME/window.pid")" 2>/dev/null || true; fi
-  rm -f "$SOCKET"
-  GPUI_KIT_DRIVER="socket:$SOCKET" GPUI_KIT_DRIVER_SIZE="${SIZE:-1440x900}" \
-    nohup ./target/debug/casterm "$@" >"$CASTERM_HOME/window.log" 2>&1 &
-  echo $! >"$CASTERM_HOME/window.pid"
+  end_window
+  GPUI_KIT_DRIVER="socket:$SOCKET" GPUI_KIT_DRIVER_SIZE="${SIZE:-1440x900}" python3 - "$@" <<'PY'
+import os, subprocess, sys
+
+home = os.environ["CASTERM_HOME"]
+with open(f"{home}/window.log", "w") as log:
+    # In a session of its own, or it would end with the shell that starts it.
+    window = subprocess.Popen(["./target/debug/casterm", *sys.argv[1:]], start_new_session=True,
+                              stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+with open(f"{home}/window.pid", "w") as file:
+    file.write(str(window.pid))
+PY
   until [ -S "$SOCKET" ]; do sleep 0.2; done
   sleep 1
   cat "$CASTERM_HOME/window.log"

@@ -13,7 +13,8 @@ It runs any agent CLI, and it is made to work best with [Castro](https://github.
 - Test what is easy to get wrong and hard to see: parsing, protocols, layout and merging. Do not test what a look at the window shows, and do not wait on CI.
 - Do not try each feature by hand as it is made.
   Write down what only the running app can show, and try all of it at once when several features are in.
-  `script/drive` runs the window unseen on a throwaway home for that, and takes screenshots.
+  `script/drive` runs the window unseen on a throwaway home for that, takes screenshots, and ends it with `stop`.
+  Never end a Casterm by its name, as `pkill` does: the user's own may run the session you are in.
   An unseen window is never active, so what waits for the focus to leave something does not happen in it.
 - Test what goes wrong between windows, keys and the daemon instead: the tests in `app/src/window/windows.rs` press keys in real windows on a stand-in daemon.
 
