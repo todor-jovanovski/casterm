@@ -4,6 +4,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+case "$*" in
+  '' | --install) ;;
+  *)
+    echo "script/bundle does not know '$*'. Usage: script/bundle [--install]" >&2
+    exit 2
+    ;;
+esac
+
 cargo build --release -p casterm
 VERSION=$(./target/release/casterm --version | cut -d' ' -f2)
 APP=dist/Casterm.app
@@ -50,4 +58,6 @@ if [ "${1:-}" = --install ]; then
   ln -sf /Applications/Casterm.app/Contents/MacOS/casterm "$HOME/.local/bin/casterm"
   if [ -S "${CASTERM_HOME:-$HOME/.casterm}/casterm.sock" ]; then "$HOME/.local/bin/casterm" upgrade || true; fi
   echo "Installed in /Applications"
+else
+  echo "Not installed: script/bundle --install puts it in /Applications"
 fi
