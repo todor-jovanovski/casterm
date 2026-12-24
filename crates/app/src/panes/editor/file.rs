@@ -407,7 +407,7 @@ impl TextFile {
     }
 
     /// Marks what changed since the last commit.
-    fn refresh_changes(&mut self, cx: &mut App) {
+    pub fn refresh_changes(&mut self, cx: &mut App) {
         let path = self.intelligence.path.clone();
         let found = cx.background_spawn(async move { changes(&path) });
         let (editor, marks) = (self.editor.downgrade(), self.changes.clone());

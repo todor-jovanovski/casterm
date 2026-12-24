@@ -31,7 +31,7 @@ use crate::window::config::Config;
 use crate::window::hub::{Hub, HubEvent, ServerState, request, state};
 use crate::window::island::ask_which;
 use crate::window::text_scale::TextScale;
-use crate::window::theme::ActiveTones;
+use crate::window::theme::{self, ActiveTones};
 use crate::window::windows;
 
 pub struct EditorPane {
@@ -47,7 +47,7 @@ pub struct EditorPane {
     /// The lines that were in view when the user stepped back.
     picture: Option<Rc<Picture>>,
     _location: Task<()>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 /// What an editor has open, as it leaves it to the next one of its pane.
@@ -87,6 +87,9 @@ impl EditorPane {
             cx.subscribe_in(&Hub::of(cx), window, Self::told),
             cx.on_focus(&focus, window, |this, window, cx| this.focus_text(window, cx)),
             cx.observe_global::<TextScale>(|_, cx| cx.notify()),
+            theme::on_change(cx, |this, cx| {
+                this.files.iter_mut().filter_map(OpenFile::text_mut).for_each(|text| text.refresh_changes(cx));
+            }),
             // The Dock and a logout end the app without asking the window.
             App::on_app_quit(cx, move |cx| {
                 let _ = handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.save_all(window, cx)));

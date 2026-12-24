@@ -32,7 +32,7 @@ use crate::window::commands::*;
 use crate::window::config::Config;
 use crate::window::hub::{Hub, request, state};
 use crate::window::text_scale::TextScale;
-use crate::window::theme::terminal_colors;
+use crate::window::theme::{self, terminal_colors};
 
 pub struct TerminalView {
     pane: PaneId,
@@ -56,7 +56,7 @@ pub struct TerminalView {
     /// Parts of a row the wheel has turned so far.
     scrolled: f32,
     finding: Option<Finding>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// How long the window reads a program's output before it draws again.
@@ -100,6 +100,12 @@ impl TerminalView {
             cx.observe_global::<Config>(|_, cx| cx.notify()),
             cx.observe_global::<TextScale>(|_, cx| cx.notify()),
             cx.observe(&Hub::of(cx), |view, _, cx| view.look_whether_exited(cx)),
+            theme::on_change(cx, |view, cx| {
+                let colors = terminal_colors(cx).clone();
+                view.with_engine(cx, |engine| {
+                    let _ = engine.set_colors(&colors);
+                });
+            }),
         ];
         Self {
             pane,

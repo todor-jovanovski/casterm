@@ -18,7 +18,7 @@ use crate::window::commands::{AcceptEdit, NextChange, PROPOSAL, PreviousChange, 
 use crate::window::config::Config;
 use crate::window::hub::{ask_for_text, fail, request};
 use crate::window::text_scale::TextScale;
-use crate::window::theme::ActiveTones;
+use crate::window::theme::{self, ActiveTones};
 
 pub struct ProposalPane {
     pane: PaneId,
@@ -30,7 +30,7 @@ pub struct ProposalPane {
     inline: Inline,
     focus: FocusHandle,
     _watch: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 const DISK_SETTLES: Duration = Duration::from_millis(60);
@@ -69,6 +69,7 @@ impl ProposalPane {
                 this.inline.editor.update(cx, |editor, cx| editor.focus(window, cx));
             }),
             cx.observe_global::<TextScale>(|_, cx| cx.notify()),
+            theme::on_change(cx, |this, cx| this.inline.recolor(cx)),
         ];
         let name = path.strip_prefix(root).unwrap_or(&path).display().to_string().into();
         Self { pane, name, text, form, inline, focus, _watch: watch, _subscriptions: subscriptions }

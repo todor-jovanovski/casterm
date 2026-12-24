@@ -81,6 +81,11 @@ impl ActiveTones for App {
     }
 }
 
+/// Does something whenever another theme is put on, for a view that keeps colors.
+pub fn on_change<T: 'static>(cx: &mut Context<T>, act: impl FnMut(&mut T, &mut Context<T>) + 'static) -> Subscription {
+    cx.observe_global::<Tones>(act)
+}
+
 /// The themes there are, the user's before the built-in ones they replace.
 pub fn all(config: &Config) -> Vec<Palette> {
     let mut themes = config.themes.clone();

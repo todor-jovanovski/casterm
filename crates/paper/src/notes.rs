@@ -47,6 +47,8 @@ fn note(path: PathBuf, text: &str, changed: SystemTime) -> Note {
         Some(heading) => (heading.trim_start_matches('#').trim().to_owned(), lines.next().unwrap_or_default()),
         None => (path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), first),
     };
+    // Without the marks for what is bold, code or a link to another note.
+    let excerpt = ["**", "`", "[[", "]]"].iter().fold(excerpt.to_owned(), |text, mark| text.replace(mark, ""));
     Note { path, title, excerpt: excerpt.chars().take(120).collect(), changed }
 }
 

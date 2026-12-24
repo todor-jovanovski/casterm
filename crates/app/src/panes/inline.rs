@@ -75,6 +75,12 @@ impl Inline {
         self.changed(cx);
     }
 
+    /// Colors the lines that are gone anew.
+    pub fn recolor(&mut self, cx: &mut App) {
+        let before = std::mem::take(&mut self.before);
+        self.compare_with(before, cx);
+    }
+
     /// Takes note that the text changed.
     pub fn changed(&mut self, cx: &mut App) {
         let now = self.editor.read(cx).text().to_string();
