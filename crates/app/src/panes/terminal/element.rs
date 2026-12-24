@@ -140,8 +140,8 @@ impl Element for TerminalElement {
     }
 }
 
-/// A terminal drawn small, to see what is in it. Its program keeps its size, and the pointer goes past it. It is a view,
-/// so it is only drawn again as the terminal changes.
+/// A terminal drawn small, to see what is in it. Its program keeps its size, and the pointer goes past it. It is a view
+/// to be cached, so that it is only drawn again as the terminal changes.
 pub struct SmallTerminal {
     terminal: Entity<TerminalView>,
     scale: f32,

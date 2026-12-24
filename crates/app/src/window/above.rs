@@ -398,7 +398,7 @@ impl Workspace {
             let small = self.above.terminals.entry(pane.id);
             let small = small.or_insert_with(|| cx.new(|cx| SmallTerminal::new(view, scale, false, cx))).clone();
             small.update(cx, |small, cx| small.set_scale(scale, cx));
-            return small.into_any_element();
+            return small.cached(StyleRefinement::default().size_full()).into_any_element();
         }
         if let Some(picture) = view.as_ref().and_then(|view| view.as_a::<EditorPane>()?.read(cx).picture(scale)) {
             return picture;

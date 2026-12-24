@@ -83,7 +83,14 @@ impl Find {
                     .children(
                         agent.map(|agent| div().text_color(tones.ink.soft).line_clamp(2).child(agents::words(agent))),
                     )
-                    .child(div().flex_1().min_h_0().mt_1().text_color(tones.plain).child(view.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .mt_1()
+                            .text_color(tones.plain)
+                            .child(view.clone().cached(StyleRefinement::default().size_full())),
+                    )
                     .children(self.asks_yes_or_no(cx).map(|_| {
                         let keys = keys_of(&Answer, cx);
                         h_flex().gap(px(6.0)).text_color(tones.ink.faint).children(keys).child("answers yes from here")
