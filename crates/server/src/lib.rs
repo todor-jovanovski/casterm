@@ -20,6 +20,7 @@ mod reviews;
 mod runs;
 mod socket;
 mod targets;
+mod teaching;
 mod terminals;
 mod waits;
 mod workspace;
@@ -57,6 +58,7 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let (messages, received) = flume::bounded::<Message>(QUEUE);
     paths::write(&paths::home().join("shell/zsh/.zshenv"), include_str!("../shell/zsh/.zshenv"))?;
+    teaching::prepare()?;
     let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load(), listener.try_clone()?)?;
     core.restore(handover);
     if core.config.remote.on {

@@ -19,12 +19,16 @@ const PROTOCOL: &str = "2025-06-18";
 const WAITS: u64 = 50;
 /// What a server that has just become the daemon's version was asked before it did.
 const ASKED_BEFORE: &str = "CASTERM_MCP_ASKED";
-const INSTRUCTIONS: &str = "You run in a pane of Casterm, the terminal the user works in, and these tools are what it \
-    has: a browser, a debugger, the project's runs, terminals, an editor with language servers, a board, notes and a \
-    canvas. The user sees them too, so use them where they would: `browser` to try a web page rather than to guess, \
-    `debug` to see why a test fails or what a value is, `run` for servers that go on, `definition` and `usages` for \
-    what text search misses, `open`, `review` and `draw` to show something. What you open appears beside you and moves \
-    nobody. Panes have ids, which `panes` lists.";
+const INSTRUCTIONS: &str = "\
+You run in a pane of Casterm, the terminal the user works in. These are its tools, and the user sees what you do with \
+them, so prefer them to doing the same out of sight:
+- `browser` to open, try and check web pages, in place of curl or a browser of your own.
+- `debug` to see where a program or a test stops or fails and what its values are, in place of prints, pdb or --inspect. \
+It takes any command, such as `pytest -q` or `npx vitest run cart`.
+- `run` for servers and whatever else goes on, in place of a shell command in the background. `runs` lists them.
+- `definition`, `usages` and `diagnostics` for code, where text search misses or finds too much.
+- `open`, `review`, `draw` and `notify` to show the user something, and `location` for where they are.
+What you open appears beside you and moves nobody. `panes` lists what is open, with the ids others take.";
 
 pub fn serve() -> Result<()> {
     let tools = tools();
@@ -109,7 +113,12 @@ fn tools() -> Vec<Value> {
         if let Some(Value::Array(actions)) = input.as_object_mut()?.remove("oneOf") {
             description.push_str(&join(&mut input, actions)?);
         }
-        Some(json!({ "name": name.replace('-', "_"), "description": description, "inputSchema": input }))
+        let looks = Request::LOOKS.contains(&name.as_str());
+        let mut tool = json!({ "name": name.replace('-', "_"), "description": description, "inputSchema": input });
+        if looks {
+            tool["annotations"] = json!({ "readOnlyHint": true });
+        }
+        Some(tool)
     });
     tools.collect()
 }
@@ -246,6 +255,7 @@ mod tests {
     fn every_tool_says_what_it_does_in_few_words() {
         let tools = tools();
         assert_eq!(tools.len(), Request::TOOLS.len(), "a name in TOOLS is no request");
+        assert!(Request::LOOKS.iter().all(|name| Request::TOOLS.contains(name)), "a name in LOOKS is no tool");
         for tool in &tools {
             assert!(tool["description"].is_string(), "{} has no description", tool["name"]);
         }

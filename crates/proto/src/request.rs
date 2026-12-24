@@ -888,6 +888,22 @@ impl Request {
         Self::NewTab { session: None, name: None, pane: beside, open }
     }
 
+    /// Those of [`Request::TOOLS`] that only look at something, for which agents need not ask the user.
+    pub const LOOKS: &'static [&'static str] = &[
+        "panes",
+        "location",
+        "read",
+        "wait",
+        "definition",
+        "usages",
+        "hover",
+        "diagnostics",
+        "runs",
+        "board",
+        "canvas",
+        "canvas-image",
+    ];
+
     /// The requests agents get as MCP tools: what they cannot do better with a file or a shell command.
     pub const TOOLS: &'static [&'static str] = &[
         "panes",

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds dist/Casterm.app from a release build. `script/bundle --install` puts it in /Applications, with `casterm` in
-# ~/.local/bin, and moves a running daemon to it without ending a program.
+# ~/.local/bin and what agents should know of it in ~/.agents/skills, and moves a running daemon to it without ending a
+# program.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -56,6 +57,7 @@ if [ "${1:-}" = --install ]; then
   cp -R "$APP" /Applications/Casterm.app
   mkdir -p "$HOME/.local/bin"
   ln -sf /Applications/Casterm.app/Contents/MacOS/casterm "$HOME/.local/bin/casterm"
+  "$HOME/.local/bin/casterm" skill --install
   if [ -S "${CASTERM_HOME:-$HOME/.casterm}/casterm.sock" ]; then "$HOME/.local/bin/casterm" upgrade || true; fi
   echo "Installed in /Applications"
 else

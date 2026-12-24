@@ -91,7 +91,9 @@ impl Core {
         for variable in MISLEADING {
             program.env_remove(variable);
         }
+        let (plugins, folders) = crate::teaching::plugins();
         program
+            .env(plugins, folders)
             .env("PATH", path)
             .env("TERM", "xterm-256color")
             .env("COLORTERM", "truecolor")

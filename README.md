@@ -20,8 +20,9 @@ It runs any agent CLI, shows which of them work and which wait for you, and work
 - **An editor** that saves on its own and works on a file together with your agents, with 25 language servers, which it finds or offers to install, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
 - **Git** like a desktop client: stage by file, hunk or line, and the history as a graph.
 - **Reviews** of what an agent changed, in one scroll: revert any change, line or file, and put it back. Agents can also ask before an edit, which you change where it stands before you accept it.
-- **A browser** agents can read and click in, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.
+- **A browser** agents use as you do, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.
 - **Run and debug** what the project says it can run: npm, Cargo, .NET, Go, Python, Make, just and Compose.
+- **Every tool is your agents' too.** They click through your app in the browser pane, stop a failing test in the debugger and look at its values, start servers and answer other terminals, with nothing to set up. You see all of it beside them, and it never takes your keyboard.
 - **Your phone** as a remote: read, answer and start agents.
 
 ## Install
@@ -30,7 +31,7 @@ You need Rust and Xcode's command line tools.
 
 ```sh
 ./script/setup             # once: fetches Zig for the terminal engine
-./script/bundle --install  # builds Casterm.app, installs it and the casterm command
+./script/bundle --install  # builds Casterm.app, installs it, the casterm command and a skill for agents
 ```
 
 ## Keys
@@ -60,10 +61,22 @@ Nothing that runs is closed without a question.
 
 ## For agents
 
-Every command of the window is a command of `casterm`, and a tool of its MCP server.
+Claude Code has Casterm's tools in every pane, without being set up for them.
+Agents that read the skills in `~/.agents/skills`, such as Castro, pi, Codex and Copilot, have them once Casterm is installed, which puts one there.
 
-- `casterm skill --install` teaches agents that read skills, such as Claude Code and Castro.
-- `casterm mcp` is the MCP server, for those that take tools that way: `claude mcp add casterm -- casterm mcp`.
+Every tool is a command of `casterm`, a tool of its MCP server and a message on its socket, with the same names:
+
+```sh
+casterm browser open localhost:5173      # answers with what is on the page
+casterm browser click e5                 # and then with what changed
+casterm debug start -- pytest -q         # stops where the test fails, with the variables
+casterm run npm:dev                      # a server that goes on beside the others
+casterm help browser                     # everything it can do
+```
+
+- `casterm mcp` is the MCP server, for agents that take it by hand: `codex mcp add casterm -- casterm mcp`.
+- `casterm skill` prints the skill.
+- The socket takes a line of JSON for each request: `{"id":1,"method":"browser","params":{"action":"look"}}`. Its path is in `CASTERM_SOCKET`, and the agent's own pane in `CASTERM_PANE`.
 
 ## Working on it
 

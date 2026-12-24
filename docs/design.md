@@ -48,6 +48,8 @@ Over a web page, which the system draws, it is painted with what lies over the w
 - **Behind a pane that asks** is amber, with a line of it at the edge.
 - **Around your session's sheet in the sidebar** is the light of your pane.
   On a bright ground, where it would not show, it is a shadow.
+- **Around what an agent uses of a page** is the moon's light, as of any agent that works, in a ring that fades within a second.
+  You see where it clicks as you would see someone's hand.
 
 What is in the shade shows less of itself.
 White light hardly shows on a bright ground, so the light look takes more of it, and its shade takes less away, as colors on a bright ground need more.

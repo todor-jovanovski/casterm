@@ -33,7 +33,7 @@ enum Command {
     Mcp,
     /// Prints what agents should know about Casterm.
     Skill {
-        /// Puts it where agents look for skills instead.
+        /// Puts it where agents share their skills instead, for those that take no MCP server from their terminal.
         #[arg(long)]
         install: bool,
     },
@@ -63,12 +63,10 @@ fn skill(install: bool) -> Result<()> {
         println!("{SKILL}");
         return Ok(());
     }
-    // Claude Code's own place, and the one other agents share.
-    for place in [".claude/skills", ".agents/skills"] {
-        let file = paths::user_home().join(place).join("casterm/SKILL.md");
-        paths::write(&file, SKILL)?;
-        println!("{}", paths::short(&file));
-    }
+    // Where agents share theirs. Claude Code, which does not look there, has the MCP server in every pane.
+    let file = paths::user_home().join(".agents/skills/casterm/SKILL.md");
+    paths::write(&file, SKILL)?;
+    println!("{}", paths::short(&file));
     Ok(())
 }
 

@@ -38,7 +38,20 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 - **One enum is the API.**
   `Request` in `crates/proto` is the socket's messages, the command line's commands and the MCP tools; its doc comments are their help.
   A new capability is a variant and its handler.
+  A tool with many actions, as the browser and the debugger are, is one variant with an enum of them, which is a command with subcommands and one MCP tool whose fields lie side by side.
   Agents carry the tools through every session, so their schemas are cut down to what an agent needs, and a test keeps them small.
+- **Agents use what the user has, in view of the user.**
+  An agent's page, program or run is the one in the pane beside it, not one of its own that nobody sees, so the user can follow it and go on with it.
+  An answer says what an action changed, rather than that it was done: the lines of the page that are new, where the program stopped next, what the terminal shows now.
+  So an agent need not ask again after each step, and is told what went wrong without having to think of asking.
+- **An agent learns of the tools from its terminal.**
+  Every pane names a plugin of Casterm's to Claude Code (`CLAUDE_CODE_PLUGIN_DIRS`), which brings the MCP server, whatever account it runs as, and nothing of the user's is written for it.
+  No other agent can be told that way, so those read a skill in `~/.agents/skills`, where they share theirs, and which only installing Casterm writes.
+  Claude Code gets the server rather than the skill because its MCP servers run outside the sandbox its commands may be in, and because pictures come with the answers.
+  A server outlives upgrades of Casterm, so once the daemon speaks another protocol it executes the program that is installed now, with what it was just asked.
+- **What an agent opens moves nobody.**
+  A command whose answer goes to a program rather than to a terminal leaves the focus where it is, and so does every MCP tool.
+  Where a program stops that an agent debugs is shown beside that agent; one the user debugs takes them there, but not out of another session.
 - **⌘ is Casterm's, and every other key goes to what the user types into.**
   A terminal's program gets Tab, Escape and the function keys too; only Ctrl+Tab is Casterm's.
   The kit has Tab move the focus in the whole window, so terminals and the island take it back, and a click in the window's frame leaves the keyboard where it is.
@@ -54,6 +67,19 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 - **A web page has the keys Casterm leaves.**
   The menu bar comes before the page, so it holds only commands that count everywhere.
   Undoing and selecting everything are offered to the page first, since an editor there has its own way with both.
+- **A page takes an agent for the user.**
+  Clicks and keys are the system's own events, given to the web view itself rather than sent through the window, so the user's pointer and keyboard stay where they are, and what only a user may start does start.
+  Scripts could only make events that pages can tell from real ones.
+  What would open a menu or a dialog of the system over the user's window goes by a script instead: lists, files, context menus and what the browser itself drags.
+  WebKit draws no frames for a page nobody sees and lets a page that is clicked take the keyboard, so Casterm uses three of its methods that are not promised to stay (`page.rs`, `input.rs` and `heard.rs` in `panes/browser`); each is asked for first, and without it only that part is lost.
+  An embedded Chromium would offer all of this, and debugging of front ends, but it is another browser to ship and to keep safe.
+- **A page is read as lines.**
+  Each thing on it is a line with its role, name and state under what holds it, as Playwright writes pages for models, and what can be used has a reference that stays with it as long as the page.
+  That is a fraction of the page's HTML, and two readings can be compared line by line, which is how an answer has only what changed.
+- **A project debugs one program.**
+  Agents work in many sessions at once, so one for all of Casterm would have each of them end the others'.
+  Breakpoints are by file and count for every program.
+  Any command starts under the debugger that its first word tells, as tests are what agents debug most.
 - **Answers about code are whole, or say what they wait for.**
   Language servers answer while they load, and then from half a project: that nothing uses a symbol, or that an import is its definition.
   So what agents ask waits until a server has loaded, and an answer that would take too long says what the server is doing instead.
@@ -119,6 +145,13 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | The tabs and the island's room, and the view from above | `top.rs` and `above.rs` in `app/src/window` |
 | Where the sidebars are and how large, and what is in them | `sidebar.rs`, and `sessions.rs` and `files.rs` beside it |
 | What is asked before something closes | `app/src/window/closing.rs`; what counts as running, `Pty::job` in `server/src/pty.rs` |
+| What agents can do with a page | `Browse` in `proto/src/request.rs`, done in `app/src/panes/browser/agent.rs` |
+| How agents read a page and find what is on it | `page.js` beside it; what changed in it, `outline.rs` |
+| What a page asks, wants or tells | `heard.rs` beside it |
+| What agents read of a debugged program | `lang/src/debugger/answers.rs` |
+| Which commands start under a debugger, and how | `lang/src/launch.rs` |
+| What typing, starting and waiting answer | `server/src/waits.rs` |
+| How agents learn of the tools | `server/src/teaching.rs`, `INSTRUCTIONS` in `app/src/mcp.rs` and `app/assets/SKILL.md` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |
 | Saving, and what happens as a file changes on disk | `save` and `follow_disk` in `app/src/panes/editor` |
