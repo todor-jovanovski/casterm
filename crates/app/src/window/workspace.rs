@@ -679,11 +679,9 @@ impl Render for Workspace {
         self.show_browsers(&shown.unwrap_or_default(), cx);
         // While the user steps in, the panes are there already, or keys would have nowhere to go until then. They are seen
         // once the picture of their tab has about their size.
-        let tiles = tab.filter(|_| !self.above.is_open).map(|tab| {
-            let seen = 1.0 - (away / NEARLY_IN).min(1.0);
-            let tiles = self.render_tiles(tab, space_in(self.stage(window)), window, cx);
-            div().absolute().inset_0().opacity(seen).child(tiles)
-        });
+        let seen = 1.0 - (away / NEARLY_IN).min(1.0);
+        let tiles = tab.filter(|_| !self.above.is_open);
+        let tiles = tiles.map(|tab| self.render_tiles(tab, space_in(self.stage(window)), seen, window, cx));
         let above = (!is_in).then(|| self.render_above(away, window, cx));
         if is_in {
             self.above.forget();

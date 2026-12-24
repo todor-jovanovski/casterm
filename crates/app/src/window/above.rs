@@ -372,7 +372,7 @@ impl Workspace {
                     .text_color(tones.cool.text.blend(tones.plain.opacity(lit)))
                     .children(render_header(pane, tab, scale, lit, cx))
                     .child(div().relative().flex_1().min_h_0().child(content));
-                Some(Sheet { frame, corner, lit, around, edge: None }.render(content, cx))
+                Some(Sheet { frame, corner, lit, around, edge: None, is_bare: false }.render(content, cx))
             })
             .collect();
         let whole = onto(space);
@@ -574,6 +574,7 @@ fn render_header(pane: &Pane, tab: &Tab, scale: f32, lit: f32, cx: &App) -> Opti
     let tones = cx.tones();
     let name = pane.agent.as_ref().map_or_else(|| pane.title.clone().into(), agents::name);
     let light = pane.agent.as_ref().and_then(|agent| agents::lamp(agent.state, cx));
+    let icon = pane.agent.is_none().then(|| Icon::new(panes::icon(&pane.content)).size(px(12.0) * scale));
     Some(
         h_flex()
             .flex_none()
@@ -584,6 +585,7 @@ fn render_header(pane: &Pane, tab: &Tab, scale: f32, lit: f32, cx: &App) -> Opti
             .line_height(px(18.0) * scale)
             .text_color(tones.cool.faint.blend(tones.ink.faint.opacity(lit)))
             .children(light.map(|lamp| div().flex_none().size(px(8.0) * scale).rounded_full().bg(lamp.light)))
+            .children(icon)
             .child(div().flex_none().text_color(tones.cool.text.blend(tones.ink.text.opacity(lit))).child(name))
             .children(pane.agent.as_ref().map(|agent| div().truncate().child(agents::words(agent)))),
     )

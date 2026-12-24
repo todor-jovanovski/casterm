@@ -61,20 +61,23 @@ pub struct Sheet {
     pub around: Vec<BoxShadow>,
     /// A line of light in it.
     pub edge: Option<BoxShadow>,
+    /// Whether it is only its content, as something with the same surface is behind it.
+    pub is_bare: bool,
 }
 
 impl Sheet {
     pub fn render(self, content: impl IntoElement, cx: &App) -> Div {
-        let Self { frame, corner, lit, around, edge } = self;
+        let Self { frame, corner, lit, around, edge, is_bare } = self;
         let tones = cx.tones();
         let layer = || div().absolute().inset_0().rounded(corner);
         let surface = |fall: Fall<Hsla>, brink: f32| layer().bg(fall.paint()).shadow(vec![light::brink(brink)]);
         let (shade, light) = if tones.dark { (0.045, 0.13) } else { (0.4, 0.4) };
         placed(frame)
             .rounded(corner)
-            .shadow(around)
-            .child(surface(tones.shade, shade))
-            .child(surface(tones.lit, light).opacity(lit))
+            .when(!is_bare, |sheet| {
+                let lit = surface(tones.lit, light).opacity(lit);
+                sheet.shadow(around).child(surface(tones.shade, shade)).child(lit)
+            })
             .children(edge.map(|edge| layer().shadow(vec![edge])))
             .child(layer().overflow_hidden().child(content))
     }
@@ -90,10 +93,12 @@ struct Tile {
 }
 
 impl Workspace {
+    /// Draws a tab's panes, `seen` as far as they have taken the place of its picture from above.
     pub fn render_tiles(
         &mut self,
         tab: &Tab,
         space: Bounds<Pixels>,
+        seen: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -120,7 +125,7 @@ impl Workspace {
         let pool = glide(("pool", tab.id), place(tab.active_pane), None, shine, window, cx);
         let light = motion::rise("light", motion::DAWN, window, cx);
         let tiles: Vec<_> =
-            tiles.into_iter().filter_map(|tile| self.render_tile(tile, tab, follows, window, cx)).collect();
+            tiles.into_iter().filter_map(|tile| self.render_tile(tile, tab, follows, seen, window, cx)).collect();
         let gaps = places.gaps.iter().filter(|_| tab.zoomed.is_none()).map(|gap| render_gap(tab.id, gap, cx));
         let gaps: Vec<_> = gaps.collect();
         let drop = self.drop_side.and_then(|(pane, side)| Some(half(places.place(pane)?, side)));
@@ -130,6 +135,7 @@ impl Workspace {
             .id("tiles")
             .absolute()
             .inset_0()
+            .opacity(seen)
             .on_mouse_move(cx.listener(Self::drag_gap))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resizing(cx)))
             .on_drag_move(cx.listener(Self::drag_pane))
@@ -189,6 +195,7 @@ impl Workspace {
         tile: Tile,
         tab: &Tab,
         follows: bool,
+        seen: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -214,9 +221,12 @@ impl Workspace {
         let tones = *cx.tones();
         let shade = light::in_shade(cx);
         let shows = shade + (1.0 - shade) * lit;
-        if let Some(browser) = view.as_a::<BrowserPane>() {
+        let page = view.as_a::<BrowserPane>();
+        if let Some(browser) = &page {
             browser.update(cx, |browser, cx| browser.dim(shows, cx));
         }
+        // A bright page would turn dark for a moment if a surface came between it and its picture.
+        let is_bare = page.is_some() && seen < 1.0;
         let aside = (frame.center().x - window.viewport_size().width / 2.0) / window.viewport_size().width;
         let mut around = light::shadow_of_lit(aside, lit, cx);
         around.extend(asks.then(|| light::behind_asking(cx)));
@@ -231,7 +241,8 @@ impl Workspace {
             .when(header.is_none() && is_terminal, |it| it.pt(px(8.0)))
             .children(header)
             .child(div().flex_1().min_h_0().child(view.view));
-        let tile = Sheet { frame, corner: CORNER, lit, around, edge }.render(content, cx).id(id).opacity(shown * held);
+        let sheet = Sheet { frame, corner: CORNER, lit, around, edge, is_bare };
+        let tile = sheet.render(content, cx).id(id).opacity(shown * held);
         Some(tile.into_any_element())
     }
 
