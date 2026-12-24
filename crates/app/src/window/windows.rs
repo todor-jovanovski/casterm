@@ -26,8 +26,10 @@ struct Windows {
     open: Vec<Shown>,
     /// The tab and the pane the user was in when the windows last followed them.
     user: Option<(TabId, PaneId)>,
-    /// The folder the app was opened on, until the daemon has it.
+    /// The folder the app was opened on, until the daemon is asked for it.
     folder: Option<PathBuf>,
+    /// Whether the daemon was asked for the first session. Until its state has it, there being none says nothing.
+    awaits_session: bool,
     /// Whether every window that comes back is there, so that none takes the tabs of another.
     are_back: bool,
     /// Where the windows are written down, and how they were the last time.
@@ -347,21 +349,28 @@ pub fn go_to_session(session: SessionId, cx: &mut App) {
 
 /// Opens something for the user and takes them there, which may be in another window.
 pub fn open(wanted: Request, cx: &mut App) {
+    go_to_opened(wanted, cx).detach();
+}
+
+/// Opens something, and says whether that worked once the user is there or was told why they are not.
+fn go_to_opened(wanted: Request, cx: &mut App) -> Task<bool> {
     let opened = ask(wanted, cx);
     cx.spawn(async move |cx| {
         let opened = opened.await;
-        cx.update(|cx| match opened {
-            Ok(opened) => {
-                if let Some(pane) = opened["pane"].as_u64() {
-                    go_to(pane, cx);
-                } else if let Some(session) = opened["session"].as_u64() {
-                    go_to_session(session, cx);
+        cx.update(|cx| {
+            match &opened {
+                Ok(opened) => {
+                    if let Some(pane) = opened["pane"].as_u64() {
+                        go_to(pane, cx);
+                    } else if let Some(session) = opened["session"].as_u64() {
+                        go_to_session(session, cx);
+                    }
                 }
+                Err(error) => fail(error, cx),
             }
-            Err(error) => fail(error, cx),
-        });
+            opened.is_ok()
+        })
     })
-    .detach();
 }
 
 /// Installs something in a tab of its own, where the user sees what that does.
@@ -382,6 +391,8 @@ fn follow(cx: &mut App) {
     let state = state(cx);
     let windows = cx.global_mut::<Windows>();
     windows.settle(&state);
+    windows.awaits_session &= state.sessions.is_empty();
+    let is_empty = state.sessions.is_empty() && !windows.awaits_session;
     let (open, folder) = (windows.open.clone(), windows.folder.take());
 
     for shown in &open {
@@ -393,11 +404,29 @@ fn follow(cx: &mut App) {
     for (_, shown) in open.iter().enumerate().filter(|(index, shown)| is_done(shown) && *index != stays) {
         close(shown.window, cx);
     }
-    if let Some(folder) = folder.or_else(|| state.sessions.is_empty().then(paths::user_home)) {
-        self::open(Request::open_session(folder), cx);
+    if let Some(folder) = folder.or_else(|| is_empty.then(paths::user_home)) {
+        open_first(folder, cx);
     }
     tell_where(cx);
     keep_soon(cx);
+}
+
+/// Opens the session the app starts with, or the user's home when that cannot be.
+fn open_first(folder: PathBuf, cx: &mut App) {
+    cx.global_mut::<Windows>().awaits_session = true;
+    let is_home = folder == paths::user_home();
+    let opened = go_to_opened(Request::open_session(folder), cx);
+    cx.spawn(async move |cx| {
+        if !opened.await {
+            cx.update(|cx| {
+                cx.global_mut::<Windows>().awaits_session = false;
+                if !is_home {
+                    follow(cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// Takes what the user has in a pane alone from the window that had it, for the one that shows it now.
@@ -566,7 +595,7 @@ fn end_daemon(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use casterm_proto::event::Envelope;
@@ -610,7 +639,7 @@ mod tests {
                 state.add_tab(session, None, None, pane).unwrap();
             }
             state.last_id = 1000;
-            let mut desk = Self::open(state, tempfile::tempdir().unwrap());
+            let mut desk = Self::open(state, tempfile::tempdir().unwrap(), None);
             desk.activate(0);
             desk
         }
@@ -620,10 +649,11 @@ mod tests {
             self.cx.quit();
             let mut state = self.state;
             meanwhile(&mut state);
-            Self::open(state, self.folder)
+            Self::open(state, self.folder, None)
         }
 
-        fn open(state: State, folder: tempfile::TempDir) -> Self {
+        /// Opens the app, on a project when one is given.
+        fn open(state: State, folder: tempfile::TempDir, project: Option<PathBuf>) -> Self {
             let cx = TestAppContext::single();
             let file = folder.path().join("windows.json");
             let ((requests, asked), (says, received)) = (flume::unbounded(), flume::unbounded());
@@ -636,9 +666,12 @@ mod tests {
                 Hub::listen(requests, received, cx);
                 theme::apply(&config, None, cx);
                 take_app_commands(cx);
-                start(None, file, cx);
+                start(project, file, cx);
             });
             let mut desk = Self { cx, state, asked, says, folder, state_first: false };
+            desk.tell();
+            desk.cx.run_until_parked();
+            // The daemon may say it again before it hears what the windows want.
             desk.tell();
             desk.settle();
             desk
@@ -659,12 +692,19 @@ mod tests {
                     return;
                 }
                 for Envelope { id, request } in asked {
-                    let result = self.act(request);
+                    let reply = match request {
+                        Request::OpenSession { path, .. } if path == Path::new("/gone") => {
+                            Reply::Error { id, error: "no such folder".into() }
+                        }
+                        request => Reply::Result { id, result: self.act(request) },
+                    };
                     if self.state_first {
                         self.tell();
                     }
-                    self.says.send(FromDaemon::Reply(Reply::Result { id, result })).unwrap();
+                    self.says.send(FromDaemon::Reply(reply)).unwrap();
                 }
+                // An answer comes before the state it is about, and the windows may act on it alone.
+                self.cx.run_until_parked();
                 self.tell();
             }
             panic!("the windows and the daemon never agree where the user is");
@@ -704,7 +744,16 @@ mod tests {
                     let pane = state.panes.get_mut(&pane).unwrap();
                     (pane.content, pane.title) = (content, title);
                 }
-                Request::OpenSession { .. } => panic!("there are sessions already"),
+                Request::OpenSession { path, .. } => {
+                    let (id, pane) = (state.next_id(), state.next_id());
+                    let session =
+                        Session { id, name: "new".into(), root: path, tabs: Vec::new(), active_tab: 0, branch: None };
+                    state.sessions.push(session);
+                    add_pane(state, pane, PaneContent::Debug);
+                    state.add_tab(id, None, None, pane).unwrap();
+                    state.focus(pane).unwrap();
+                    return json!({ "session": id });
+                }
                 _ => {}
             }
             Value::Null
@@ -788,6 +837,19 @@ mod tests {
     fn add_pane(state: &mut State, id: PaneId, content: PaneContent) {
         let pane = Pane { id, content, title: format!("pane {id}"), cwd: "/".into(), agent: None, exited: None };
         state.panes.insert(id, pane);
+    }
+
+    #[test]
+    fn the_app_opens_on_a_project_and_nothing_else() {
+        let desk = Desk::open(State::default(), tempfile::tempdir().unwrap(), Some("/project".into()));
+        let roots: Vec<_> = desk.state.sessions.iter().map(|session| session.root.clone()).collect();
+        assert_eq!(roots, [Path::new("/project")]);
+        let desk = Desk::open(State::default(), tempfile::tempdir().unwrap(), None);
+        assert_eq!(desk.state.sessions.len(), 1);
+        // One that is not there leaves the user at home.
+        let desk = Desk::open(State::default(), tempfile::tempdir().unwrap(), Some("/gone".into()));
+        assert_eq!(desk.state.sessions.len(), 1);
+        assert_ne!(desk.state.sessions[0].root, Path::new("/gone"));
     }
 
     #[test]
