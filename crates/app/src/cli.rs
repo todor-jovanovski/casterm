@@ -1,6 +1,6 @@
 //! The command line: every [`Request`] is a command, beside the few that are not requests.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
@@ -74,6 +74,8 @@ fn skill(install: bool) -> Result<()> {
 
 fn ask(request: Request) -> Result<()> {
     let is_last = request == Request::Shutdown;
+    // Whose answer goes to a program was asked by one, such as an agent, which takes nobody's keyboard or view.
+    let request = if std::io::stdout().is_terminal() { request } else { request.in_background() };
     match Connection::open_or_start(&paths::socket())?.ask(in_this_folder(request)?) {
         Ok(answer) => print(&answer),
         // A daemon that is gone before its answer arrives has ended as well.

@@ -1,11 +1,12 @@
 //! Casterm as an MCP server: the requests in [`Request::TOOLS`] as tools, over standard input and output.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::os::unix::process::CommandExt;
 
 use anyhow::{Context, Result};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use casterm_proto::client::Connection;
-use casterm_proto::event::Envelope;
+use casterm_proto::event::{Envelope, protocol};
 use casterm_proto::{Request, paths};
 use schemars::generate::SchemaSettings;
 use serde_json::{Map, Value, json};
@@ -14,25 +15,48 @@ use crate::cli::as_text;
 
 const PROTOCOL: &str = "2025-06-18";
 
+/// How long a tool may wait without being told, which is less than the minute after which many clients give up.
+const WAITS: u64 = 50;
+/// What a server that has just become the daemon's version was asked before it did.
+const ASKED_BEFORE: &str = "CASTERM_MCP_ASKED";
+const INSTRUCTIONS: &str = "You run in a pane of Casterm, the terminal the user works in, and these tools are what it \
+    has: a browser, a debugger, the project's runs, terminals, an editor with language servers, a board, notes and a \
+    canvas. The user sees them too, so use them where they would: `browser` to try a web page rather than to guess, \
+    `debug` to see why a test fails or what a value is, `run` for servers that go on, `definition` and `usages` for \
+    what text search misses, `open`, `review` and `draw` to show something. What you open appears beside you and moves \
+    nobody. Panes have ids, which `panes` lists.";
+
 pub fn serve() -> Result<()> {
     let tools = tools();
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(message) = serde_json::from_str::<Value>(&line?) else { continue };
+    let before = std::env::var(ASKED_BEFORE).ok();
+    if before.is_some() {
+        write(&mut out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }))?;
+    }
+    let mut asked = BufReader::new(Cursor::new(before.clone().unwrap_or_default()).chain(std::io::stdin()));
+    let mut line = String::new();
+    while asked.read_line(&mut line)? > 0 {
+        let message = serde_json::from_str::<Value>(&line);
+        let line = std::mem::take(&mut line);
+        let Ok(message) = message else { continue };
         // A notification has no id and takes no answer.
         let Some(id) = message.get("id") else { continue };
         let answer = match message["method"].as_str().unwrap_or_default() {
             "initialize" => json!({
                 "protocolVersion": message["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": { "listChanged": true } },
                 "serverInfo": { "name": "casterm", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Casterm is the terminal the user works in. These tools open panes beside you, run \
-                    and debug the project, ask its language servers, and use the board, notes, canvas and browser \
-                    the user sees.",
+                "instructions": INSTRUCTIONS,
             }),
             "ping" => json!({}),
             "tools/list" => json!({ "tools": tools }),
-            "tools/call" => call(&message["params"], &tools),
+            "tools/call" => {
+                // Once is enough: where the program on disk is no newer, this one does what it can.
+                if before.is_none() && !speaks_the_daemons() {
+                    become_the_daemons(&(line + &String::from_utf8_lossy(asked.buffer())))?;
+                }
+                call(&message["params"], &tools)
+            }
             method => {
                 let error = json!({ "code": -32601, "message": format!("no method {method}") });
                 write(&mut out, &json!({ "jsonrpc": "2.0", "id": id, "error": error }))?;
@@ -42,6 +66,20 @@ pub fn serve() -> Result<()> {
         write(&mut out, &json!({ "jsonrpc": "2.0", "id": id, "result": answer }))?;
     }
     Ok(())
+}
+
+/// Whether the daemon is of this version, or cannot be asked.
+fn speaks_the_daemons() -> bool {
+    let own = || Value::from(protocol());
+    let daemons = Connection::open(&paths::socket()).and_then(|mut daemon| daemon.ask(Request::Protocol));
+    daemons.is_ok_and(|daemons| daemons == own())
+}
+
+/// Goes on as the program that is installed now, after an upgrade that this one has outlived, and answers there what was
+/// asked here.
+fn become_the_daemons(asked: &str) -> Result<()> {
+    let mut newer = std::process::Command::new(std::env::current_exe()?);
+    Err(newer.arg("mcp").env(ASKED_BEFORE, asked).exec().into())
 }
 
 fn write(out: &mut impl Write, message: &Value) -> Result<()> {
@@ -130,9 +168,29 @@ fn shorten(schema: &mut Value) {
     if let Some(Value::Array(choices)) = fields.get_mut("enum") {
         choices.retain(|choice| !choice.is_null());
     }
+    // One of some words, each with what it means.
+    let words = fields.get("oneOf").and_then(Value::as_array).map(|choices| {
+        let word =
+            |choice: &Value| Some((choice["const"].as_str()?.to_owned(), choice["description"].as_str()?.to_owned()));
+        choices.iter().map(word).collect::<Option<Vec<_>>>()
+    });
+    if let Some(words) = words.flatten() {
+        let means = words.iter().map(|(word, means)| format!("{word}: {means}")).collect::<Vec<_>>().join(" ");
+        let words: Vec<String> = words.into_iter().map(|(word, _)| word).collect();
+        *fields = Map::from_iter([
+            ("type".into(), "string".into()),
+            ("enum".into(), words.into()),
+            ("description".into(), means.into()),
+        ]);
+    }
     for (name, value) in fields {
         match (name.as_str(), value) {
-            ("properties", Value::Object(properties)) => properties.values_mut().for_each(shorten),
+            ("properties", Value::Object(properties)) => {
+                properties.values_mut().for_each(shorten);
+                if let Some(timeout) = properties.get_mut("timeout") {
+                    timeout["default"] = WAITS.into();
+                }
+            }
             ("oneOf", Value::Array(choices)) => choices.iter_mut().for_each(shorten),
             ("anyOf", Value::Array(choices)) => {
                 choices.retain(|choice| choice["type"] != "null");
@@ -171,10 +229,13 @@ fn ask(params: &Value, tools: &[Value]) -> Result<Value> {
     if let Some(own) = own.filter(|_| !needed && input["properties"].get("pane").is_some()) {
         arguments.entry("pane").or_insert(json!(own));
     }
+    if input["properties"].get("timeout").is_some() {
+        arguments.entry("timeout").or_insert(json!(WAITS));
+    }
     let method = name.replace('_', "-");
     let asked = json!({ "id": 0, "method": method, "params": arguments });
     let request = Envelope::read(&asked.to_string())?.request;
-    Connection::open_or_start(&paths::socket())?.ask(crate::cli::in_this_folder(request)?)
+    Connection::open_or_start(&paths::socket())?.ask(crate::cli::in_this_folder(request)?.in_background())
 }
 
 #[cfg(test)]
