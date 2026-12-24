@@ -272,7 +272,11 @@ impl Core {
     /// Hands what an agent does with a page to the window that draws the browser pane it means: a pane itself, one in its
     /// tab, or one in its session. The user stays where they are, also as the first one opens.
     pub(crate) fn browse(&mut self, pane: Option<PaneId>, dialog: Option<String>, action: Browse, answer: Answer) {
-        let near = pane.filter(|pane| self.state.panes.contains_key(pane)).or_else(|| self.state.focused());
+        // The user's pane is no stand-in for one that is gone.
+        if let Some(gone) = pane.filter(|pane| !self.state.panes.contains_key(pane)) {
+            return drop(answer.send(Err(format!("there is no pane {gone}"))));
+        }
+        let near = pane.or_else(|| self.state.focused());
         let browser = match near.and_then(|near| self.browser_near(near)) {
             Some(browser) => Ok(browser),
             None if matches!(action, Browse::Open { .. }) => {

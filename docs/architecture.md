@@ -76,9 +76,13 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
 - **A page is read as lines.**
   Each thing on it is a line with its role, name and state under what holds it, as Playwright writes pages for models, and what can be used has a reference that stays with it as long as the page.
   That is a fraction of the page's HTML, and two readings can be compared line by line, which is how an answer has only what changed.
+- **Whoever asks a window hears something.**
+  Pages are the window's, so the daemon passes on what is asked of them, and answers itself where no window can: when none is open, when it closes meanwhile, when it takes too long, and when it is still of the version before an upgrade and would not understand.
+  A page asks the user what they caused, though an agent acts at the same time: within some seconds of a click of theirs, no dialog is answered for them.
 - **A project debugs one program.**
   Agents work in many sessions at once, so one for all of Casterm would have each of them end the others'.
   Breakpoints are by file and count for every program.
+  Of two starts the last one counts, also while the first is still being built, and what was debugged in a session ends with it.
   Any command starts under the debugger that its first word tells, as tests are what agents debug most.
 - **Answers about code are whole, or say what they wait for.**
   Language servers answer while they load, and then from half a project: that nothing uses a symbol, or that an import is its definition.

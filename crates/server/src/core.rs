@@ -47,10 +47,16 @@ pub(crate) enum Message {
 pub(crate) struct Subscriber {
     pub id: u64,
     pub events: UnboundedSender<Event>,
-    /// Whether it is a window, which can answer what only a window can.
-    pub window: bool,
+    /// Set for a window, which can answer what only a window can.
+    pub window: Option<Speaks>,
     /// Set for a client that hears only where the user is in the editor beside an agent.
     pub agent: Option<Listener>,
+}
+
+/// Whether a window speaks the daemon's own protocol, which one that was open during an upgrade does not.
+#[derive(Clone, Copy)]
+pub(crate) struct Speaks {
+    pub ours: bool,
 }
 
 pub(crate) struct Listener {
@@ -79,7 +85,8 @@ pub(crate) struct Core {
     pub locations: Locations,
     pub proposals: HashMap<PaneId, Proposal>,
     pub subscribers: Vec<Subscriber>,
-    asked: HashMap<u64, Answer>,
+    /// What a window has been asked, with which one it is.
+    asked: HashMap<u64, (u64, Answer)>,
     last_ask: u64,
     pub last_run: u64,
     /// When to look what changed, and when to save it.
@@ -88,6 +95,8 @@ pub(crate) struct Core {
     pub ended: bool,
 }
 
+/// Longer than anything a window does for an agent takes.
+const WINDOW_ANSWERS_WITHIN: Duration = Duration::from_secs(120);
 /// Changes that come together are told together.
 const TELL_AFTER: Duration = Duration::from_millis(8);
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -154,7 +163,10 @@ impl Core {
             }
             Message::Unsubscribe(id) => {
                 self.subscribers.retain(|subscriber| subscriber.id != id);
-                if !self.subscribers.iter().any(|subscriber| subscriber.window) {
+                for (_, (_, answer)) in self.asked.extract_if(|_, (window, _)| *window == id) {
+                    let _ = answer.send(Err("the Casterm window was closed".into()));
+                }
+                if !self.subscribers.iter().any(|subscriber| subscriber.window.is_some()) {
                     // What only a window knows went with the last one.
                     self.languages.release(None);
                     self.locations = Locations::default();
@@ -214,6 +226,7 @@ impl Core {
     fn tell_state(&mut self) {
         self.tell_at = None;
         if self.told != self.state {
+            self.end_unseen();
             self.told.clone_from(&self.state);
             self.save_at.get_or_insert_with(|| Instant::now() + SAVE_AFTER);
             self.tell(&Event::State(self.state.clone()));
@@ -230,24 +243,37 @@ impl Core {
         self.tell(&Event::Notification { pane, title, body, of_agent: false });
     }
 
-    /// Hands a request to the last window that opened, which answers with [`Request::Answer`].
+    /// Hands a request to the last window that opened, which answers with [`Request::Answer`]. Whoever asks always hears
+    /// something, whatever becomes of the window.
     pub fn ask_window(&mut self, request: Request, answer: Answer) {
         // What is asked may be about a pane that has only just opened.
         self.tell_state();
         self.last_ask += 1;
         let id = self.last_ask;
         let event = Event::Ask { id, request };
-        let asked =
-            self.subscribers.iter().rev().any(|window| window.window && window.events.send(event.clone()).is_ok());
-        if asked {
-            self.asked.insert(id, answer);
-        } else {
-            let _ = answer.send(Err("this needs an open Casterm window".into()));
-        }
+        let mut windows = self.subscribers.iter().rev().filter_map(|it| Some((it, it.window?)));
+        let asked = windows.find(|(window, speaks)| speaks.ours && window.events.send(event.clone()).is_ok());
+        let Some((window, _)) = asked else {
+            let is_old = self.subscribers.iter().any(|subscriber| subscriber.window.is_some());
+            let why = if is_old {
+                "Casterm was upgraded, and its window is still of the version before; ask the user to quit it with ⌘Q, \
+                 which ends no program, and to open it again"
+            } else {
+                "this needs an open Casterm window"
+            };
+            return drop(answer.send(Err(why.into())));
+        };
+        self.asked.insert(id, (window.id, answer));
+        let core = self.messages.clone();
+        self.runtime.spawn(async move {
+            tokio::time::sleep(WINDOW_ANSWERS_WITHIN).await;
+            Self::then(&core, move |core| core.window_answered(id, Err("the Casterm window does not answer".into())))
+                .await
+        });
     }
 
     pub fn window_answered(&mut self, id: u64, result: Result<Value, String>) {
-        if let Some(asked) = self.asked.remove(&id) {
+        if let Some((_, asked)) = self.asked.remove(&id) {
             let _ = asked.send(result);
         }
     }

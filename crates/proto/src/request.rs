@@ -844,6 +844,9 @@ pub enum Request {
         /// An agent's pane, for a client that is to hear nothing but where the user is in the editor beside it.
         #[serde(default)]
         pane: Option<PaneId>,
+        /// The protocol a window speaks. One of another version is asked nothing, as it could not answer.
+        #[serde(default)]
+        protocol: Option<String>,
     },
     /// Turns the connection into a terminal's stream (see [`crate::stream`]).
     #[command(skip)]

@@ -330,7 +330,7 @@ fn connect(to_send: &flume::Receiver<Envelope>, replies: &flume::Sender<FromDaem
                 }
                 let _ = replies.send(FromDaemon::Newer);
             }
-            connection.send(Request::Subscribe { window: true, pane: None })?;
+            connection.send(Request::Subscribe { window: true, pane: None, protocol: Some(protocol()) })?;
             Ok(connection)
         });
         if let Ok(connection) = connection {

@@ -23,7 +23,7 @@ const SCRIPT: &str = include_str!("page.js");
 /// How long a page may take to answer, which is longer than it waits for an element to be ready.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 /// How long a script of the agent's own may wait for something.
-const EVALUATES_WITHIN: Duration = Duration::from_secs(60);
+const EVALUATES_WITHIN: Duration = Duration::from_secs(30);
 const LOADS_WITHIN: Duration = Duration::from_secs(20);
 /// How long a page may take to say what an agent waits for.
 const SAYS_WITHIN: Duration = Duration::from_secs(30);
@@ -37,6 +37,8 @@ const STAYS_AWAKE: Duration = Duration::from_secs(20);
 const WHOLE: usize = 24_000;
 const BESIDE: usize = 10_000;
 const LOGS: usize = 500;
+/// How long after a click of the user's a page may ask them about it.
+const ANSWERS_FOR_A_CLICK: Duration = Duration::from_secs(5);
 /// How wide a picture may be.
 const WIDEST: f64 = 1600.0;
 
@@ -47,6 +49,7 @@ pub struct Agents {
     /// The page as an agent was told of it last, with its title and address.
     known: (String, String),
     acting: Option<Acting>,
+    user_clicked: Option<Instant>,
     /// The requests that began since the last action and are not over.
     requests: HashSet<u64>,
     downloads: bool,
@@ -75,6 +78,17 @@ impl Agents {
     /// Whether an agent acts now, so that what the page does is not the user's doing.
     pub fn is_acting(&self) -> bool {
         self.acting.is_some()
+    }
+
+    /// Whether a dialog is an agent's to answer: that one acts, and the user has not just clicked in the page, as what
+    /// they are asked then is about that.
+    pub fn may_answer(&self) -> bool {
+        self.is_acting() && self.user_clicked.is_none_or(|at| at.elapsed() > ANSWERS_FOR_A_CLICK)
+    }
+
+    /// The user clicked in the page.
+    pub fn user_clicked(&mut self) {
+        self.user_clicked = Some(Instant::now());
     }
 
     /// Whether an agent used the page a moment ago.
@@ -182,8 +196,13 @@ impl BrowserPane {
     ) -> Task<Result<Value, String>> {
         let turn = self.agents.turn.clone();
         cx.spawn(async move |browser, cx| {
-            let _turn = turn.lock().await;
             let mut visit = Visit { browser, cx };
+            visit.with(|browser, cx| browser.wake(cx))?;
+            // Before its turn, as what the page is to say may take another action.
+            if let Browse::Look { until: Some(words), .. } = &action {
+                visit.says(words).await?;
+            }
+            let _turn = turn.lock().await;
             visit.with(|browser, cx| browser.wake(cx))?;
             visit.answer(action, dialog).await
         })
@@ -296,9 +315,7 @@ impl Visit<'_> {
             self.is_there()?;
         }
         match &action {
-            Browse::Look { r#ref, find, until } => {
-                return self.look(r#ref.as_deref(), find.as_deref(), until.as_deref()).await;
-            }
+            Browse::Look { r#ref, find, .. } => return self.look(r#ref.as_deref(), find.as_deref()).await,
             Browse::Screenshot { r#ref } => return self.picture(r#ref.as_deref()).await,
             Browse::Logs => return Ok(json!({ "text": self.with(|browser, _| browser.agents.read_logs())? })),
             _ => {}
@@ -377,7 +394,7 @@ impl Visit<'_> {
                 if let Some(within) = r#ref {
                     self.call(&format!("find({}).focus()", json!(within))).await?;
                 }
-                self.press(key)?;
+                self.press(key).await?;
             }
             Browse::Select { r#ref, options } => {
                 self.call(&format!("choose({}, {})", json!(r#ref), json!(options))).await?;
@@ -427,6 +444,9 @@ impl Visit<'_> {
         if element["type"] == "file" {
             return Err(format!("{reference} takes files; `upload` gives it some"));
         }
+        if element["isChosen"] == true {
+            return Err(format!("{reference} opens a dialog of the system; `type` sets it, such as to 2027-01-31"));
+        }
         self.press_mouse(at, times)?;
         // The page may move as it is pressed, as when a menu closes over it, and then what is there now is clicked.
         self.pause(LOOKS).await;
@@ -446,7 +466,12 @@ impl Visit<'_> {
         })
     }
 
-    fn press(&mut self, key: &str) -> Result<(), String> {
+    async fn press(&mut self, key: &str) -> Result<(), String> {
+        // These open the system's own menu, which stops the whole window until the user closes it.
+        const OPENS: [&str; 4] = ["Space", "ArrowUp", "ArrowDown", "Enter"];
+        if OPENS.iter().any(|it| it.eq_ignore_ascii_case(key)) && self.call("isOnList()").await? == true {
+            return Err("a list has the page's focus; `select` chooses from it".into());
+        }
         // What the menu bar does with these for the user, pages leave to it.
         let edits = match key.to_lowercase().replace("command", "meta").replace("cmd", "meta").as_str() {
             "meta+a" => Some(('a', false, "selectAll")),
@@ -517,20 +542,25 @@ impl Visit<'_> {
         }
     }
 
-    async fn look(&mut self, within: Option<&str>, find: Option<&str>, until: Option<&str>) -> Result<Value, String> {
-        if let Some(words) = until {
-            let deadline = Instant::now() + SAYS_WITHIN;
-            while self.call(&format!("says({})", json!(words))).await? != true {
-                if Instant::now() > deadline {
-                    let seconds = SAYS_WITHIN.as_secs();
-                    return Err(format!(
-                        "the page does not say \"{words}\" after {seconds} s; `look` shows what it does"
-                    ));
-                }
-                self.pause(LOOKS * 4).await;
-                self.loaded().await?;
+    /// Waits until the page says some words.
+    async fn says(&mut self, words: &str) -> Result<(), String> {
+        let deadline = Instant::now() + SAYS_WITHIN;
+        loop {
+            self.loaded().await?;
+            self.is_there()?;
+            // A page that is just being left cannot be asked.
+            if self.call(&format!("says({})", json!(words))).await.is_ok_and(|says| says == true) {
+                return Ok(());
             }
+            if Instant::now() > deadline {
+                let seconds = SAYS_WITHIN.as_secs();
+                return Err(format!("the page does not say \"{words}\" after {seconds} s; `look` shows what it does"));
+            }
+            self.pause(LOOKS * 4).await;
         }
+    }
+
+    async fn look(&mut self, within: Option<&str>, find: Option<&str>) -> Result<Value, String> {
         let seen = self.call(&format!("look({})", json!(within))).await?;
         let page = seen["page"].as_str().unwrap_or_default();
         if within.is_none() {

@@ -311,7 +311,7 @@ globalThis.casterm ??= (() => {
       else if (!covered && !(over && within(over, target))) why = `is covered by ${over ? describe(over) : "nothing one could click"}`;
       else {
         aim(target, box);
-        return { ...box, at: [x, y], tag: element.tagName, type: element.type ?? "", draggable: !!element.closest("[draggable=true]") };
+        return { ...box, at: [x, y], tag: element.tagName, type: element.type ?? "", isChosen: element.tagName === "INPUT" && CHOSEN.has(element.type) && element.type !== "range", draggable: !!element.closest("[draggable=true]") };
       }
       if (performance.now() > until) throw new Error(`${reference} ${why}`);
       before = box;
@@ -424,6 +424,12 @@ globalThis.casterm ??= (() => {
     box: (reference) => {
       find(reference).scrollIntoView({ block: "center", behavior: "instant" });
       return boxOf(find(reference));
+    },
+    /** Whether a list of the browser's own has the focus, in whatever frame. */
+    isOnList: () => {
+      let at = document.activeElement;
+      for (let next = at; next; next = next.shadowRoot?.activeElement ?? (next.tagName === "IFRAME" ? inside(next)?.activeElement : null)) at = next;
+      return at?.tagName === "SELECT";
     },
     /** Where to let go of what is dragged, which is in view already. */
     middle: (reference) => {

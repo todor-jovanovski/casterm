@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use casterm_lang::{Launch, Start, Step};
 use casterm_proto::PaneId;
-use casterm_proto::debugger::Breakpoint;
+use casterm_proto::debugger::{Breakpoint, Program};
 use casterm_proto::request::Debugging;
 use casterm_term::shell_words;
 use serde_json::{Value, json};
@@ -97,6 +97,19 @@ impl Core {
             }
             debugger.rests(&root, GOES_ON_FOR).await;
             debugger.told(&root).await
+        }
+    }
+
+    /// Ends the programs of sessions that are closed, which nobody would see any more.
+    pub(crate) fn end_unseen(&self) {
+        let programs = self.debugger.state().programs;
+        let is_seen = |program: &Program| {
+            let agent = program.agent.is_some_and(|agent| self.state.panes.contains_key(&agent));
+            agent || self.state.sessions.iter().any(|session| program.is_in(&session.root))
+        };
+        for program in programs.into_iter().filter(|program| program.runs && !is_seen(program)) {
+            let debugger = self.debugger.clone();
+            self.runtime.spawn(async move { debugger.end(&program.root).await });
         }
     }
 

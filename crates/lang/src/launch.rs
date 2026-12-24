@@ -224,7 +224,7 @@ impl Launch {
 
 /// What a command writes, or all it said where it fails.
 async fn output(command: &mut Command) -> Result<String> {
-    let done = command.stdin(std::process::Stdio::null()).output().await?;
+    let done = command.stdin(std::process::Stdio::null()).kill_on_drop(true).output().await?;
     if !done.status.success() {
         let said = [done.stderr, done.stdout].concat();
         bail!("the build failed:\n{}", String::from_utf8_lossy(&said).trim());

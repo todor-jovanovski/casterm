@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
-use casterm_proto::event::Envelope;
+use casterm_proto::event::{Envelope, protocol};
 use casterm_proto::request::SnapshotFormat;
 use casterm_proto::stream::Frame;
 use casterm_proto::{PaneId, Reply, Request};
@@ -19,7 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
-use crate::core::{Listener, Message, Subscriber};
+use crate::core::{Listener, Message, Speaks, Subscriber};
 use crate::terminals::Viewer;
 
 static CLIENTS: AtomicU64 = AtomicU64::new(1);
@@ -76,9 +76,10 @@ impl Client {
 
     pub async fn take(&self, Envelope { id, request }: Envelope) -> Result<()> {
         let replies = self.replies.clone();
-        if let Request::Subscribe { window, pane } = request {
+        if let Request::Subscribe { window, pane, protocol: speaks } = request {
             let (events, mut told) = unbounded_channel();
             let agent = pane.map(|pane| Listener { pane, told: None });
+            let window = window.then(|| Speaks { ours: speaks == Some(protocol()) });
             to_core(&self.core, Message::Subscribe(Subscriber { id: self.id, events, window, agent })).await?;
             let _ = replies.send(Reply::Result { id, result: Value::Null });
             tokio::spawn(async move {

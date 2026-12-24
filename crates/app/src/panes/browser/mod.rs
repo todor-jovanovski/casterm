@@ -312,8 +312,11 @@ impl BrowserPane {
             }
             News::Downloads => return self.agents.downloads(true),
             News::Downloaded(file) => return self.downloaded(file, cx),
-            News::Heard(Heard::Asked(dialog)) if self.agents.is_acting() => return self.agents.answer(dialog),
-            News::Heard(Heard::Asked(dialog)) => return ask_user(dialog, shown(&self.url), cx),
+            News::Heard(Heard::Asked(dialog)) if self.agents.may_answer() => return self.agents.answer(dialog),
+            News::Heard(Heard::Asked(dialog)) => {
+                self.agents.happened(format!("The page asks the user \"{}\" and waits for them", dialog.message));
+                return ask_user(dialog, shown(&self.url), cx);
+            }
             News::Heard(Heard::WantedFiles { got }) => return self.agents.wanted_files(got),
             News::Heard(Heard::Requested(id)) => return self.agents.requested(id),
             News::Heard(Heard::Done { id, trouble }) => return self.agents.done(id, trouble),
@@ -439,6 +442,19 @@ impl Render for BrowserPane {
                 self.address.update(cx, |address, cx| address.set_value(shown, window, cx));
             }
         }
+        let browser = cx.weak_entity();
+        // Those of agents never come through the window.
+        let clicks = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() && bounds.contains(&event.position) {
+                        let _ = browser.update(cx, |browser, _| browser.agents.user_clicked());
+                    }
+                });
+            },
+        );
+        let clicks = clicks.absolute().inset_0();
         let touched = self.agents.touched();
         if touched.is_some() {
             window.request_animation_frame();
@@ -504,7 +520,7 @@ impl Render for BrowserPane {
                             None => div().size_full(),
                         };
                         let touched = touched.map(|(at, strength)| deferred(light::touched(at, strength, cx)));
-                        view.relative().child(page).children(touched)
+                        view.relative().child(page).child(clicks).children(touched)
                     }))
                     .into_any_element(),
             })

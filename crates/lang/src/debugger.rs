@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use casterm_proto::PaneId;
 use casterm_proto::debugger::{Breakpoint, DebuggerState, Exceptions, Frame, Program, Variable};
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ pub struct Debugger(Arc<Inner>);
 struct Inner {
     /// Those that go on, by where their projects start.
     sessions: Mutex<HashMap<PathBuf, Arc<Session>>>,
+    /// The last start or end asked for in each project. One before it that is still being built goes no further.
+    turns: watch::Sender<HashMap<PathBuf, u64>>,
     /// What everyone sees.
     state: watch::Sender<DebuggerState>,
     outputs: Mutex<HashMap<PathBuf, Output>>,
@@ -101,7 +103,7 @@ fn go_on(program: &mut Program) {
 impl Default for Debugger {
     fn default() -> Self {
         let (sessions, outputs) = (Mutex::default(), Mutex::default());
-        Self(Arc::new(Inner { sessions, state: watch::Sender::default(), outputs }))
+        Self(Arc::new(Inner { sessions, turns: watch::Sender::default(), state: watch::Sender::default(), outputs }))
     }
 }
 
@@ -146,17 +148,24 @@ impl Debugger {
             let install = adapter.install().unwrap_or_default();
             bail!("the debugger for {} is not installed; install it with: {install}", launch.adapter);
         };
-        self.end(&root).await;
+        let turn = self.take_turn(&root);
+        self.end_session(&root).await;
         lock(&self.0.outputs).insert(root.clone(), Output { written: 0, read: 0, at: Instant::now() });
         self.change(|state| {
             state.programs.retain(|program| program.root != root);
             state.programs.push(Program { root: root.clone(), name, agent, runs: true, ..Program::default() });
         });
-        let started = async {
+        let start = async {
             launch.build(&cwd, |words| self.write(&root, words)).await?;
-            self.launch_adapter(&root, &cwd, launch, adapter, &debugger).await
+            self.launch_adapter(&root, turn, &cwd, launch, adapter, &debugger).await
         };
-        let started = started.await;
+        let mut turns = self.0.turns.subscribe();
+        let started = tokio::select! {
+            started = start => started,
+            _ = turns.wait_for(|turns| turns.get(&root) != Some(&turn)) => {
+                bail!("it was stopped, or started again, before it ran");
+            }
+        };
         if let Err(error) = &started {
             self.write(&root, &format!("{error:#}\n"));
             self.change_program(&root, |program| program.runs = false);
@@ -164,9 +173,23 @@ impl Debugger {
         started
     }
 
+    /// Overtakes whatever is starting in a project.
+    fn take_turn(&self, root: &Path) -> u64 {
+        // Under this lock, so that a session is either there to be ended or is not let in any more.
+        let _sessions = lock(&self.0.sessions);
+        let mut turn = 0;
+        self.0.turns.send_modify(|turns| {
+            let last = turns.entry(root.to_owned()).or_default();
+            *last += 1;
+            turn = *last;
+        });
+        turn
+    }
+
     async fn launch_adapter(
         &self,
         root: &Path,
+        turn: u64,
         cwd: &Path,
         launch: Launch,
         adapter: &Tool,
@@ -203,7 +226,11 @@ impl Debugger {
             }
         };
         let connection = self.listen(&session, ends);
-        lock(&self.0.sessions).insert(root.to_owned(), session.clone());
+        {
+            let mut sessions = lock(&self.0.sessions);
+            ensure!(self.0.turns.borrow().get(root) == Some(&turn), "it was stopped, or started again, before it ran");
+            sessions.insert(root.to_owned(), session.clone());
+        }
         let (debugger, watched) = (self.clone(), session.clone());
         tokio::spawn(async move {
             // The adapter lives as long as its session, and the other way round.
@@ -464,9 +491,16 @@ impl Debugger {
         connection.ask("pause", json!({ "threadId": thread })).await.map(drop)
     }
 
-    /// Ends the program of a project, if it debugs one.
+    /// Ends the program of a project, if it debugs one, also while that is still being built.
     pub async fn end(&self, folder: &Path) {
-        let Ok(session) = self.session(folder) else { return };
+        let Some(root) = self.state().program(folder).map(|program| program.root.clone()) else { return };
+        self.take_turn(&root);
+        self.end_session(&root).await;
+        self.change_program(&root, |program| program.runs = false);
+    }
+
+    async fn end_session(&self, root: &Path) {
+        let Some(session) = lock(&self.0.sessions).get(root).cloned() else { return };
         let first = lock(&session.connections).first().cloned();
         if let Some(connection) = first {
             let end = connection.ask("disconnect", json!({ "terminateDebuggee": true }));
@@ -478,9 +512,8 @@ impl Debugger {
     }
 
     pub async fn end_all(&self) {
-        let roots: Vec<PathBuf> = lock(&self.0.sessions).keys().cloned().collect();
-        for root in roots {
-            self.end(&root).await;
+        for program in self.state().programs {
+            self.end(&program.root).await;
         }
     }
 
