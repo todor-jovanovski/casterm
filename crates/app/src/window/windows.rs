@@ -600,7 +600,7 @@ mod tests {
 
     use casterm_proto::event::Envelope;
     use casterm_proto::{
-        Agent, AgentState, Event, Pane, PaneContent, PaneId, Reply, Request, Session, Side, State, TabId,
+        Agent, AgentState, Ask, Event, Pane, PaneContent, PaneId, Reply, Request, Session, Side, State, TabId,
     };
     use gpui_kit::{AnyWindowHandle, App, Context, Entity, TestAppContext, Window, px, size};
     use serde_json::{Value, json};
@@ -623,6 +623,8 @@ mod tests {
         folder: tempfile::TempDir,
         /// Whether the state goes out before the answer to what changed it, as it may.
         state_first: bool,
+        /// The agents that were answered.
+        replied: Vec<PaneId>,
     }
 
     impl Desk {
@@ -668,7 +670,7 @@ mod tests {
                 take_app_commands(cx);
                 start(project, file, cx);
             });
-            let mut desk = Self { cx, state, asked, says, folder, state_first: false };
+            let mut desk = Self { cx, state, asked, says, folder, state_first: false, replied: Vec::new() };
             desk.tell();
             desk.cx.run_until_parked();
             // The daemon may say it again before it hears what the windows want.
@@ -740,6 +742,12 @@ mod tests {
                     state.remove_tab(tab);
                 }
                 Request::CloseSession { session } => state.remove_session(session),
+                Request::Reply { pane, .. } => {
+                    self.replied.push(pane);
+                    if let Some(agent) = &mut state.panes.get_mut(&pane).unwrap().agent {
+                        agent.ask = None;
+                    }
+                }
                 Request::Shows { pane, content, title } => {
                     let pane = state.panes.get_mut(&pane).unwrap();
                     (pane.content, pane.title) = (content, title);
@@ -996,6 +1004,35 @@ mod tests {
         // Nobody works in this one.
         desk.press("cmd-shift-w");
         assert_eq!(desk.own(0), [21]);
+    }
+
+    #[test]
+    fn a_key_answers_only_what_the_user_can_have_read() {
+        let mut desk = Desk::new();
+        let ask = |question: &str| Agent {
+            name: "claude".into(),
+            state: AgentState::Blocked,
+            message: None,
+            ask: Some(Ask { question: question.into(), detail: None, answers: vec!["Yes".into(), "No".into()] }),
+            progress: None,
+            since: 0,
+            resume: None,
+        };
+        desk.change(|state| {
+            state.panes.get_mut(&120).unwrap().agent = Some(ask("Run it?"));
+            state.panes.get_mut(&210).unwrap().agent = Some(Agent { since: 1, ..ask("Delete it?") });
+        });
+        desk.press("cmd-enter");
+        assert!(desk.replied.is_empty());
+        desk.pass(Duration::from_secs(1));
+        // One that is held, or pressed again at once, does not go on to the next agent.
+        desk.press("cmd-enter cmd-enter cmd-enter");
+        assert_eq!(desk.replied, [120]);
+        desk.press("cmd-enter");
+        assert_eq!(desk.replied, [120]);
+        desk.pass(Duration::from_secs(1));
+        desk.press("cmd-enter");
+        assert_eq!(desk.replied, [120, 210]);
     }
 
     #[test]

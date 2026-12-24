@@ -39,6 +39,8 @@ pub(crate) struct Terminal {
     pub reports: bool,
     /// Whether an agent that worked looked idle at the last check, which one more confirms.
     pub settling: bool,
+    /// When its agent came to ask what it asks now.
+    pub asked_at: Option<Instant>,
 }
 
 pub(crate) struct Viewer {
@@ -82,6 +84,7 @@ impl Terminal {
             command_started: None,
             reports: false,
             settling: false,
+            asked_at: None,
         }
     }
 

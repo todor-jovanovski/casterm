@@ -6,7 +6,7 @@ mod rules;
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use casterm_proto::agent::Report;
 use casterm_proto::{Agent, AgentState, Event, PaneId};
 
@@ -19,6 +19,8 @@ use crate::pty::Running;
 const STATUS_LINES: usize = 24;
 /// An agent that worked is idle once it has looked so for this long, and not between two steps of its work.
 const SETTLED_AFTER: Duration = Duration::from_millis(900);
+/// A question that is there for less than this has been read by nobody.
+const READ_AFTER: Duration = Duration::from_millis(300);
 /// How long a program has for a key before the next one comes.
 const BETWEEN_KEYS: Duration = Duration::from_millis(40);
 
@@ -151,24 +153,37 @@ impl Core {
             return;
         }
         let ask = self.question(id).map(|question| question.ask);
-        if let Some(agent) = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()) {
-            agent.ask = ask;
+        let agent = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut());
+        if let (Some(agent), Some(terminal)) = (agent, self.terminals.get_mut(&id))
+            && agent.ask != ask
+        {
+            (agent.ask, terminal.asked_at) = (ask, Some(Instant::now()));
         }
     }
 
     /// Gives an agent one of the answers it offers, by the keys the user would press. The question must still be the one
-    /// the user saw.
+    /// the user saw, and not one that came as they answered the one before.
     pub(crate) fn reply(&mut self, id: PaneId, answer: usize) -> Result<()> {
+        let now = Instant::now();
         let asked = self.question(id);
-        let agent = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()).context("no agent is there")?;
-        // It is answered once, whatever the agent makes of that.
-        let ask = agent.ask.take().context("the agent asks nothing that can be answered from here")?;
-        let question = asked.filter(|question| question.ask == ask).context("the agent asks something else now")?;
+        let agent = self.state.panes.get(&id).and_then(|pane| pane.agent.as_ref()).context("no agent is there")?;
+        let ask = agent.ask.clone().context("the agent asks nothing that can be answered from here")?;
         ensure!((1..=ask.answers.len()).contains(&answer), "there are the answers 1 to {}", ask.answers.len());
-        let (keys, terminal) = (question.keys_to(answer - 1), self.terminal(id)?);
-        let keys = keys.iter().map(|key| terminal.engine.encode_key(key));
-        let (keys, input) = (keys.collect::<Result<Vec<_>, _>>()?, terminal.pty.input());
-        terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
+        let terminal = self.terminal(id)?;
+        // One from before the daemon was replaced has been there for long.
+        let is_read = terminal.asked_at.is_none_or(|at| now.duration_since(at) >= READ_AFTER);
+        let Some(question) = asked.filter(|question| is_read && question.ask == ask) else {
+            terminal.check_at = Some(now);
+            bail!("the agent asks something else now");
+        };
+        let keys = question.keys_to(answer - 1);
+        let keys = keys.iter().map(|key| terminal.engine.encode_key(key)).collect::<Result<Vec<_>, _>>()?;
+        let input = terminal.pty.input();
+        terminal.check_at = Some(now + SETTLED_AFTER);
+        // It is answered once, whatever the agent makes of that.
+        if let Some(agent) = self.state.panes.get_mut(&id).and_then(|pane| pane.agent.as_mut()) {
+            agent.ask = None;
+        }
         self.changed();
         self.runtime.spawn(async move {
             for key in keys {

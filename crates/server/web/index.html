@@ -122,7 +122,11 @@ function row(pane, detail) {
   const buttons = answers.map((answer, index) => element("button", {
     className: index === 0 && yes ? "yes" : "",
     textContent: answer.split(" · ")[0],
-    onclick: (event) => { event.stopPropagation(); ask("reply", { pane: pane.id, answer: index + 1 }); },
+    onclick: (event) => {
+      event.stopPropagation();
+      // The second tap of a double one may fall on the next question, which nobody has read.
+      if (event.detail < 2) ask("reply", { pane: pane.id, answer: index + 1 });
+    },
   }));
   made.append(element("div", { className: "answers" }, ...buttons));
   return made;

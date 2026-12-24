@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use casterm_proto::request::{Kind, NewAgent as StartAgent, NewReview, Open, Step};
 use casterm_proto::{
@@ -54,11 +54,15 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The tab it showed last in each session.
     been: HashMap<SessionId, TabId>,
+    /// The question a key would answer, and since when that is the one.
+    asked: Option<(PaneId, Ask, Instant)>,
     _subscriptions: [Subscription; 7],
 }
 
 /// How often the window is drawn for what says since when something is so.
 const TIME_SHOWS_EVERY: Duration = Duration::from_secs(30);
+/// A question that is in view for less than this has not been read.
+const READ_AFTER: Duration = Duration::from_millis(500);
 /// How far away the user still is when a tab's own panes begin to take the place of its picture.
 const NEARLY_IN: f32 = 0.012;
 
@@ -106,6 +110,7 @@ impl Workspace {
             focused: None,
             focus,
             been: HashMap::new(),
+            asked: None,
             _subscriptions: subscriptions,
         }
     }
@@ -254,7 +259,17 @@ impl Workspace {
         }
         self.follow_from_above(window, cx);
         self.follow_focus(window, cx);
+        self.follow_asked(&state, cx);
         cx.notify();
+    }
+
+    /// Takes note of the question a key would answer now.
+    fn follow_asked(&mut self, state: &State, cx: &Context<Self>) {
+        let pane = agents::next_to_answer(state, self.pane(cx));
+        let asked = pane.and_then(|pane| Some((pane, agents::ask_of(&state.panes[&pane])?)));
+        if asked != self.asked.as_ref().map(|(pane, ask, _)| (*pane, ask)) {
+            self.asked = asked.map(|(pane, ask)| (pane, ask.clone(), cx.background_executor().now()));
+        }
     }
 
     /// Puts the window's focus where the user is in its tab.
@@ -265,7 +280,10 @@ impl Workspace {
         }
         if let Some(view) = focused.and_then(|pane| self.pane_view(pane, window, cx)) {
             self.focused = focused;
-            view.focus.focus(window, cx);
+            // Whatever has it in the pane keeps it, such as the message of a commit.
+            if !view.focus.contains_focused(window, cx) {
+                view.focus.focus(window, cx);
+            }
         }
     }
 
@@ -427,10 +445,15 @@ impl Workspace {
     }
 
     /// Gives the agent that asks its first answer, if that lets it go on. Any other question is the user's to look at.
-    fn let_go_on(&self, cx: &mut Context<Self>) {
-        let state = state(cx);
-        let Some(pane) = agents::next_to_answer(&state, self.pane(cx)) else { return };
-        if agents::ask_of(&state.panes[&pane]).is_some_and(Ask::is_yes_or_no) {
+    fn let_go_on(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some((pane, ask, since)) = &mut self.asked else { return };
+        // A key that is held, or was meant for the question before, answers nothing.
+        if now.duration_since(std::mem::replace(since, now)) < READ_AFTER {
+            return;
+        }
+        let pane = *pane;
+        if ask.is_yes_or_no() {
             request(Request::Reply { pane, answer: 1 }, cx);
         } else {
             windows::go_to(pane, cx);

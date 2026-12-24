@@ -33,10 +33,13 @@ fn capitalized(words: &str) -> String {
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
 }
 
-/// An agent's own words about its state, or its state in words.
+/// An agent's own words about its state, or what it asks and what that is about, or else its state in words.
 pub fn words(agent: &Agent) -> SharedString {
     if let Some(message) = agent.message.as_ref().filter(|_| agent.state != AgentState::Idle) {
         return capitalized(message).into();
+    }
+    if let Some(Ask { question, detail, .. }) = &agent.ask {
+        return detail.as_ref().map_or_else(|| question.clone(), |detail| format!("{question} {detail}")).into();
     }
     match agent.state {
         AgentState::Idle => "Idle",
@@ -85,9 +88,12 @@ pub fn answers(pane: PaneId, state: &State, offer: Offer, here: Option<PaneId>, 
         let is_lit = index == 0 && ask.is_yes_or_no();
         let button = pill(("answer", index), words.to_owned(), if is_lit { Pill::Lit } else { Pill::Soft });
         let button = if offer == Offer::All { button.large() } else { button };
-        button
-            .keys(keys.clone().filter(|_| is_lit))
-            .on_click(move |_, _, cx| request(Request::Reply { pane, answer: index + 1 }, cx))
+        button.keys(keys.clone().filter(|_| is_lit)).on_click(move |event, _, cx| {
+            // The second click of a double one may fall on the next question, which nobody has read.
+            if event.click_count() < 2 {
+                request(Request::Reply { pane, answer: index + 1 }, cx);
+            }
+        })
     });
     Some(h_flex().flex_none().gap(px(6.0)).children(buttons.collect::<Vec<_>>()))
 }

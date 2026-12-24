@@ -16,6 +16,9 @@ pub struct Question {
 const MARKS: &str = "❯›→▶●◉>";
 /// Lines that belong to an answer, such as what it means, before the next one.
 const LINES_BETWEEN: usize = 4;
+/// Lines below the answers, such as how to choose. An agent that asks does so at the end of its screen, and what has
+/// marks and numbers above that is something it said.
+const LINES_BELOW: usize = 6;
 /// Numbers are single keys.
 const MOST_ANSWERS: usize = 9;
 /// What a question is about takes no more lines than this, or it is something else, such as an edit.
@@ -50,9 +53,15 @@ impl Question {
         let lines: Vec<&str> = screen.lines().map(inside_frame).collect();
         let marked = (0..lines.len()).rev().filter(|at| Line::of(lines[*at]).is_marked);
         let (places, is_numbered, chosen) = marked.filter_map(|at| answers(&lines, at)).next()?;
+        let below = lines[places[places.len() - 1] + 1..].iter().filter(|line| !is_blank(line));
+        if below.count() > LINES_BELOW {
+            return None;
+        }
         let answers: Vec<String> = places.iter().map(|at| Line::of(lines[*at]).words.to_owned()).collect();
         let (question, detail) = asked(&lines[..places[0]]);
-        let ask = Ask { question: question?, detail, answers };
+        // Lines without numbers may be anything, unless something is asked before them.
+        let question = question.filter(|question| is_numbered || question.ends_with(['?', ':']))?;
+        let ask = Ask { question, detail, answers };
         Some(Self { ask, chosen, is_numbered })
     }
 
@@ -218,8 +227,12 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_or_a_list_that_is_cut_off_is_no_question() {
+    fn what_an_agent_said_is_no_question() {
         assert_eq!(Question::read("done\n\n❯ run the tests\n────\n  auto mode on"), None);
         assert_eq!(Question::read("❯ 4. Red\n  5. Blue"), None);
+        // What it did, and a list that has more below it than how to choose.
+        assert_eq!(Question::read("Editing\n\n● Update(src/main.rs)\n  ⎿  Updated"), None);
+        let list = format!("The plan:\n\n● 1. Read\n  2. Write\n{}", "\nand so on".repeat(8));
+        assert_eq!(Question::read(&list), None);
     }
 }
