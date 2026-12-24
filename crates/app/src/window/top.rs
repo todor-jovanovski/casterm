@@ -5,10 +5,11 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use casterm_proto::{Request, State, Tab, TabId};
+use casterm_proto::{Request, State, Tab, TabId, paths};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::spring;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -120,6 +121,7 @@ impl Workspace {
         let here = self.here(&state, cx);
         let open = here.map(|(_, tab)| tab.id);
         let name = here.map(|(session, _)| SharedString::from(session.name.clone())).unwrap_or_default();
+        let folder = here.map(|(session, _)| SharedString::from(paths::short(&session.root))).unwrap_or_default();
         let tabs = here.map(|(session, _)| self.tabs(session, cx)).unwrap_or_default();
         let tabs: Vec<Drawn> = tabs.into_iter().map(|tab| draw(tab, &state, open, window, cx)).collect();
         let all = tabs.iter().map(|tab| tab.width + BETWEEN_TABS).sum::<f32>();
@@ -145,6 +147,11 @@ impl Workspace {
                 .hover(|it| it.bg(ground.hover))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                 .child(Icon::new(IconName::ChevronDown).size(px(12.0)))
+                .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(SeeAll), cx);
+                    cx.stop_propagation();
+                })
         });
         let strip = glide("strip", parts.tabs, window, cx);
         let strip = self.render_strip(tabs, strip, parts.shown, window, cx);
@@ -341,6 +348,7 @@ impl Workspace {
                 )
             })
     }
+
     /// Has a dragged tab follow the pointer while that is among the tabs.
     fn drag_tab(&mut self, event: &DragMoveEvent<DraggedTab>, _: &mut Window, cx: &mut Context<Self>) {
         const NEAR: f32 = 30.0;

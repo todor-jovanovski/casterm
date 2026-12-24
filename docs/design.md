@@ -6,7 +6,8 @@ The pane you are in lies in the light, and the others in the half shadow beside 
 Under an open sky shade is blue and light is warm, and nobody has to be told which is which.
 That alone says which pane has the keyboard, so nothing has a border.
 
-This is what the window is being built to; [What is built](#what-is-built) says how far it is.
+This page says how things look and why.
+How strong, how large and how fast is in the code, each in one place, which [architecture.md](architecture.md#where-to-change-what) finds.
 
 ## What decides
 
@@ -22,12 +23,15 @@ This is what the window is being built to; [What is built](#what-is-built) says 
   It never takes the keyboard, and it never lies over a tab.
 - **Nothing is said twice.**
   While the sidebar is there, agents ask in it, and the island only burns.
+  An editor's bar says where its file is, as the header over it has the name.
 - **Nothing is squeezed.**
   Tabs, and sheets from above, keep a size at which one can tell them apart, and what does not fit is scrolled to.
 - **Step back to see, step in to work.**
   ⌘E shows every session side by side, and glows where someone waits.
 - **Keys never wait for motion.**
   What a key starts is done at once, and what is seen of it comes after.
+- **Nothing is approved unread.**
+  An answer counts only for a question that was there to be read.
 
 ## Light
 
@@ -35,41 +39,40 @@ A light is a shadow with a color.
 The layers are the ground, the sheets, what the island casts on them, and the island, in this order, so that its light falls on the panes.
 Over a web page, which the system draws, it is painted with what lies over the window.
 
-| Light | Shape | Blur, spread | In the dark look | In the light look |
-| --- | --- | --- | --- | --- |
-| From the island | An ellipse of 420 by 90, 96 above the window, thrown 56 down | 43, 24 | 11%; 24% while an agent asks, 18% as one is done, 22% as one fails | 38%, 40%, 40%, 22% |
-| At the island's edge | Its own | 0, 1 | 16%; amber at 35% while an agent asks | 10%, 35% |
-| Around the island while an agent asks | Its own | 18, 1 | 24% | 24% |
-| Around your pane | Its own, with corners of 40 | 40, 14; in the light look 35, 26 | 14% | 50% |
-| Around a pane that asks | Its own | 20, 3 | 31%, and an edge of 34% | The same |
-| Around your row in the sidebar | Its own | 15, 2 | 13% | A shadow instead |
+- **From the island** falls the light of the lamp.
+  It is an ellipse above the window whose shadow is thrown into it, and it turns amber while an agent asks, and to the color of what happened as one is done or fails.
+- **Around your pane** is the widest and softest light, which goes with you from one pane to the next.
+  Your pane is nearest to the lamp and casts a shadow away from it: to the left on the left, to the right on the right.
+- **Behind a pane that asks** is amber, with a line of it at the edge.
+- **Around your row in the sidebar** is the light of your pane.
+  On a bright ground, where it would not show, it is a shadow.
 
-White light hardly shows on a bright ground, so the light look takes more of it.
-GPUI's blur is a standard deviation, half of what CSS calls blur.
-
-Your pane is nearest to the lamp and casts a shadow away from it: to the left on the left, to the right on the right.
-What is in the shade is drawn at 78%, and at 93% in the light look, where colors on a bright ground need more.
+What is in the shade shows less of itself.
+White light hardly shows on a bright ground, so the light look takes more of it, and its shade takes less away, as colors on a bright ground need more.
+Every strength was found by eye, for both looks.
 
 ## Color
 
 At dusk Earth's own shadow rises in the east, slate blue under a band of rose.
 Dusk, the default, takes its colors from there, and Day, the light look, from noon.
 
-A theme is still fourteen colors.
-What the light needs besides them follows from them, mixed in OKLab with the color of a warm lamp, and `theme/palette.rs` says how: the ground is darker than the panes in a dark theme and bluer in a light one, a lit pane is lighter and warmer than one in the shade, and the island is the lightest of the dark surfaces.
+A theme is fourteen colors.
+What the light needs besides them follows from them, mixed in OKLab with the color of a warm lamp: the ground is darker than the panes in a dark theme and bluer in a light one, a lit pane is lighter and warmer than one in the shade, and the island is the lightest of the dark surfaces.
 What an agent does has the theme's yellow, blue, green and red.
-Dusk and Day name what is theirs instead, in `themes.toml`: amber for who asks, moon for who works, dawn for who is done and ember for who failed.
+Dusk and Day name what is theirs instead: amber for who asks, moon for who works, dawn for who is done and ember for who failed.
+
+Amber is kept for who waits for you, so a file that changed is blue.
 
 Text is at least 4.5:1 against what it lies on, and line numbers 3:1.
 A color that falls short is moved away from its ground until it does not, so a theme cannot be hard to read, and a test holds every theme to it.
 
 ## Type and space
 
-- The system's own font at 13, with 16 semibold for a question, so that words stay quiet and the light does the talking.
-- Commit Mono at 12.5 on 20 for terminals and code.
+- The interface has the system's own font, and only a question is larger, so that words stay quiet and the light does the talking.
+- Terminals and code have Commit Mono.
   It lacks a few signs agents write, such as `❯` and `✻`, which come from the font behind it.
-- Panes have corners of 14, the island 17 at rest and 21 when it is open, and rows 10.
-- There are 10 between panes, and the top is 54 high.
+- The larger a thing, the rounder its corners: rows, panes, the island.
+- What is written into lies in a hollow, and what can be picked up lies on the pane.
 
 ## States
 
@@ -78,7 +81,7 @@ Each agent has a light, and how it burns says what its color says.
 | State | Light |
 | --- | --- |
 | Asks | Amber, with a wide glow |
-| Works | Moon, breathing: down to 45% and back in 3.4 s |
+| Works | Moon, breathing |
 | Done, not seen yet | Dawn |
 | Failed | Ember |
 | Idle | A ring, not lit |
@@ -86,13 +89,13 @@ Each agent has a light, and how it burns says what its color says.
 ## The top
 
 From the left: the window's buttons, the sidebar's, the session's name, its tabs, a plus, the room of the island, and three buttons.
-The room takes what is left, and at least 35% of the window, between 150 and 500.
+The room takes what is left, and at least a third of the window.
 So the tabs end where it begins, and the island cannot reach them.
-In a window narrower than 860, or 1060 with the sidebar, only the last of the buttons stays, and with the sidebar the session's name goes too.
+In a narrow window only the last of the buttons stays, and with the sidebar the session's name goes too.
 
 - A tab is its name, and the open one is lit.
   The × is there while the tab is pointed at, in space that is always kept for it, so nothing moves.
-- Tabs that do not fit are scrolled to, and fade over 34 at the end where there are more.
+- Tabs that do not fit are scrolled to, and fade at the end where there are more.
   The open one is always in view, with a little of the one beside it.
 - Closing a tab with an agent at work in it asks first, since the × is one click away and ends the agent.
 - The session's name opens the view from above.
@@ -106,6 +109,8 @@ The first of these that applies is what it shows:
 | --- | --- |
 | ⌘K, ⌘P, ⇧⌘F, ⌘R and whatever else is searched or typed | Find: a box, what it finds in groups, and a look at what is behind the chosen row |
 | ⌘O | The tools, each with its letter |
+| Something has to be known first, such as what becomes of text that cannot be saved | The question, whose first answer Enter takes |
+| The daemon is away | A line for as long as it is |
 | From above | How many sessions there are, and how to move |
 | Something happened | One line for four seconds, with what can be done about it |
 | An agent asks | The question, what it is about, and its answers, for four seconds and while it is pointed at |
@@ -117,8 +122,8 @@ The first of these that applies is what it shows:
 - It is over the middle of the panes.
   More tabs move it aside, as far as the buttons, and its light goes with it.
 - Only what the user opened lies over the tabs, which fade meanwhile.
-- Where its room is below 460, the question goes before the name of who asks.
-  Below 330 it says only what is asked, or how many ask, and its card opens below the bar, over the whole width.
+- In a narrow room the question goes before the name of who asks.
+  In a tight one it says only what is asked, or how many ask, and its card opens below the bar, over the whole width.
 - A pointer that moves over it opens it, and one that rests where it grows does not.
   Where the card opens below the bar, its room still counts as the island, or it would leave the pointer and close again.
 - While something is dragged, the pointer goes through it.
@@ -128,7 +133,7 @@ The first of these that applies is what it shows:
 ## The sidebar
 
 It is not there until ⌘\ or its button calls it, and each window keeps whether it was.
-It is 264 wide and lies on the ground, without a surface of its own.
+It lies on the ground, without a surface of its own.
 The row of the pane the user is in is lit as the pane is; where the pane has no agent, that is its session's name.
 
 - **Sessions**: each with its branch, and its agents below it.
@@ -144,29 +149,22 @@ From above it steps aside, since every session is in view then.
 
 ⌘E steps back until every session is a row, with its tabs side by side, and the tab the user came from shrinks into its place.
 Arrows and the pointer choose, Enter and a click step in, and Escape goes back.
+⌘W closes the chosen tab, and the user stays.
 
 - Below the last session is an empty slot with a plus, titled New session.
-  It asks for a folder in the island, and the new session's window grows out of the slot.
-- A row is up to 190 high and at least 116, below which rows are scrolled.
+  It asks for a folder in the island.
+- Rows are as high as there is room for, down to a size below which they are scrolled.
   Tabs that do not fit are scrolled to within their row, which then says how many it has.
 - Terminals are drawn small, cell by cell, and editors line by line.
   Pages are pictures.
   The other panes show their sign, which says more than they would at that size.
 - Terminals keep their columns and rows: from above nothing asks a program for another size.
+- Stepping in, the light of the whole tab gathers on the pane the user will be in.
+  That pane has the keyboard from the first moment, though it is seen only once its picture has grown to its size.
 
 ## Motion
 
-Things change their shape and place rather than come and go.
-Springs have a response and a damping, as GPUI Kit's `Spring` takes them.
-
-| Spring | Response, damping | For |
-| --- | --- | --- |
-| Morph | 400 ms, 0.78 | The island, when an agent or the pointer moves it |
-| Quick | 210 ms, 0.95 | The island, when a key does |
-| Shine | 380 ms, 1 | The light, as it follows you |
-| Step | 440 ms, 0.95 | Stepping back, and in |
-| Sheet | 320 ms, 0.9 | Panes and the sidebar |
-| Tab | 280 ms, 0.85 | Tabs that make room for each other |
+Things change their shape and place rather than come and go, on springs.
 
 - A pane that goes to another size gives its content the new one at once and moves only its frame, since a program would otherwise draw itself anew on every frame.
 - A motion that runs is left alone unless its goal changes, or it stutters while agents write.
@@ -175,54 +173,33 @@ Springs have a response and a damping, as GPUI Kit's `Spring` takes them.
 - What the user types is there at once.
 - With the system's reduced motion nothing moves, and the lights do not breathe.
 
-## Keys
+## Answers from elsewhere
 
-| Keys | |
-| --- | --- |
-| ⌘E | From above, and back |
-| ⌘\ | The sidebar |
-| ⌘↩ | The first answer to the question in your pane, or else to the one that has waited longest |
-| ⌘J | Go to the agent that waits |
+An agent can be answered from wherever the user is: in the island, in the sidebar, on the phone, and by ⌘↩.
+That gives the first answer to the question in the user's pane, or else to the one that has waited longest.
+It does so where the keys have no meaning yet: they send the selection in an editor and in changes, accept an edit an agent proposes, commit in git, and finish a card on the board.
 
-⌘↩ does so where it has no meaning yet: it sends the selection in an editor and in changes, accepts an edit an agent proposes, commits in git, and finishes a card on the board.
-
-## Questions
-
-To answer from elsewhere, Casterm reads the answers off the screen, where the chosen one has a mark before it, and gives one by the keys the user would press.
-Two buttons are shown only where the first answer agrees and the last refuses.
-Any other question shows its answers in their own words, or is answered in its pane, and ⌘↩ goes there rather than taking the first.
-
-## Where things went
-
-| It was in | It is |
-| --- | --- |
-| Status bar: branch, folder | Beside the session's name in the sidebar and from above; the folder is in the tip of the session's name |
-| Status bar: runs | In ⌘R, which says which of them run |
-| Status bar: debugger | The island tells when it stops, and the debugger's pane has the rest |
-| Status bar: language servers | In the bar of the editor that waits for one; what is missing is offered in the island |
-| Status bar: connection | A line in the island for as long as there is none |
-| Notices | One line in the island |
-| Questions over the window, such as text that cannot be saved | The island |
-| The phone's button | ⌘K and the menu bar |
+- Casterm reads the answers off the screen, where the chosen one has a mark before it, and gives one by the keys the user would press.
+- Two buttons are shown only where the first answer agrees and the last refuses.
+  Any other question shows its answers in their own words, or is answered in its pane, and ⌘↩ goes there rather than taking the first.
+- What the agent wants to do is said with the question, as "Do you want to proceed?" alone says nothing.
+- A question that has only just come cannot be answered yet.
+  Otherwise a key that is held, a double click or a late tap on the phone would approve what the next agent wants, which nobody has read.
 
 ## Cost
 
-Tried in GPUI before anything was built, with made-up terminals, at 1440 by 860 on a screen of twice the density, in a development build on an Apple M3:
+Measured with 40 terminals in four sessions, in a release build at 1440 by 860 on a screen of twice the density, on an Apple M3.
+Each number is the window's thread for one frame.
 
-- A frame took 0.4 ms of the window's thread with three panes, and 2 ms from above with 21 terminals.
-- While stepping back it took 3 to 5 ms in the median, 9 at the 95th percentile, and up to 17 the first time, when letters are made in sizes in between.
-  Letters in sizes 10% apart, rather than in every size, made it about half as long.
-- The lights took the graphics card 2 ms at most.
+| Situation | Median | 95 of 100 below |
+| --- | --- | --- |
+| Three panes, one of which writes without a pause | 1 ms | 2 ms |
+| The light goes from pane to pane | 3 ms | 4 ms |
+| With the sidebar | 3 ms | 5 ms |
+| Find, with a look at a terminal | 4 ms | 6 ms |
+| Stepping back and in | 10 ms | 13 ms |
+| From above | 9 ms | 13 ms |
 
-## What is built
-
-- Color: Dusk and Day, light and shade for every theme, and Commit Mono.
-- Panes in light and shade: `light.rs` has the lights, `places.rs` where panes are, and `motion.rs` how they get there.
-- The top, in `top.rs`, where a test holds tabs to end before the island's room.
-- The island, in `island/`, which has taken over from the status bar, notices and dialogs, with Find and the tools.
-- Questions with answers: `questions.rs` in the daemon reads them, and `Request::Reply` gives one.
-- The sidebar, in `sidebar.rs`.
-- From above, in `above.rs`, for which editors and pages keep a picture of themselves.
-- The panes themselves: no borders, one kind of bar, and git as one list with ticks.
-
-The values above move into the code as it is built, and leave this page.
+- A light that breathes is a picture that the scene itself dims, so an agent at work has nothing laid out or painted anew.
+- Terminals drawn small are views of their own, which are only drawn again as they change.
+- Their letters come in sizes a tenth apart, or each step of a zoom would have to make all of them anew.

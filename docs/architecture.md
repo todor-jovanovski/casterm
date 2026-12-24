@@ -102,7 +102,12 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What the island shows, and when | `Reasons::face` in `app/src/window/island/mod.rs`, and its faces beside it; anything can tell the user something with `Note`, or ask them with `ask_which` |
 | What Find finds, and what is behind it | `items.rs` and `glimpse.rs` in `app/src/window/island/find` |
 | The tools and their letters | `TOOLS` in `app/src/panes/mod.rs` |
-| How things look | `app/src/window/theme`, with the themes in `themes.toml`, and rows and buttons in `app/src/ui.rs`; how they should, and why, [design.md](design.md) |
+| A theme, and what light and shade follow from it | `themes.toml`, `palette.rs` and `mod.rs` in `app/src/window/theme`; how things should look, and why, [design.md](design.md) |
+| How strong and how large each light is | `app/src/window/light.rs`; an agent's light and its words, `agents.rs` beside it |
+| How fast things move | `app/src/window/motion.rs` |
+| Rows, buttons, bars and keys, as they look everywhere | `app/src/ui.rs` |
+| Where panes are in a tab, and how one lies in the light | `places.rs` and `tiles.rs` in `app/src/window` |
+| The tabs and the island's room, the sidebar, and the view from above | `top.rs`, `sidebar.rs` and `above.rs` in `app/src/window` |
 | A language, its server, formatter or debugger | `lang/src/languages.toml` |
 | How files keep their text, and what differs between two texts | `lang/src/text.rs` |
 | Saving, and what happens as a file changes on disk | `save` and `follow_disk` in `app/src/panes/editor` |

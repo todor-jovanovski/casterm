@@ -1,4 +1,4 @@
-//! How things move: they change their shape and place rather than come and go, on the springs of docs/design.md.
+//! How things move: they change their shape and place rather than come and go.
 
 use std::time::Duration;
 

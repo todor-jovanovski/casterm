@@ -5,11 +5,18 @@ Your sessions, tabs and panes live in a daemon, so closing a window ends nothing
 
 It runs any agent CLI, shows which of them work and which wait for you, and works best with [Castro](https://github.com/todor-jovanovski/castro).
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="assets/day.webp">
+  <img src="assets/dusk.webp" alt="An agent at work beside the editor, while another one asks a question at the top of the window, with its answers as buttons">
+</picture>
+
 ## What it does
 
 - **Terminals** on Ghostty's engine: kitty graphics and keyboard, 24-bit color, links to files and pages, search, and jumps between prompts.
 - **Sessions that stay.** Programs keep running without a window, through upgrades, and come back over their screens after a reboot, with agents picking up their conversations.
 - **Agents at a glance.** Claude Code, Codex, Castro, omp, pi, OpenCode, Gemini and more: what each does, and one key (⌘J) to the one that waits for you.
+- **Questions that come to you.** When an agent asks, its question is at the top of the window with its answers, and ⌘↩ gives the first one from wherever you are.
+- **Every session in view.** ⌘E steps back until all of them are side by side, live, with a glow where someone waits.
 - **An editor** that saves on its own and works on a file together with your agents, with 25 language servers, which it finds or offers to install, formatters, go to definition, usages, rename, breakpoints and a Markdown preview.
 - **Git** like a desktop client: stage by file, hunk or line, and the history as a graph.
 - **Reviews** of what an agent changed, in one scroll: revert any change, line or file, and put it back. Agents can also ask before an edit, which you change where it stands before you accept it.
@@ -30,8 +37,9 @@ You need Rust and Xcode's command line tools.
 
 | Keys | |
 | --- | --- |
-| ⌘K | Find anything: commands, sessions, files |
-| ⌘O and a letter | Cast a pane: `g` git, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
+| ⌘K | Find anything: agents, commands, sessions, files |
+| ⌘E, ⌘\ | See every session from above, show the sidebar |
+| ⌘O and a letter | Cast a pane: `g` git, `r` review, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
 | ⌘T, ⌘⇧N, ⌘N | New terminal, new agent, new window |
 | ⌘⌥O | Open a folder as a session |
 | ⌘D, ⌘⇧D, ⌘W | Split right, split down, close |
@@ -57,7 +65,7 @@ Every command of the window is a command of `casterm`, and a tool of its MCP ser
 
 ## Working on it
 
-See [AGENTS.md](AGENTS.md) and [docs/architecture.md](docs/architecture.md).
+See [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md) and, for how it looks and moves, [docs/design.md](docs/design.md).
 
 ## License
 

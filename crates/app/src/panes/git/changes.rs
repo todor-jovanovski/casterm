@@ -277,7 +277,7 @@ impl GitPane {
             .child(
                 div()
                     .rounded(px(10.0))
-                    .bg(cx.tones().hover)
+                    .bg(cx.tones().well)
                     .px(px(3.0))
                     .child(Textarea::new(&self.message).appearance(false)),
             )
