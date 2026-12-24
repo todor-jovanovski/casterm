@@ -53,16 +53,22 @@ pub struct Workspace {
     focus: FocusHandle,
     /// The tab it showed last in each session.
     been: HashMap<SessionId, TabId>,
-    /// Whether the window is drawn again and again, for the lights of agents that work.
-    breathes: bool,
     _subscriptions: [Subscription; 7],
 }
 
-/// How often lights that breathe are drawn: they change too slowly for more to be seen.
-const BREATHES_EVERY: Duration = Duration::from_millis(66);
+/// How often the window is drawn for what says since when something is so.
+const TIME_SHOWS_EVERY: Duration = Duration::from_secs(30);
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            let mut is_there = true;
+            while is_there {
+                cx.background_executor().timer(TIME_SHOWS_EVERY).await;
+                is_there = this.update(cx, |_, cx| cx.notify()).is_ok();
+            }
+        })
+        .detach();
         let (focus, island) = (cx.focus_handle(), cx.new(Island::new));
         let subscriptions = [
             cx.observe(&Hub::of(cx), |_, _, cx| cx.notify()),
@@ -97,7 +103,6 @@ impl Workspace {
             focused: None,
             focus,
             been: HashMap::new(),
-            breathes: false,
             _subscriptions: subscriptions,
         }
     }
@@ -236,9 +241,6 @@ impl Workspace {
             stays
         });
         self.focus_watches.retain(|id, _| state.panes.contains_key(id));
-        if state.is_busy() && !self.breathes && !cx.reduce_motion() {
-            self.breathe(cx);
-        }
         if let Some((session, tab)) = self.here(&state, cx) {
             self.been.insert(session.id, tab.id);
             let title = format!("{} - {}", top::title(tab, &state), session.name);
@@ -268,25 +270,6 @@ impl Workspace {
     pub fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focused = None;
         self.follow_focus(window, cx);
-    }
-
-    /// Draws the window anew while any agent works, and stops with the last one.
-    fn breathe(&mut self, cx: &mut Context<Self>) {
-        self.breathes = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(BREATHES_EVERY).await;
-                let goes_on = this.update(cx, |this, cx| {
-                    this.breathes = state(cx).is_busy();
-                    cx.notify();
-                    this.breathes
-                });
-                if !goes_on.unwrap_or(false) {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     /// Whether the sidebar is beside the panes. From above it steps aside, since every session is in view then.
@@ -667,6 +650,9 @@ impl Render for Workspace {
         let space = Bounds::from_corners(point(left, top::HEIGHT), point(view.width - GAP, view.height - GAP));
         let tiles = tab.filter(|_| is_in).map(|tab| self.render_tiles(tab, space, window, cx));
         let above = (!is_in).then(|| self.render_above(away, window, cx));
+        if is_in {
+            self.above.forget();
+        }
         let sessions = self.above.is_open.then(|| self.sessions(&state, cx).len());
         let sidebar = self.render_sidebar(window, cx);
         let top = self.render_top(window, cx).into_any_element();

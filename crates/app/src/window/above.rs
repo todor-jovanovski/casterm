@@ -36,6 +36,8 @@ pub struct Above {
     aside: HashMap<SessionId, f32>,
     /// Whether they scroll, which nothing glides behind.
     rolls: bool,
+    /// The terminals as they are drawn from here, for as long as the user is here.
+    terminals: HashMap<PaneId, Entity<SmallTerminal>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,7 +133,15 @@ impl Above {
             rolled: 0.0,
             aside: HashMap::new(),
             rolls: false,
+            terminals: HashMap::new(),
         }
+    }
+}
+
+impl Above {
+    /// Lets go of what is only needed while the user is here.
+    pub fn forget(&mut self) {
+        self.terminals.clear();
     }
 }
 
@@ -301,7 +311,7 @@ impl Workspace {
                     let small = self.render_small(&Small { tab, at, scale: slots.scale, lit }, &state, window, cx);
                     // What is scrolled away goes behind the names of the sessions.
                     let clip = Bounds::from_corners(point(px(LEFT - 40.0), px(0.0)), window.viewport_size().into());
-                    others.push(clipped(small.opacity(away), clip));
+                    others.push(clipped(small, clip));
                 }
                 names.push(self.render_name(tab, slot, &state, is_picked, cx).opacity(away));
             }
@@ -317,6 +327,8 @@ impl Workspace {
             .on_key_down(cx.listener(Self::key_above))
             .on_scroll(cx.listener(Self::roll))
             .children(others)
+            // They come out of the ground as it goes off them, which draws none of them again.
+            .child(div().absolute().inset_0().bg(cx.tones().ground.paint()).opacity(1.0 - away))
             .child(new)
             .children(names)
             .children(own);
@@ -383,7 +395,10 @@ impl Workspace {
         // A terminal is shown from its start, though nobody has opened its tab yet. The others only once they were.
         let view = if is_terminal { self.pane_view(pane.id, window, cx) } else { self.known_view(pane.id) };
         if let Some(view) = view.as_ref().and_then(|view| view.as_a::<TerminalView>()) {
-            return SmallTerminal { view, scale, shows_end: false }.into_any_element();
+            let small = self.above.terminals.entry(pane.id);
+            let small = small.or_insert_with(|| cx.new(|cx| SmallTerminal::new(view, scale, false, cx))).clone();
+            small.update(cx, |small, cx| small.set_scale(scale, cx));
+            return small.into_any_element();
         }
         if let Some(picture) = view.as_ref().and_then(|view| view.as_a::<EditorPane>()?.read(cx).picture(scale)) {
             return picture;

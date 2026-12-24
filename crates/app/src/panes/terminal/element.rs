@@ -140,22 +140,36 @@ impl Element for TerminalElement {
     }
 }
 
-/// A terminal drawn small, to see what is in it. Its program keeps its size, and the pointer goes past it.
-#[derive(IntoElement)]
+/// A terminal drawn small, to see what is in it. Its program keeps its size, and the pointer goes past it. It is a view,
+/// so it is only drawn again as the terminal changes.
 pub struct SmallTerminal {
-    pub view: Entity<TerminalView>,
-    pub scale: f32,
-    /// Whether what it wrote last is at the bottom of the space there is, rather than its first row at the top.
-    pub shows_end: bool,
+    terminal: Entity<TerminalView>,
+    scale: f32,
+    /// Whether what was written last is at the bottom of the space there is, rather than the first row at the top.
+    shows_end: bool,
 }
 
-impl RenderOnce for SmallTerminal {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { view, scale, shows_end } = self;
+impl SmallTerminal {
+    pub fn new(terminal: Entity<TerminalView>, scale: f32, shows_end: bool, cx: &mut Context<Self>) -> Self {
+        cx.observe(&terminal, |_, _, cx| cx.notify()).detach();
+        Self { terminal, scale, shows_end }
+    }
+
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if self.scale != scale {
+            self.scale = scale;
+            cx.notify();
+        }
+    }
+}
+
+impl Render for SmallTerminal {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (terminal, scale, shows_end) = (self.terminal.clone(), self.scale, self.shows_end);
         let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
             let metrics = Metrics::now(window, cx).scaled(scale);
             let start = if shows_end {
-                let rows = view.update(cx, |view, _| view.rows_written());
+                let rows = terminal.update(cx, |terminal, _| terminal.rows_written());
                 point(px(0.0), (bounds.size.height - metrics.cell.height * rows as f32).min(px(0.0)))
             } else {
                 point(PADDING.left * scale, PADDING.top * scale)
@@ -163,7 +177,7 @@ impl RenderOnce for SmallTerminal {
             let grid = Bounds { origin: bounds.origin + start, size: bounds.size };
             let at = Place { metrics, plain: plain(window, cx), grid };
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                view.update(cx, |view, cx| view.paint(&at, None, window, cx));
+                terminal.update(cx, |terminal, cx| terminal.paint(&at, None, window, cx));
             });
         };
         canvas(|_, _, _| (), paint).size_full()

@@ -1,8 +1,6 @@
 //! How an agent's state looks, the same wherever it shows: a light, whose color says what its way of burning says again.
 
-use std::f32::consts::TAU;
-use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::Duration;
 
 use casterm_proto::{Agent, AgentState, Ask, Pane, PaneId, Request, State};
 use gpui_kit::component::h_flex;
@@ -10,12 +8,8 @@ use gpui_kit::*;
 
 use super::commands::{Answer, chord_of};
 use super::hub::request;
-use super::light::glow;
 use super::theme::{ActiveTones, Lamp};
 use crate::ui::{Pill, pill};
-
-/// How long a light takes to go down and come back while an agent works.
-const BREATH: f32 = 3.4;
 
 /// The light of a state; none where an agent is idle.
 pub fn lamp(state: AgentState, cx: &App) -> Option<Lamp<Hsla>> {
@@ -99,26 +93,42 @@ pub fn answers(pane: PaneId, state: &State, offer: Offer, here: Option<PaneId>, 
 }
 
 /// A state as a light: one that asks has a wide glow, one that works breathes, and one that is idle is not lit.
+///
+/// It is a picture rather than a shape, since the window's scene can change how bright a picture is on its own. Nothing
+/// is laid out or drawn anew for an agent that works.
 pub fn light(state: AgentState, cx: &App) -> Div {
-    let light = div().flex_none().size(px(8.0)).rounded_full();
+    let light = div().flex_none().relative().size(px(SIZE));
     let Some(lamp) = lamp(state, cx) else {
-        return light.border_1().border_color(cx.tones().cool.faint);
+        return light.rounded_full().border_1().border_color(cx.tones().cool.faint);
     };
-    let around = if state == AgentState::Blocked {
-        glow(lamp.light.opacity(0.46), 5.5, 2.0)
-    } else {
-        glow(lamp.light.opacity(0.48), 4.0, 1.0)
+    let picture = svg().absolute().text_color(lamp.light).size(px(WITH_GLOW)).left(px(BESIDE)).top(px(BESIDE));
+    let picture = match state {
+        AgentState::Blocked => picture.data(ASKS),
+        AgentState::Working if !cx.reduce_motion() => picture.data(LIT).with_timed_transformation(breath()),
+        _ => picture.data(LIT),
     };
-    let burns = if state == AgentState::Working { breath(cx) } else { 1.0 };
-    light.bg(lamp.light).shadow(vec![around]).opacity(burns)
+    light.child(picture)
 }
 
-/// How bright a light is that breathes, which all do as one.
-fn breath(cx: &App) -> f32 {
-    static BEGAN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    if cx.reduce_motion() {
-        return 1.0;
-    }
-    let seconds = BEGAN.elapsed().as_secs_f32() % BREATH;
-    0.725 + 0.275 * (seconds / BREATH * TAU).cos()
+const SIZE: f32 = 8.0;
+/// The picture has room for the glow around the light.
+const WITH_GLOW: f32 = 40.0;
+const BESIDE: f32 = (SIZE - WITH_GLOW) / 2.0;
+
+const LIT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<filter id="glow" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="4"/></filter>
+<circle cx="20" cy="20" r="5" fill-opacity=".48" filter="url(#glow)"/><circle cx="20" cy="20" r="4"/></svg>"#;
+const ASKS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+<filter id="glow" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="5"/></filter>
+<circle cx="20" cy="20" r="6.5" fill-opacity=".6" filter="url(#glow)"/><circle cx="20" cy="20" r="4"/></svg>"#;
+
+/// How a light goes down and comes back while an agent works.
+fn breath() -> TimedTransformation {
+    TimedTransformation::new(Duration::from_millis(1700))
+        .from(Transformation::alpha(1.0))
+        .to(Transformation::alpha(0.45))
+        .with_easing(Easing::EaseInOut)
+        .alternate()
+        // It changes too slowly for more to be seen.
+        .with_max_fps(20.0)
 }

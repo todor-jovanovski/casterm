@@ -20,7 +20,7 @@ use crate::window::theme::ActiveTones;
 
 pub enum Glimpse {
     /// A look of its own at a terminal, which leaves that as it is.
-    Terminal(PaneId, Entity<TerminalView>),
+    Terminal(PaneId, Entity<SmallTerminal>),
     /// Some lines of a file, and which of them is meant.
     File(Vec<SharedString>, Option<usize>),
 }
@@ -39,8 +39,9 @@ impl Glimpse {
     pub fn at(act: &Act, window: &mut Window, cx: &mut Context<Find>) -> Task<Option<Self>> {
         match act {
             Act::Pane(pane) if state(cx).panes.get(pane).is_some_and(|pane| pane.content.kind() == Kind::Terminal) => {
-                let view = cx.new(|cx| TerminalView::new(*pane, window, cx));
-                Task::ready(Some(Self::Terminal(*pane, view)))
+                let terminal = cx.new(|cx| TerminalView::new(*pane, window, cx));
+                let small = cx.new(|cx| SmallTerminal::new(terminal, SCALE, true, cx));
+                Task::ready(Some(Self::Terminal(*pane, small)))
             }
             Act::OpenFile(path, line) => {
                 let (path, line) = (path.clone(), *line);
@@ -82,11 +83,7 @@ impl Find {
                     .children(
                         agent.map(|agent| div().text_color(tones.ink.soft).line_clamp(2).child(agents::words(agent))),
                     )
-                    .child(div().flex_1().min_h_0().mt_1().text_color(tones.plain).child(SmallTerminal {
-                        view: view.clone(),
-                        scale: SCALE,
-                        shows_end: true,
-                    }))
+                    .child(div().flex_1().min_h_0().mt_1().text_color(tones.plain).child(view.clone()))
                     .children(self.asks_yes_or_no(cx).map(|_| {
                         let keys = keys_of(&Answer, cx);
                         h_flex().gap(px(6.0)).text_color(tones.ink.faint).children(keys).child("answers yes from here")
