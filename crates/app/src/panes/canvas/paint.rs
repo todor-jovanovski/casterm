@@ -54,10 +54,13 @@ impl CanvasPane {
         let stroke = ink(element.stroke(), cx).opacity(element.alpha());
         let fill_color = element.fill().and_then(|color| wash(color, cx)).map(|color| color.opacity(element.alpha()));
         let width = px(element.line_width() * self.zoom);
-        let bounds = Bounds::from_corners(
-            self.on_screen(element.x, element.y),
-            self.on_screen(element.right(), element.bottom()),
-        );
+        let bounds_of = |element: &Element| {
+            Bounds::from_corners(
+                self.on_screen(element.x, element.y),
+                self.on_screen(element.right(), element.bottom()),
+            )
+        };
+        let bounds = bounds_of(element);
         let path = |points: &[[f32; 2]]| -> Vec<Point<Pixels>> {
             points.iter().map(|[x, y]| self.on_screen(*x, *y)).collect()
         };
@@ -71,17 +74,15 @@ impl CanvasPane {
             Shape::Ellipse => paint_ellipse(bounds, fill_color, stroke, width, window),
             Shape::Diamond => paint_polygon(&path(&element.path()), fill_color, stroke, width, window),
             Shape::Arrow | Shape::Line | Shape::Freedraw => {
-                paint_line(&path(&element.path()), element.shape == Shape::Freedraw, stroke, width, window);
+                let label = self.scene.label_of(element).map(|label| bounds_of(label).dilate(px(3.0 * self.zoom)));
+                for part in around(path(&element.path()), label) {
+                    paint_line(&part, element.shape == Shape::Freedraw, stroke, width, window);
+                }
                 if let Some(head) = element.arrow_head() {
                     paint_line(&path(&head), false, stroke, width, window);
                 }
             }
-            Shape::Text => {
-                if self.scene.is_on_line(element) {
-                    window.paint_quad(fill(bounds, cx.theme().background));
-                }
-                self.paint_text(element, stroke, window, cx);
-            }
+            Shape::Text => self.paint_text(element, stroke, window, cx),
             Shape::Other => window.paint_quad(outline(bounds, cx.tones().ink.faint, BorderStyle::Dashed)),
         }
     }
@@ -140,6 +141,39 @@ fn paint_ellipse(bounds: Bounds<Pixels>, fill_color: Option<Hsla>, stroke: Hsla,
     paint_polygon(&corners, fill_color, stroke, width, window);
 }
 
+/// The parts of a line that are not behind its label.
+fn around(line: Vec<Point<Pixels>>, label: Option<Bounds<Pixels>>) -> Vec<Vec<Point<Pixels>>> {
+    let Some(label) = label else { return vec![line] };
+    let (mut parts, mut part) = (Vec::new(), line[..1].to_vec());
+    for pair in line.windows(2) {
+        if let Some((enters, leaves)) = crossing(pair[0], pair[1], label) {
+            let at = |share: f32| pair[0] + (pair[1] - pair[0]) * share;
+            part.push(at(enters));
+            parts.push(std::mem::replace(&mut part, vec![at(leaves)]));
+        }
+        part.push(pair[1]);
+    }
+    parts.push(part);
+    parts
+}
+
+/// Where the way between two points goes into a box and leaves it, as shares of its length.
+fn crossing(from: Point<Pixels>, to: Point<Pixels>, inside: Bounds<Pixels>) -> Option<(f32, f32)> {
+    let (mut enters, mut leaves) = (0.0_f32, 1.0_f32);
+    let sides = [(from.x, to.x, inside.left(), inside.right()), (from.y, to.y, inside.top(), inside.bottom())];
+    for (from, to, low, high) in sides {
+        if from == to {
+            if from < low || from > high {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((low - from) / (to - from), (high - from) / (to - from));
+        (enters, leaves) = (enters.max(a.min(b)), leaves.min(a.max(b)));
+    }
+    (enters < leaves).then_some((enters, leaves))
+}
+
 /// Draws a line through points; one drawn by hand is smoothed.
 fn paint_line(points: &[Point<Pixels>], smooth: bool, color: Hsla, width: Pixels, window: &mut Window) {
     let [first, rest @ ..] = points else { return };
@@ -177,4 +211,28 @@ fn wash(color: &str, cx: &App) -> Option<Hsla> {
     let parsed: Hsla = Rgba::try_from(color).ok()?.into();
     (color != "transparent")
         .then(|| if cx.theme().is_dark() { hsla(parsed.h, parsed.s * 0.55, 0.26, 1.0) } else { parsed })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Bounds, Pixels, Point, point, px};
+
+    use super::around;
+
+    #[test]
+    fn a_line_makes_room_for_its_label() {
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let label = Bounds::from_corners(at(25.0, -12.5), at(75.0, 12.5));
+        let parts = |line: Vec<Point<Pixels>>| around(line, Some(label));
+        assert_eq!(
+            parts(vec![at(0.0, 0.0), at(100.0, 0.0)]),
+            [[at(0.0, 0.0), at(25.0, 0.0)], [at(75.0, 0.0), at(100.0, 0.0)]]
+        );
+        // One that goes past it is whole, and so is one that turns beside it.
+        let past = vec![at(0.0, 20.0), at(100.0, 20.0)];
+        assert_eq!(parts(past.clone()), [past]);
+        // One that turns behind it goes on from where it comes out.
+        let turns = parts(vec![at(0.0, 0.0), at(50.0, 0.0), at(50.0, 50.0)]);
+        assert_eq!((turns[0][1], turns.last().unwrap()[0]), (at(25.0, 0.0), at(50.0, 12.5)));
+    }
 }

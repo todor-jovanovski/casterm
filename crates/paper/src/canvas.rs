@@ -291,6 +291,11 @@ impl Scene {
         self.elements.iter().filter(|element| !element.is_deleted)
     }
 
+    /// The text on a line.
+    pub fn label_of(&self, line: &Element) -> Option<&Element> {
+        self.visible().find(|text| text.container_id.as_ref() == Some(&line.id))
+    }
+
     /// Whether an element is the text on a line, which the line makes room for.
     pub fn is_on_line(&self, element: &Element) -> bool {
         element.container_id.as_ref().and_then(|id| self.element(id)).is_some_and(Element::is_line)
