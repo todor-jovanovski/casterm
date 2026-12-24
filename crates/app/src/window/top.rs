@@ -1,5 +1,6 @@
 //! The top: the session's name, its tabs in this window, the room of the island, and what helps to find the way.
 //!
+//! The name is beside the sidebar's button and the tabs are over the panes, so that nobody takes it for one of them.
 //! Tabs keep their size. Those that do not fit are scrolled to, so they end where the island's room begins.
 
 use std::ops::Range;
@@ -41,6 +42,9 @@ const BEFORE_NAME: f32 = 10.0;
 const AFTER_NAME: f32 = 23.0;
 const LONGEST_NAME: f32 = 168.0;
 const BETWEEN_TABS: f32 = 1.0;
+/// What a session's name has around it and behind it, and how far from the tabs it ends at least.
+const AROUND_SESSION: f32 = 34.0;
+const BEFORE_TABS: f32 = 24.0;
 /// Where tabs go on beyond the end of the strip they fade, and the open one keeps away from there.
 const FADES: f32 = 34.0;
 const CLEAR_OF_ENDS: f32 = 44.0;
@@ -76,7 +80,8 @@ pub struct DraggedTab {
 /// The places of what is in the top, from its left end.
 #[derive(Debug, PartialEq)]
 struct Parts {
-    session: Option<f32>,
+    /// How wide the session's name is.
+    session: f32,
     /// Where the tabs are, and how wide the part of them is that shows.
     tabs: f32,
     shown: f32,
@@ -86,19 +91,22 @@ struct Parts {
 }
 
 impl Parts {
-    /// Takes the window's width, where the session's name may begin, how wide that and all tabs are, and whether the
-    /// sidebar is there.
+    /// Takes the window's width, where the session's name begins, how wide that and all tabs are, and whether the sidebar
+    /// is there.
     fn of(width: f32, start: f32, session: f32, tabs: f32, is_beside: bool) -> Self {
         let is_narrow = width < if is_beside { 1060.0 } else { 860.0 };
         let buttons = if is_narrow { 1 } else { BUTTONS };
         let end = width - 14.0 - buttons as f32 * (BUTTON + SPACE);
         let least = (0.35 * width).clamp(150.0, 500.0);
-        let session = (!is_narrow || !is_beside).then_some(session);
-        let after = start + session.map_or(0.0, |session| session + SPACE);
-        let shown = tabs.min(end - least - BUTTON - 2.0 * SPACE - after).max(60.0);
-        let plus = after + shown + SPACE;
+        // Where the panes begin beside the sidebar. The tabs begin there without it too, so calling it moves nothing.
+        let over_panes = f32::from(SIDE) + 15.0;
+        let session = if is_beside || is_narrow { session.min(over_panes - BEFORE_TABS - start) } else { session };
+        let after = start + session + BEFORE_TABS;
+        let tabs_at = if is_narrow && !is_beside { after } else { after.max(over_panes) };
+        let shown = tabs.min(end - least - BUTTON - 2.0 * SPACE - tabs_at).max(60.0);
+        let plus = tabs_at + shown + SPACE;
         let room = plus + BUTTON + SPACE;
-        Self { session: session.map(|_| start), tabs: after, shown, plus, room: (room, end - room), buttons }
+        Self { session, tabs: tabs_at, shown, plus, room: (room, end - room), buttons }
     }
 }
 
@@ -125,34 +133,33 @@ impl Workspace {
         let tabs = here.map(|(session, _)| self.tabs(session, cx)).unwrap_or_default();
         let tabs: Vec<Drawn> = tabs.into_iter().map(|tab| draw(tab, &state, open, window, cx)).collect();
         let all = tabs.iter().map(|tab| tab.width + BETWEEN_TABS).sum::<f32>();
-        let session = f32::from(width_of(name.clone(), FontWeight::SEMIBOLD, window, cx)).ceil() + 34.0;
+        let session = f32::from(width_of(name.clone(), FontWeight::SEMIBOLD, window, cx)).ceil();
+        let session = session.min(LONGEST_NAME) + AROUND_SESSION;
         let first = if window.is_fullscreen() { 14.0 } else { AFTER_WINDOWS_BUTTONS };
-        let start = if self.is_beside() { f32::from(SIDE) + 15.0 } else { first + BUTTON + 2.0 * SPACE };
+        let start = first + BUTTON + 2.0 * SPACE;
         let parts = Parts::of(window.viewport_size().width.into(), start, session, all, self.is_beside());
         self.room = parts.room;
 
         let ground = *cx.tones();
         let glide =
             |id: &'static str, x: f32, window: &mut Window, cx: &mut App| px(spring(id, x, motion::SHEET, window, cx));
-        let session = parts.session.map(|x| {
-            let x = glide("session", x, window, cx);
-            h_flex()
-                .id("session")
-                .absolute()
-                .left(x)
-                .h(TAB)
-                .px_2()
-                .gap(px(5.0))
-                .rounded_lg()
-                .hover(|it| it.bg(ground.hover))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(Icon::new(IconName::ChevronDown).size(px(12.0)))
-                .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(SeeAll), cx);
-                    cx.stop_propagation();
-                })
-        });
+        let session = h_flex()
+            .id("session")
+            .absolute()
+            .left(px(start))
+            .w(px(parts.session))
+            .h(TAB)
+            .px_2()
+            .gap(px(5.0))
+            .rounded_lg()
+            .hover(|it| it.bg(ground.hover))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(Icon::new(IconName::ChevronDown).flex_none().size(px(12.0)))
+            .tooltip(move |window, cx| Tooltip::new(folder.clone()).build(window, cx))
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(SeeAll), cx);
+                cx.stop_propagation();
+            });
         let strip = glide("strip", parts.tabs, window, cx);
         let strip = self.render_strip(tabs, strip, parts.shown, window, cx);
         let plus = glide("plus", parts.plus, window, cx);
@@ -187,8 +194,7 @@ impl Workspace {
             .when(is_above < 1.0, |top| {
                 let sidebar = command_button("sidebar", IconName::PanelLeft, "Sessions and agents", ToggleSidebar);
                 let sidebar = div().absolute().left(px(first)).child(sidebar.size(px(BUTTON)));
-                top.child(sidebar.opacity(1.0 - is_above))
-                    .children(session.map(|session| session.opacity(1.0 - is_above)))
+                top.child(sidebar.opacity(1.0 - is_above)).child(session.opacity(1.0 - is_above))
             })
             .when(covered < 1.0, |top| {
                 let new = command_button("new-tab", IconName::Plus, "New terminal", NewTerminal).size(px(BUTTON));
@@ -462,14 +468,19 @@ fn place_among(others: &[&Drawn], x: f32) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Drawn, Parts, place_among};
+    use super::{
+        AFTER_WINDOWS_BUTTONS, AROUND_SESSION, BEFORE_TABS, BUTTON, Drawn, LONGEST_NAME, Parts, SPACE, place_among,
+    };
+
+    const START: f32 = AFTER_WINDOWS_BUTTONS + BUTTON + 2.0 * SPACE;
+    const LONGEST: f32 = LONGEST_NAME + AROUND_SESSION;
 
     #[test]
     fn tabs_never_reach_the_island() {
         for width in [640.0, 860.0, 1060.0, 1440.0, 2560.0] {
-            for (start, is_beside) in [(125.0, false), (279.0, true)] {
-                for tabs in [0.0, 90.0, 300.0, 5000.0] {
-                    let parts = Parts::of(width, start, 80.0, tabs, is_beside);
+            for is_beside in [false, true] {
+                for (session, tabs) in [(50.0, 0.0), (80.0, 90.0), (120.0, 300.0), (LONGEST, 90.0), (LONGEST, 5000.0)] {
+                    let parts = Parts::of(width, START, session, tabs, is_beside);
                     let (room, wide) = parts.room;
                     assert!(parts.tabs + parts.shown < parts.plus && parts.plus < room, "{width} {parts:?}");
                     assert!(wide >= 150.0, "there is no room in {width}: {parts:?}");
@@ -477,6 +488,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sessions_name_keeps_away_from_the_tabs() {
+        for width in [640.0, 860.0, 1060.0, 1440.0] {
+            for (session, is_beside) in [(50.0, false), (50.0, true), (LONGEST, false), (LONGEST, true)] {
+                let parts = Parts::of(width, START, session, 300.0, is_beside);
+                assert!(START + parts.session + BEFORE_TABS <= parts.tabs, "{width} {parts:?}");
+            }
+        }
+        let tabs = |is_beside| Parts::of(1440.0, START, 80.0, 300.0, is_beside).tabs;
+        assert_eq!(tabs(false), tabs(true), "the sidebar moves the tabs");
     }
 
     #[test]
