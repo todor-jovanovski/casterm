@@ -534,7 +534,7 @@ impl Workspace {
                                 .text_color(ink)
                                 .child("New session"),
                         )
-                        .child("Choose its folder"),
+                        .child("At home or in a folder"),
                 )
                 .child(
                     placed(slot)

@@ -80,7 +80,7 @@ commands! {
     NewWindow "new-window" "New window" None, ["cmd-n"];
     NewTerminal "new-terminal" "New terminal" None, ["cmd-t"];
     NewAgent "new-agent" "New agent" None, ["cmd-shift-n"];
-    OpenFolder "open-folder" "Open folder as a session" None, ["cmd-alt-o"];
+    OpenFolder "open-folder" "New session, or open a folder as one" None, ["cmd-alt-o"];
     SplitRight "split-right" "Split right" None, ["cmd-d"];
     SplitDown "split-down" "Split down" None, ["cmd-shift-d"];
     ClosePane "close-pane" "Close pane" None, ["cmd-w"];

@@ -148,9 +148,29 @@ pub fn places(places: &[Place], group: &'static str, root: &Path) -> Vec<Item> {
     places.iter().map(item).collect()
 }
 
+/// Whether a folder may be a project's. One that has the user's home in it, or is that, is none: it holds all there is,
+/// and the system asks the user before it lets anyone look into some of that.
+pub fn is_project(folder: &Path) -> bool {
+    !paths::user_home().starts_with(folder)
+}
+
+const WITHOUT_PROJECT: &str = "Without a project";
+
+/// The user's home, for who only wants a terminal and has no folder to choose. It comes before the projects.
+pub fn home() -> Item {
+    let act = Act::OpenSession(paths::user_home());
+    Item::new(WITHOUT_PROJECT, IconName::House, "Your home folder", act).detail("~")
+}
+
+/// Whether these are the projects with the home before them, and not the folders of a path.
+pub fn are_projects(items: &[Item]) -> bool {
+    items.first().is_some_and(|item| item.group == WITHOUT_PROJECT)
+}
+
 /// Projects beside those of the open sessions, and those in the usual places for them.
 pub fn projects(open: &State) -> impl FnOnce() -> Vec<Item> + use<> {
-    let beside = open.sessions.iter().filter_map(|session| session.root.parent().map(Path::to_owned));
+    let roots = open.sessions.iter().map(|session| &session.root).filter(|root| is_project(root));
+    let beside = roots.filter_map(|root| root.parent().map(Path::to_owned));
     let usual = ["projects", "Projects", "code", "dev", "src"].map(|name| paths::user_home().join(name));
     let places: Vec<PathBuf> = beside.chain(usual).collect();
     move || {
@@ -186,9 +206,10 @@ pub fn typed_folders(typed: &str) -> Vec<Item> {
         subfolders(within).filter(|folder| name(folder).to_lowercase().starts_with(&start)).collect();
     folders.sort();
     if path.is_dir() {
+        folders.retain(|folder| *folder != path);
         folders.insert(0, path);
     }
-    folders.into_iter().map(folder).collect()
+    folders.into_iter().map(|path| Item { group: "Folders", ..folder(path) }).collect()
 }
 
 fn subfolders(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
@@ -226,4 +247,35 @@ pub fn themes(config: &Config) -> Vec<Item> {
 
 fn name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use casterm_proto::paths;
+
+    use super::{is_project, typed_folders};
+
+    #[test]
+    fn a_typed_path_is_there_once_and_first() {
+        let place = tempfile::tempdir().unwrap();
+        for folder in ["app", "app-Two", "App-one", "other"] {
+            std::fs::create_dir(place.path().join(folder)).unwrap();
+        }
+        let typed = |path: &str| {
+            let found = typed_folders(&format!("{}/{path}", place.path().display()));
+            found.iter().map(|item| item.title.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(typed("app"), ["app", "App-one", "app-Two"]);
+        assert_eq!(typed("ap"), ["App-one", "app", "app-Two"]);
+        assert_eq!(typed("app/"), ["app"]);
+    }
+
+    #[test]
+    fn what_holds_everything_is_no_project() {
+        let home = paths::user_home();
+        assert!(![&home, home.parent().unwrap(), Path::new("/")].into_iter().any(is_project));
+        assert!(is_project(&home.join("projects")) && is_project(Path::new("/elsewhere")));
+    }
 }

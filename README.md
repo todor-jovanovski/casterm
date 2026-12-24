@@ -41,7 +41,7 @@ You need Rust and Xcode's command line tools.
 | ⌘E, ⌘\ | See every session from above, show the sidebar |
 | ⌘O and a letter | Cast a pane: `g` git, `r` review, `f` files, `b` board, `n` notes, `c` canvas, `w` web, `d` debugger |
 | ⌘T, ⌘⇧N, ⌘N | New terminal, new agent, new window |
-| ⌘⌥O | Open a folder as a session |
+| ⌘⌥O | New session, at home or in a folder |
 | ⌘D, ⌘⇧D, ⌘W | Split right, split down, close |
 | ⌘⌥ and arrows | Go to the pane beside |
 | ⌘J | Go to the agent that waits for you |

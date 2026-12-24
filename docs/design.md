@@ -91,8 +91,12 @@ Each agent has a light, and how it burns says what its color says.
 From the left: the window's buttons, the sidebar's, the session's name, its tabs, a plus, the room of the island, and three buttons.
 The room takes what is left, and at least a third of the window.
 So the tabs end where it begins, and the island cannot reach them.
-In a narrow window only the last of the buttons stays, and with the sidebar the session's name goes too.
+In a narrow window only the last of the buttons stays.
 
+- The session's name stays beside the sidebar's button, and the tabs begin where the panes do beside the sidebar.
+  A session and its first tab often have the same name, and next to each other they looked like two tabs.
+  The tabs begin there without the sidebar too, so calling it moves nothing in the top.
+  Only a narrow window has them follow the name, with a space between.
 - A tab is its name, and the open one is lit.
   The × is there while the tab is pointed at, in space that is always kept for it, so nothing moves.
 - Tabs that do not fit are scrolled to, and fade at the end where there are more.
@@ -152,7 +156,8 @@ Arrows and the pointer choose, Enter and a click step in, and Escape goes back.
 ⌘W closes the chosen tab, and the user stays.
 
 - Below the last session is an empty slot with a plus, titled New session.
-  It asks for a folder in the island.
+  Like every way to a new session, it asks where in the island: the first answer is the user's home, which Enter takes, and the others are projects.
+  A folder that is a session already says so, since choosing it goes there.
 - Rows are as high as there is room for, down to a size below which they are scrolled.
   Tabs that do not fit are scrolled to within their row, which then says how many it has.
 - Terminals are drawn small, cell by cell, and editors line by line.

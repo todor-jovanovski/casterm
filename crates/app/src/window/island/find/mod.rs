@@ -173,10 +173,16 @@ impl Find {
                 self.offered = offered.len();
                 let known: Vec<Item> = offered.into_iter().chain(others).collect();
                 self.set_items(known.clone(), cx);
-                self.load_with(cx, move || known.into_iter().chain(items::files(&root)).collect());
+                if items::is_project(&root) {
+                    self.load_with(cx, move || known.into_iter().chain(items::files(&root)).collect());
+                }
             }
             Mode::Files => self.load_with(cx, move || items::files(&root)),
-            Mode::Folders => self.load_with(cx, items::projects(&state)),
+            Mode::Folders => {
+                self.set_items(vec![items::home()], cx);
+                let projects = items::projects(&state);
+                self.load_with(cx, move || std::iter::once(items::home()).chain(projects()).collect());
+            }
             Mode::Themes => self.set_items(items::themes(cx.global::<Config>()), cx),
             Mode::Places { places, title } => self.set_items(items::places(places, title, &root), cx),
             Mode::Runs { .. } => {
@@ -208,6 +214,12 @@ impl Find {
         });
     }
 
+    /// Forgets what is still looked for, or it would take the place of what is shown since.
+    fn stop_loading(&mut self) {
+        self._load = Task::ready(());
+        self.loading = false;
+    }
+
     fn set_items(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
         self.items = Arc::new(items);
         self.filter(cx);
@@ -222,16 +234,18 @@ impl Find {
         self.chosen = 0;
         match self.mode {
             Mode::Lines => self.find_lines(query, cx),
-            Mode::Folders if is_path(&query) => self.set_items(items::typed_folders(&query), cx),
-            Mode::Folders if query.is_empty() => self.load(cx),
+            Mode::Folders if is_path(&query) => {
+                self.stop_loading();
+                self.set_items(items::typed_folders(&query), cx);
+            }
+            Mode::Folders if !items::are_projects(&self.items) => self.load(cx),
             _ => self.filter(cx),
         }
     }
 
     fn find_lines(&mut self, query: String, cx: &mut Context<Self>) {
         if query.chars().count() < 2 {
-            self._load = Task::ready(());
-            self.loading = false;
+            self.stop_loading();
             return self.set_items(Vec::new(), cx);
         }
         let (root, executor) = (self.root.clone(), cx.background_executor().clone());
@@ -421,6 +435,10 @@ impl Find {
             }
         };
         let item = &self.items[self.shown[place]];
+        // Choosing a folder that is a session goes there.
+        let is_session =
+            matches!(&item.act, Act::OpenSession(folder) if state(cx).sessions.iter().any(|it| it.root == *folder));
+        let note = item.note.clone().or_else(|| is_session.then(|| "open".into()));
         let mark = match item.state {
             Some(state) => div().px(px(3.5)).child(agents::light(state, cx)).into_any_element(),
             None => Icon::new(item.icon).size(px(15.0)).into_any_element(),
@@ -453,7 +471,7 @@ impl Find {
                     .child(title),
             )
             .child(div().flex_1().min_w_0().truncate().text_color(tones.ink.faint).child(item.detail.clone()))
-            .children(item.note.clone().map(|note| div().flex_none().text_color(tones.ink.faint).child(note)))
+            .children(note.map(|note| div().flex_none().text_color(tones.ink.faint).child(note)))
             .children(item.chord.as_ref().map(|chord| keys(chord, cx)))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.chosen != place {
@@ -500,7 +518,7 @@ impl Mode {
             Self::Lines => "Find in files, as text or a pattern",
             Self::Places { title, .. } => title,
             Self::Text { title, .. } => title,
-            Self::Folders => "Open a folder as a session: a project's name, or a path",
+            Self::Folders => "New session: a project's name, or a path",
             Self::Runs { debug: false } => "Run",
             Self::Runs { debug: true } => "Debug",
             Self::Themes => "Choose a theme",
