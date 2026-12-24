@@ -280,4 +280,8 @@ mkdir -p $TOOLS/bin && ln -sf $TOOLS/debugpy/bin/debugpy-adapter $TOOLS/bin/"""
 [[adapters]]
 name = "coreclr"
 command = ["netcoredbg", "--interpreter=vscode"]
-install = "echo 'Put netcoredbg from https://github.com/Samsung/netcoredbg/releases on your PATH'"
+install = """
+mkdir -p $TOOLS/bin && cd $TOOLS && \\
+curl -fsSLO https://github.com/Samsung/netcoredbg/releases/latest/download/netcoredbg-osx-arm64.zip && \\
+unzip -qo netcoredbg-osx-arm64.zip -x '__MACOSX/*' && rm netcoredbg-osx-arm64.zip && \\
+printf '#!/bin/sh\\nexec "%s/netcoredbg/netcoredbg" "$@"\\n' $TOOLS > bin/netcoredbg && chmod +x bin/netcoredbg"""

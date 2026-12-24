@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,13 @@ use casterm_proto::PaneId;
 use casterm_proto::debugger::{Breakpoint, DebuggerState, Exceptions, Frame, Program, Variable};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use crate::languages::KNOWN;
-use crate::launch::Launch;
+use crate::launch::{Host, Launch};
 use crate::tools::Tool;
 use crate::wire::{self, Peer, lock};
 
@@ -30,6 +32,8 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(10);
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How long a program may take to end before its adapter is ended with it.
 const ENDS_WITHIN: Duration = Duration::from_secs(1);
+/// How long a command goes on once what it ran has ended, such as to say which tests failed.
+const LAST_WORDS_WITHIN: Duration = Duration::from_secs(15);
 /// What a program wrote last, as much as is kept.
 const OUTPUT: usize = 200_000;
 /// A program has started once it has written nothing for a moment, or after `STARTS_WITHIN` at last.
@@ -90,6 +94,8 @@ struct Connection {
     ready: watch::Sender<bool>,
     /// The filters the adapter has for exceptions.
     filters: Mutex<Vec<String>>,
+    /// Whether the adapter only stops at a breakpoint that is to write something.
+    only_stops: AtomicBool,
     /// The places of breakpoints, by the adapter's numbers for them.
     places: Mutex<HashMap<i64, (PathBuf, u32)>>,
 }
@@ -156,8 +162,9 @@ impl Debugger {
             state.programs.push(Program { root: root.clone(), name, agent, runs: true, ..Program::default() });
         });
         let start = async {
-            launch.build(&cwd, |words| self.write(&root, words)).await?;
-            self.launch_adapter(&root, turn, &cwd, launch, adapter, &debugger).await
+            let host = launch.build(&cwd, |words| self.write(&root, words)).await?;
+            let adapter = Adapter::start(adapter, &debugger, &cwd).await?;
+            self.launch_with(&root, turn, launch.config, host, adapter).await
         };
         let mut turns = self.0.turns.subscribe();
         let started = tokio::select! {
@@ -186,27 +193,15 @@ impl Debugger {
         turn
     }
 
-    async fn launch_adapter(
+    /// Has an adapter that runs debug a program, whose session lasts from now on.
+    async fn launch_with(
         &self,
         root: &Path,
         turn: u64,
-        cwd: &Path,
-        launch: Launch,
-        adapter: &Tool,
-        program: &Path,
+        config: Value,
+        host: Option<Host>,
+        Adapter { mut child, port, ends }: Adapter,
     ) -> Result<()> {
-        let port = adapter.command.iter().any(|it| it.contains("$PORT")).then(free_port).transpose()?;
-        let arguments =
-            adapter.command[1..].iter().map(|it| it.replace("$PORT", &port.unwrap_or_default().to_string()));
-        let mut child = Command::new(program)
-            .args(arguments)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(if port.is_some() { Stdio::null() } else { Stdio::piped() })
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("the debugger does not start")?;
         let session = Arc::new(Session {
             root: root.to_owned(),
             port,
@@ -214,23 +209,13 @@ impl Debugger {
             stopped: Mutex::default(),
             ended: watch::Sender::new(false),
         });
-        let ends = match port {
-            Some(port) => {
-                let (read, write) = reach(port).await?.into_split();
-                wire::connect(read, write)
-            }
-            None => {
-                let pipes = child.stdin.take().zip(child.stdout.take());
-                let (stdin, stdout) = pipes.context("the debugger has no pipes")?;
-                wire::connect(stdout, stdin)
-            }
-        };
         let connection = self.listen(&session, ends);
         {
             let mut sessions = lock(&self.0.sessions);
             ensure!(self.0.turns.borrow().get(root) == Some(&turn), "it was stopped, or started again, before it ran");
             sessions.insert(root.to_owned(), session.clone());
         }
+        let host = host.map(|host| self.hear(root, host));
         let (debugger, watched) = (self.clone(), session.clone());
         tokio::spawn(async move {
             // The adapter lives as long as its session, and the other way round.
@@ -240,9 +225,26 @@ impl Debugger {
                 _ = ended.wait_for(|ended| *ended) => {}
             }
             drop(child);
+            if let Some(mut host) = host {
+                if let Ok(Ok(Some(code))) = tokio::time::timeout(LAST_WORDS_WITHIN, &mut host).await {
+                    debugger.change_program(&watched.root, |it| it.exit_code = Some(code.into()));
+                }
+                host.abort();
+            }
             debugger.over(&watched);
         });
-        self.launch(&connection, launch.config).await
+        self.launch(&connection, config).await
+    }
+
+    /// Writes down what the command says that runs what is debugged, until it ends, with its exit code.
+    fn hear(&self, root: &Path, host: Host) -> JoinHandle<Option<i32>> {
+        let (debugger, root, Host { mut child, mut lines }) = (self.clone(), root.to_owned(), host);
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = lines.next_line().await {
+                debugger.write(&root, &format!("{line}\n"));
+            }
+            child.wait().await.ok()?.code()
+        })
     }
 
     /// Takes a connection to the adapter, whose events change the state.
@@ -252,7 +254,8 @@ impl Debugger {
         (peer, mut received): (Peer, UnboundedReceiver<Value>),
     ) -> Arc<Connection> {
         let ready = watch::Sender::new(false);
-        let connection = Arc::new(Connection { peer, ready, filters: Mutex::default(), places: Mutex::default() });
+        let (filters, only_stops, places) = (Mutex::default(), AtomicBool::default(), Mutex::default());
+        let connection = Arc::new(Connection { peer, ready, filters, only_stops, places });
         lock(&session.connections).push(connection.clone());
         let (debugger, session, listening) = (self.clone(), session.clone(), connection.clone());
         tokio::spawn(async move {
@@ -304,6 +307,7 @@ impl Debugger {
         }
         let filters = abilities["exceptionBreakpointFilters"].as_array().into_iter().flatten();
         *lock(&connection.filters) = filters.filter_map(|it| it["filter"].as_str()).map(str::to_owned).collect();
+        connection.only_stops.store(abilities["supportsLogPoints"] != true, Ordering::Relaxed);
         connection.stop_at(self.state().exceptions).await.ok();
         if abilities["supportsConfigurationDoneRequest"] == true {
             connection.ask("configurationDone", json!({})).await?;
@@ -363,20 +367,28 @@ impl Debugger {
         match message["event"].as_str() {
             Some("initialized") => drop(connection.ready.send_replace(true)),
             Some("output") if body["category"] != "telemetry" => {
-                self.write(&session.root, body["output"].as_str().unwrap_or_default());
+                let words = body["output"].as_str().unwrap_or_default();
+                // netcoredbg says so of every library.
+                if !words.starts_with("You are debugging a Release build of") {
+                    self.write(&session.root, words);
+                }
             }
             Some("stopped") => {
                 let thread = body["threadId"].as_i64().unwrap_or(1);
                 *lock(&session.stopped) = Some((connection.clone(), thread));
                 let says = |what: &str| body[what].as_str().filter(|it| !it.is_empty()).map(str::to_owned);
                 let why = says("description").or_else(|| says("reason")).unwrap_or_else(|| "stopped".into());
-                let is_exception = body["reason"] == "exception";
+                let (is_exception, is_breakpoint) = (body["reason"] == "exception", body["reason"] == "breakpoint");
                 let why = match says("text").filter(|text| is_exception && !why.contains(text)) {
                     Some(text) => format!("{why}: {text}"),
                     None => why,
                 };
                 let (debugger, session) = (self.clone(), session.clone());
-                tokio::spawn(async move { debugger.show_stop(&session, is_exception, why).await });
+                tokio::spawn(async move {
+                    if !(is_breakpoint && debugger.write_instead(&session).await) {
+                        debugger.show_stop(&session, is_exception, why).await;
+                    }
+                });
             }
             Some("continued") => self.goes_on(session),
             Some("exited") => self.change_program(&session.root, |it| it.exit_code = body["exitCode"].as_i64()),
@@ -401,6 +413,34 @@ impl Debugger {
             }
             _ => {}
         }
+    }
+
+    /// Writes what a breakpoint is to write and goes on, for an adapter that only stops there. Says whether it was one.
+    async fn write_instead(&self, session: &Session) -> bool {
+        let Some((connection, thread)) = lock(&session.stopped).clone() else { return false };
+        if !connection.only_stops.load(Ordering::Relaxed) {
+            return false;
+        }
+        let stack = connection.ask("stackTrace", json!({ "threadId": thread, "levels": 1 })).await.unwrap_or_default();
+        let (top, breakpoints) = (&stack["stackFrames"][0], self.state().breakpoints);
+        let is_there = |it: &Breakpoint| top["source"]["path"] == json!(it.path) && top["line"] == it.line;
+        let Some(log) = breakpoints.into_iter().find(is_there).and_then(|it| it.log) else { return false };
+        let mut words = String::new();
+        for part in log.split_inclusive('}') {
+            let (said, expression) = part.trim_end_matches('}').split_once('{').unwrap_or((part, ""));
+            words.push_str(said);
+            if !expression.is_empty() {
+                let asked = json!({ "expression": expression, "frameId": top["id"], "context": "watch" });
+                let value = connection.ask("evaluate", asked).await;
+                words.push_str(&value.map_or_else(
+                    |error| format!("({error:#})"),
+                    |it| it["result"].as_str().unwrap_or_default().to_owned(),
+                ));
+            }
+        }
+        self.write(&session.root, &format!("{words}\n"));
+        *lock(&session.stopped) = None;
+        connection.ask("continue", json!({ "threadId": thread })).await.is_ok()
     }
 
     async fn show_stop(&self, session: &Session, is_exception: bool, mut why: String) {
@@ -496,7 +536,7 @@ impl Debugger {
         let Some(root) = self.state().program(folder).map(|program| program.root.clone()) else { return };
         self.take_turn(&root);
         self.end_session(&root).await;
-        self.change_program(&root, |program| program.runs = false);
+        self.change_program(&root, |program| (program.runs, program.exit_code) = (false, None));
     }
 
     async fn end_session(&self, root: &Path) {
@@ -609,6 +649,41 @@ impl Debugger {
             });
         }
         Ok(())
+    }
+}
+
+/// A debug adapter's program, which ends with this, and the way to talk to it.
+struct Adapter {
+    child: Child,
+    port: Option<u16>,
+    ends: (Peer, UnboundedReceiver<Value>),
+}
+
+impl Adapter {
+    async fn start(tool: &Tool, program: &Path, cwd: &Path) -> Result<Self> {
+        let port = tool.command.iter().any(|it| it.contains("$PORT")).then(free_port).transpose()?;
+        let arguments = tool.command[1..].iter().map(|it| it.replace("$PORT", &port.unwrap_or_default().to_string()));
+        let mut child = Command::new(program)
+            .args(arguments)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(if port.is_some() { Stdio::null() } else { Stdio::piped() })
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .context("the debugger does not start")?;
+        let ends = match port {
+            Some(port) => {
+                let (read, write) = reach(port).await?.into_split();
+                wire::connect(read, write)
+            }
+            None => {
+                let pipes = child.stdin.take().zip(child.stdout.take());
+                let (stdin, stdout) = pipes.context("the debugger has no pipes")?;
+                wire::connect(stdout, stdin)
+            }
+        };
+        Ok(Self { child, port, ends })
     }
 }
 

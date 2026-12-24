@@ -38,7 +38,7 @@ impl Debugger {
         };
         let mut parts = vec![head(program)];
         if program.stopped.is_some() {
-            let place = frame.unwrap_or_default();
+            let place = frame.unwrap_or_else(|| own_place(program));
             let at = program.frames.get(place).with_context(|| format!("the stack has no place {place}"))?;
             parts.extend(around(at));
             parts.push(stack(program, place));
@@ -54,15 +54,16 @@ impl Debugger {
     }
 
     /// The value of an expression at a place in the stack, with what it holds.
-    pub async fn evaluate(&self, folder: &Path, expression: &str, frame: usize) -> Result<Value> {
+    pub async fn evaluate(&self, folder: &Path, expression: &str, frame: Option<usize>) -> Result<Value> {
         let (_, connection, _) = self.stopped(folder)?;
         let state = self.state();
-        let frames = state.program(folder).map(|program| &program.frames);
-        let frame = frames.and_then(|it| it.get(frame)).with_context(|| format!("the stack has no place {frame}"))?;
+        let program = state.program(folder).context("nothing is being debugged")?;
+        let place = frame.unwrap_or_else(|| own_place(program));
+        let frame = program.frames.get(place).with_context(|| format!("the stack has no place {place}"))?;
         let arguments = json!({ "expression": expression, "frameId": frame.id, "context": "repl" });
         let value = connection.ask("evaluate", arguments).await;
         // Where in the debugger's own code it went wrong is of no use.
-        let value = value.map_err(|error| anyhow!("{}", error.to_string().lines().next().unwrap_or_default()))?;
+        let value = value.map_err(|error| anyhow!("{}", first_line(&error.to_string())))?;
         let variable = Variable {
             name: expression.into(),
             value: value["result"].as_str().unwrap_or_default().into(),
@@ -129,13 +130,21 @@ impl Connection {
     }
 }
 
+fn first_line(error: &str) -> &str {
+    error.trim_start_matches("error: ").lines().next().unwrap_or_default()
+}
+
 /// Whether a variable holds something of the program's own: not its code, nor what the debugger puts beside the rest.
 fn is_own(variable: &Variable) -> bool {
     const CODE: [&str; 6] = ["function", "class", "module", "type", "method", "global"];
     let kind = variable.kind.as_deref().unwrap_or_default().to_lowercase();
+    // An exception is what it is stopped for already.
+    if ["Static members", "$exception", "length"].contains(&variable.name.as_str()) {
+        return false;
+    }
     // What holds functions is a library.
     let is_code = CODE.contains(&kind.as_str()) || kind.contains("builtin_function") || variable.value.contains(": ƒ");
-    !is_code && !variable.name.starts_with("[[") && !variable.name.ends_with(" variables") && variable.name != "length"
+    !is_code && !variable.name.starts_with("[[") && !variable.name.ends_with(" variables")
 }
 
 fn said(variable: &Variable) -> String {
@@ -183,12 +192,20 @@ fn around(frame: &Frame) -> Option<String> {
     Some(lines.collect::<Vec<_>>().join("\n"))
 }
 
+/// Whether a place in the stack is in the project, rather than in what others wrote.
+fn is_in_project(frame: &Frame, program: &Program) -> bool {
+    let own = frame.path.as_ref().and_then(|path| path.strip_prefix(&program.root).ok());
+    own.is_some_and(|path| !path.components().any(|part| FOREIGN.iter().any(|it| part.as_os_str() == *it)))
+}
+
+/// Where in the stack the project's own code is, which is what matters where a library threw something.
+fn own_place(program: &Program) -> usize {
+    program.frames.iter().position(|frame| is_in_project(frame, program)).unwrap_or_default()
+}
+
 /// The stack without what others wrote, unless there is nothing else, each place by its number.
 fn stack(program: &Program, at: usize) -> String {
-    let is_own = |frame: &Frame| {
-        let own = frame.path.as_ref().and_then(|path| path.strip_prefix(&program.root).ok());
-        own.is_some_and(|path| !path.components().any(|part| FOREIGN.iter().any(|it| part.as_os_str() == *it)))
-    };
+    let is_own = |frame: &Frame| is_in_project(frame, program);
     let has_own = program.frames.iter().any(is_own);
     let shown = program.frames.iter().enumerate();
     let shown = shown.filter(|(index, frame)| *index == 0 || *index == at || !has_own || is_own(frame)).take(FRAMES);
@@ -239,6 +256,9 @@ mod tests {
         let mut program = Program { root: "/shop".into(), frames, ..Program::default() };
         let shown = "Stack:\n> 0 total, src/cart.ts:8\n  3 main, src/main.ts:3\n    and 2 more, of others";
         assert_eq!(stack(&program, 0), shown);
+        assert_eq!(own_place(&program), 0);
+        program.frames.swap(0, 1);
+        assert_eq!(own_place(&program), 1);
         program.root = "/elsewhere".into();
         assert_eq!(stack(&program, 0).lines().count(), 5);
     }

@@ -2,10 +2,12 @@
 //! built first.
 
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, BufReader, Lines};
+use tokio::process::{Child, ChildStdout, Command};
 
 use crate::tools;
 
@@ -20,9 +22,17 @@ pub struct Launch {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Build {
     Shell(String),
+    /// `dotnet test` with these arguments, whose test host waits for the debugger and says which process it is.
+    TestHost(Vec<String>),
     /// Cargo with these arguments, which says what program it made. Of several test programs, it is the one that has
     /// the tests that the program's own arguments ask for.
     Cargo(Vec<String>),
+}
+
+/// A command that runs what is debugged, and goes on writing.
+pub struct Host {
+    pub child: Child,
+    pub lines: Lines<BufReader<ChildStdout>>,
 }
 
 /// Commands that only choose where another one runs.
@@ -67,6 +77,11 @@ impl Launch {
                 Some((library, rest)) if library.ends_with(".dll") => {
                     Ok(Self::dotnet(&cwd.join(library), rest, json!({}), cwd, None))
                 }
+                Some((command, rest)) if command == "test" => Ok(Self {
+                    adapter: "coreclr",
+                    build: Some(Build::TestHost(rest.to_vec())),
+                    config: json!({ "type": "coreclr", "request": "attach" }),
+                }),
                 _ => bail!("start a .NET project by the name of its run configuration, which `runs` lists"),
             },
             name if NODE.contains(&name) => Ok(Self::node(words, cwd)),
@@ -185,13 +200,37 @@ impl Launch {
         }
     }
 
-    /// Builds what is to be debugged, saying first with which command, and completes the launch request with it.
-    pub async fn build(&mut self, cwd: &Path, tell: impl Fn(&str)) -> Result<()> {
+    /// Builds what is to be debugged, saying first with which command, and completes the launch request with it. What
+    /// is debugged may run in a command that goes on.
+    pub async fn build(&mut self, cwd: &Path, tell: impl Fn(&str)) -> Result<Option<Host>> {
         match self.build.take() {
-            None => Ok(()),
+            None => Ok(None),
             Some(Build::Shell(command)) => {
                 tell(&format!("$ {command}\n"));
-                output(Command::new("sh").args(["-c", &command]).current_dir(cwd)).await.map(drop)
+                output(Command::new("sh").args(["-c", &command]).current_dir(cwd)).await.map(|_| None)
+            }
+            Some(Build::TestHost(arguments)) => {
+                tell(&format!("$ dotnet test {}\n", arguments.join(" ")));
+                let mut child = Command::new("sh")
+                    .args(["-c", "exec dotnet test \"$@\" 2>&1", "sh"])
+                    .args(&arguments)
+                    .current_dir(cwd)
+                    // For VSTest, without a stop of its own once the debugger is there, and for Microsoft's newer one.
+                    .envs([("VSTEST_HOST_DEBUG", "1"), ("VSTEST_DEBUG_NOBP", "1")])
+                    .env("TESTINGPLATFORM_WAIT_ATTACH_DEBUGGER", "1")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                let mut lines = BufReader::new(child.stdout.take().context("dotnet has no output")?).lines();
+                while let Some(line) = lines.next_line().await? {
+                    tell(&format!("{line}\n"));
+                    if let Some(host) = process_in(&line) {
+                        self.config["processId"] = json!(host);
+                        return Ok(Some(Host { child, lines }));
+                    }
+                }
+                bail!("dotnet test ended before there was a test to debug")
             }
             Some(Build::Cargo(arguments)) => {
                 tell(&format!("$ cargo {}\n", arguments.join(" ")));
@@ -202,7 +241,7 @@ impl Launch {
                     made.filter_map(|made| made["executable"].as_str().map(str::to_owned)).collect();
                 self.config["program"] = json!(self.wanted(programs).await.context("cargo made no program")?);
                 self.config["initCommands"] = json!(rust_values(cwd).await);
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -222,9 +261,15 @@ impl Launch {
     }
 }
 
+/// The process a test host says it is, as in `Process Id: 4242, Name: dotnet`.
+fn process_in(line: &str) -> Option<u32> {
+    let (_, after) = line.split_once("Process Id: ")?;
+    after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
 /// What a command writes, or all it said where it fails.
 async fn output(command: &mut Command) -> Result<String> {
-    let done = command.stdin(std::process::Stdio::null()).kill_on_drop(true).output().await?;
+    let done = command.stdin(Stdio::null()).kill_on_drop(true).output().await?;
     if !done.status.success() {
         let said = [done.stderr, done.stdout].concat();
         bail!("the build failed:\n{}", String::from_utf8_lossy(&said).trim());
@@ -298,5 +343,14 @@ mod tests {
         assert_eq!(test.config["program"], json!("/project/./cart"));
         assert_eq!(test.config["args"], json!(["-test.run", "TestTotal", "-test.v"]));
         assert_eq!(launch("go run ./cmd/app serve").config["args"], json!(["serve"]));
+    }
+
+    #[test]
+    fn a_dotnet_test_waits_for_the_debugger_and_says_where() {
+        let test = launch("dotnet test --filter Adds_up");
+        assert_eq!(test.build, Some(Build::TestHost(vec!["--filter".into(), "Adds_up".into()])));
+        assert_eq!(test.config["request"], "attach");
+        assert_eq!(process_in("Process Id: 84823, Name: dotnet"), Some(84823));
+        assert_eq!(process_in("Total tests: 2"), None);
     }
 }

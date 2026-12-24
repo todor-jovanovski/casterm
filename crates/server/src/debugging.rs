@@ -71,7 +71,7 @@ impl Core {
                 Debugging::Exceptions { stop } => return Ok(json!(debugger.stop_at(stop).await?)),
                 Debugging::Look { frame } => return debugger.look(&root, frame, true).await,
                 Debugging::Eval { expression, frame } => {
-                    return debugger.evaluate(&root, &expression, frame.unwrap_or_default()).await;
+                    return debugger.evaluate(&root, &expression, frame).await;
                 }
                 Debugging::Wait { timeout } => {
                     if !debugger.rests(&root, Duration::from_secs(timeout)).await {

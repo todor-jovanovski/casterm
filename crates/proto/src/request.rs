@@ -130,7 +130,7 @@ pub enum Debugging {
     },
     /// Where it is stopped, with its variables, and what it wrote since you last asked.
     Look {
-        /// The variables of another place in the stack, by its number there.
+        /// The variables of another place in the stack, by its number there; the project's own nearest one without it.
         #[arg(long)]
         #[serde(default)]
         frame: Option<usize>,
@@ -138,7 +138,7 @@ pub enum Debugging {
     /// The value of an expression where it is stopped.
     Eval {
         expression: String,
-        /// Which place in the stack, from 0 for the top.
+        /// Which place in the stack; the project's own nearest one without it.
         #[arg(long)]
         #[serde(default)]
         frame: Option<usize>,

@@ -88,9 +88,10 @@ impl Program {
         folder.starts_with(&self.root) || self.root.starts_with(folder)
     }
 
-    /// The place where it is stopped.
+    /// Where it is stopped: the nearest place in the stack whose file is here, as those that libraries were made from are
+    /// not.
     pub fn place(&self) -> Option<(&Path, u32)> {
-        let top = self.frames.first()?;
-        Some((top.path.as_deref()?, top.line))
+        let here = |frame: &Frame| frame.path.as_ref().is_some_and(|path| path.is_file());
+        self.frames.iter().find(|frame| here(frame)).and_then(|frame| Some((frame.path.as_deref()?, frame.line)))
     }
 }
