@@ -329,10 +329,8 @@ impl Visit<'_> {
                 listener.offer(Some(files));
             }
         })?;
-        self.on_page(|page| page::focus_stays(page, true))?;
         let done = self.act(&action).await;
         let settled = if done.is_ok() { self.settled().await } else { Ok(()) };
-        self.on_page(|page| page::focus_stays(page, false))?;
         let acting = self.with(|browser, _| {
             if let Some(listener) = &browser.listener {
                 listener.offer(None);

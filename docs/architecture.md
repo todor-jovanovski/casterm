@@ -71,7 +71,7 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   Clicks and keys are the system's own events, given to the web view itself rather than sent through the window, so the user's pointer and keyboard stay where they are, and what only a user may start does start.
   Scripts could only make events that pages can tell from real ones.
   What would open a menu or a dialog of the system over the user's window goes by a script instead: lists, files, context menus and what the browser itself drags.
-  WebKit draws no frames for a page nobody sees and lets a page that is clicked take the keyboard, so Casterm uses three of its methods that are not promised to stay (`page.rs`, `input.rs` and `heard.rs` in `panes/browser`); each is asked for first, and without it only that part is lost.
+  WebKit draws no frames for a page nobody sees, and gives the keyboard to any page that puts its focus in a field, so Casterm uses some of its methods that are not promised to stay (`page.rs`, `input.rs` and `heard.rs` in `panes/browser`); each is asked for first, and without it only that part is lost.
   An embedded Chromium would offer all of this, and debugging of front ends, but it is another browser to ship and to keep safe.
 - **A page is read as lines.**
   Each thing on it is a line with its role, name and state under what holds it, as Playwright writes pages for models, and what can be used has a reference that stays with it as long as the page.

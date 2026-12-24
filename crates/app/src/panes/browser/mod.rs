@@ -126,6 +126,7 @@ impl BrowserPane {
         let (page, listener) = match WebView::build(builder, window, cx) {
             Ok(page) => {
                 page::round(page.raw());
+                page::leave_keyboard(page.raw());
                 let listener = Listener::new(page.raw(), move |what| drop(heard.send(News::Heard(what))));
                 (Some(cx.new(|_| page)), listener)
             }
@@ -144,10 +145,11 @@ impl BrowserPane {
         .detach();
         let address =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search, or an address").default_value(shown(&url)));
-        let entered = cx.subscribe_in(&address, window, |this, input, event, _, cx| {
+        let entered = cx.subscribe_in(&address, window, |this, input, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 let typed = input.read(cx).value().trim().to_owned();
                 this.go(&address_of(&typed), cx);
+                this.focus_page(window, cx);
             }
         });
         let focus = cx.focus_handle();

@@ -2,9 +2,9 @@
 //! it, over what the window draws there.
 
 #[cfg(target_os = "macos")]
-pub use self::mac::{Awake, World, dim, focus_stays, picture, round, run};
+pub use self::mac::{Awake, World, dim, leave_keyboard, picture, round, run};
 #[cfg(not(target_os = "macos"))]
-pub use self::others::{dim, picture, round};
+pub use self::others::{dim, leave_keyboard, picture, round};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -116,13 +116,14 @@ mod mac {
         thrown.unwrap_or_else(|| error.localizedDescription().to_string())
     }
 
-    /// Has the keyboard stay where it is while an agent uses a page, which would take it as a field gets the focus.
-    /// WebKit does not promise to keep this, nor what [`Awake`] uses, so both are asked for first.
-    pub fn focus_stays(page: &WebView, stays: bool) {
+    /// Leaves the keyboard where it is unless the user goes to a page, by a click or by a key of Casterm's. WebKit would
+    /// give it to one that puts its focus in a field, as many do once they have loaded, and as a click of an agent's
+    /// does. It does not promise to keep this, nor what [`Awake`] uses, so both are asked for first.
+    pub fn leave_keyboard(page: &WebView) {
         let view = page.webview();
         if view.respondsToSelector(sel!(_setShouldSuppressFirstResponderChanges:)) {
             // SAFETY: the view has the method, which takes a BOOL.
-            let () = unsafe { msg_send![&*view, _setShouldSuppressFirstResponderChanges: stays] };
+            let () = unsafe { msg_send![&*view, _setShouldSuppressFirstResponderChanges: true] };
         }
     }
 
@@ -171,6 +172,8 @@ mod others {
     use wry::WebView;
 
     pub fn round(_: &WebView) {}
+
+    pub fn leave_keyboard(_: &WebView) {}
 
     pub fn dim(_: &WebView, _: f32) {}
 
