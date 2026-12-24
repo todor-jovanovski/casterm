@@ -232,11 +232,12 @@ Each number is the window's thread for one frame.
 | --- | --- | --- |
 | Three panes, one of which writes without a pause | 1 ms | 2 ms |
 | The light goes from pane to pane | 3 ms | 4 ms |
-| With the sidebar | 3 ms | 5 ms |
+| With the sessions beside the panes | 3 ms | 5 ms |
 | Find, with a look at a terminal | 4 ms | 6 ms |
 | Stepping back and in | 10 ms | 13 ms |
 | From above | 9 ms | 13 ms |
 
+- The files beside the panes as well add about 1 ms, and a sheet around each session a few tenths, side by side with the version before them.
 - A light that breathes is a picture that the scene itself dims, so an agent at work has nothing laid out or painted anew.
 - Terminals drawn small are views of their own, which are only drawn again as they change.
 - Their letters come in sizes a tenth apart, or each step of a zoom would have to make all of them anew.
