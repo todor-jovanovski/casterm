@@ -57,8 +57,11 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
     listener.set_nonblocking(true)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let (messages, received) = flume::bounded::<Message>(QUEUE);
-    paths::write(&paths::home().join("shell/zsh/.zshenv"), include_str!("../shell/zsh/.zshenv"))?;
-    teaching::prepare()?;
+    let zshenv = paths::write(&paths::home().join("shell/zsh/.zshenv"), include_str!("../shell/zsh/.zshenv"));
+    // Neither file is worth the programs that were handed over, which would end with this daemon.
+    for error in [zshenv, teaching::prepare()].into_iter().filter_map(Result::err) {
+        eprintln!("what new panes start with is not written: {error}");
+    }
     let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load(), listener.try_clone()?)?;
     core.restore(handover);
     if core.config.remote.on {
