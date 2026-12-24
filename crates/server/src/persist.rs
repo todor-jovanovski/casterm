@@ -16,13 +16,16 @@ use serde_json::Value;
 
 use crate::core::Core;
 use crate::pty::{self, Pty};
-use crate::terminals::{DEFAULT_SIZE, Terminal};
+use crate::terminals::{DEFAULT_SIZE, Terminal, Told};
 
-/// What a daemon hands over: the socket it listens on, and each pane's descriptor and process.
+/// What a daemon hands over: the socket it listens on, each pane's descriptor and process, and what its program told.
+/// A daemon that cannot read it loses every program, so what an older version writes and reads stays as it is.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Handover {
     pub listener: RawFd,
     programs: BTreeMap<PaneId, (RawFd, i32)>,
+    #[serde(default)]
+    told: BTreeMap<PaneId, Told>,
 }
 
 impl Handover {
@@ -119,7 +122,7 @@ impl Core {
         // Whoever proposed an edit waited for the answer of the daemon that is gone.
         let proposals = self.state.panes.values().filter(|pane| pane.content.kind() == Kind::Proposal);
         proposals.map(|pane| pane.id).collect::<Vec<_>>().into_iter().for_each(|pane| self.close_pane(pane));
-        let programs = handover.map(|handover| handover.programs).unwrap_or_default();
+        let (programs, mut told) = handover.map(|handover| (handover.programs, handover.told)).unwrap_or_default();
         let is_terminal = |content: &PaneContent| matches!(content, PaneContent::Terminal { .. });
         let panes = self.state.panes.values();
         let terminals: Vec<PaneId> = panes.filter(|pane| is_terminal(&pane.content)).map(|pane| pane.id).collect();
@@ -127,7 +130,10 @@ impl Core {
             let screen =
                 saved_screen(id).and_then(|screen| Engine::restore(&screen, DEFAULT_SIZE.cell, &self.colors).ok());
             let restored = match programs.get(&id) {
-                Some((descriptor, pid)) => self.take_over(id, *descriptor, *pid, screen),
+                Some((descriptor, pid)) => {
+                    let told = told.remove(&id).unwrap_or_default();
+                    self.take_over(id, *descriptor, *pid, told, screen)
+                }
                 None => self.start_again(id, screen),
             };
             if let Err(error) = restored {
@@ -138,12 +144,14 @@ impl Core {
         self.changed();
     }
 
-    fn take_over(&mut self, id: PaneId, descriptor: RawFd, pid: i32, screen: Option<Engine>) -> Result<()> {
+    fn take_over(&mut self, id: PaneId, descriptor: RawFd, pid: i32, told: Told, screen: Option<Engine>) -> Result<()> {
         let (run, deliver) = self.deliver(id);
         let pty = Pty::adopt(pty::inherited(descriptor)?, pid, deliver)?;
         let engine = self.engine_or_new(screen)?;
         pty.resize(engine.size());
-        self.terminals.insert(id, Terminal::new(engine, pty, run));
+        let mut terminal = Terminal::new(engine, pty, run);
+        terminal.told = told;
+        self.terminals.insert(id, terminal);
         Ok(())
     }
 
@@ -183,9 +191,11 @@ impl Core {
     pub(crate) fn upgrade(&mut self, program: Option<PathBuf>) -> Result<()> {
         let program = program.map_or_else(std::env::current_exe, Ok)?;
         self.save_all();
-        let mut handover = Handover { listener: pty::hand_over(self.listener.as_raw_fd())?, programs: BTreeMap::new() };
+        let listener = pty::hand_over(self.listener.as_raw_fd())?;
+        let mut handover = Handover { listener, programs: BTreeMap::new(), told: BTreeMap::new() };
         for (id, terminal) in &self.terminals {
             handover.programs.insert(*id, (pty::hand_over(terminal.pty.descriptor())?, terminal.pty.pid));
+            handover.told.insert(*id, terminal.told.clone());
         }
         let file = paths::home().join("handover.json");
         paths::write(&file, serde_json::to_vec(&handover)?)?;
@@ -199,7 +209,20 @@ mod tests {
     use casterm_proto::{Pane, PaneContent, Session, Side, State};
     use serde_json::json;
 
-    use super::read_state;
+    use super::{Handover, read_state};
+
+    #[test]
+    fn programs_are_taken_over_from_a_version_that_told_less_or_more() {
+        let handover = json!({ "listener": 3, "programs": { "4": [5, 600] } });
+        let read: Handover = serde_json::from_value(handover.clone()).unwrap();
+        assert_eq!(json!(read.programs), handover["programs"]);
+
+        let mut newer = handover;
+        newer["told"] = json!({ "4": { "reports": true, "of_a_later_version": 1 } });
+        let read: Handover = serde_json::from_value(newer).unwrap();
+        assert!(read.told[&4].reports);
+        assert_eq!(json!(read)["programs"], json!({ "4": [5, 600] }));
+    }
 
     #[test]
     fn a_pane_of_another_versions_kind_goes_and_the_rest_stays() {

@@ -9,10 +9,11 @@ use casterm_proto::stream::Frame;
 use casterm_proto::terminal::Size;
 use casterm_proto::{Event, PaneContent, PaneId};
 use casterm_term::{Effect, Engine};
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::agents::plain_title;
-use crate::core::Core;
+use crate::core::{Core, now};
 use crate::pty::{FromProgram, Pty};
 
 pub(crate) struct Terminal {
@@ -30,17 +31,25 @@ pub(crate) struct Terminal {
     unsaved_since: Option<Instant>,
     /// When it has been quiet for long enough to squeeze its scrollback.
     rests_at: Option<Instant>,
-    /// The title its program gave it.
-    pub title: String,
-    /// Whether its program shows progress (OSC 9;4).
-    pub progress: bool,
-    command_started: Option<Instant>,
-    /// Whether its agent reports its state itself, so its screen is not read for it.
-    pub reports: bool,
+    pub told: Told,
     /// Whether an agent that worked looked idle at the last check, which one more confirms.
     pub settling: bool,
     /// When its agent came to ask what it asks now.
     pub asked_at: Option<Instant>,
+}
+
+/// What a terminal's program told of itself. It does not say it again to a daemon that takes over, so it is handed over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Told {
+    /// The title it gave the terminal.
+    pub title: String,
+    /// Whether it shows progress (OSC 9;4).
+    pub progress: bool,
+    /// Whether it is an agent that reports its state itself, so its screen is not read for it.
+    pub reports: bool,
+    /// When the shell's command started, in seconds since the epoch.
+    command_started: Option<u64>,
 }
 
 pub(crate) struct Viewer {
@@ -79,10 +88,7 @@ impl Terminal {
             catch_up_at: None,
             unsaved_since: None,
             rests_at: None,
-            title: String::new(),
-            progress: false,
-            command_started: None,
-            reports: false,
+            told: Told::default(),
             settling: false,
             asked_at: None,
         }
@@ -232,11 +238,11 @@ impl Core {
                 if !plain.is_empty() && pane.content.run().is_none() {
                     plain.clone_into(&mut pane.title);
                 }
-                terminal.title = title;
+                terminal.told.title = title;
                 self.changed();
             }
             Effect::Progress(progress) => {
-                terminal.progress = progress.is_some();
+                terminal.told.progress = progress.is_some();
                 if let Some(agent) = &mut pane.agent {
                     agent.progress = progress;
                 }
@@ -248,12 +254,12 @@ impl Core {
                     self.notify(Some(id), title, body);
                 }
             }
-            Effect::Status(None) => terminal.reports = false,
+            Effect::Status(None) => terminal.told.reports = false,
             Effect::Status(Some(report)) => self.report(id, report),
-            Effect::CommandStarted => terminal.command_started = Some(Instant::now()),
+            Effect::CommandStarted => terminal.told.command_started = Some(now()),
             Effect::CommandEnded(code) => {
-                let took = terminal.command_started.take().map(|started| started.elapsed());
-                if !terminal.focused() && took.is_some_and(|took| took > LONG_COMMAND) {
+                let took = terminal.told.command_started.take().map(|started| now().saturating_sub(started));
+                if !terminal.focused() && took.is_some_and(|took| took > LONG_COMMAND.as_secs()) {
                     let body = match code {
                         Some(0) | None => "Finished".to_owned(),
                         Some(code) => format!("Failed with exit code {code}"),

@@ -28,7 +28,7 @@ impl Core {
     /// An agent's word about itself, which outranks what its screen looks like.
     pub(crate) fn report(&mut self, id: PaneId, report: Report) {
         if let Some(terminal) = self.terminals.get_mut(&id) {
-            terminal.reports = true;
+            terminal.told.reports = true;
         }
         let Some(pane) = self.state.panes.get_mut(&id) else { return };
         let agent = pane.agent.get_or_insert_with(|| idle("agent"));
@@ -109,7 +109,7 @@ impl Core {
         if let Some(folder) = &running.folder {
             pane.cwd.clone_from(folder);
         }
-        if terminal.title.is_empty() {
+        if terminal.told.title.is_empty() {
             running.name().clone_into(&mut pane.title);
         }
     }
@@ -120,20 +120,20 @@ impl Core {
             let at_prompt = running.is_first && pane.content.is_shell();
             if at_prompt && pane.agent.take().is_some() {
                 // The agent ended, and its title with it.
-                (terminal.reports, terminal.settling) = (false, false);
-                terminal.title.clear();
+                (terminal.told.reports, terminal.settling) = (false, false);
+                terminal.told.title.clear();
                 terminal.check_at = Some(Instant::now() + SETTLED_AFTER);
             }
             return;
         };
-        if terminal.reports {
+        if terminal.told.reports {
             return;
         }
         if pane.agent.as_ref().is_none_or(|agent| agent.name != known.name) {
             pane.agent = Some(idle(&known.name));
         }
         let screen = terminal.engine.text(Some(STATUS_LINES), false).unwrap_or_default();
-        let state = known.read(&terminal.title, &screen, terminal.progress);
+        let state = known.read(&terminal.told.title, &screen, terminal.told.progress);
         let stops = state == AgentState::Idle && pane.agent_state() == Some(AgentState::Working);
         terminal.settling = stops && !terminal.settling;
         if terminal.settling {
