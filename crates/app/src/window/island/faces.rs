@@ -64,6 +64,8 @@ impl Island {
             .take(LIGHTS)
             .map(|state| agents::light(state, cx))
             .collect();
+        // In a tight room the lights say it, if there are any.
+        let says_all = !is_tight || lights.is_empty();
         line("rest")
             .children((!lights.is_empty()).then(|| h_flex().gap(px(6.0)).children(lights)))
             .child(
@@ -72,7 +74,7 @@ impl Island {
                         let word = if asks == 1 { "asks" } else { "ask" };
                         div().text_color(tones.asks.ink).child(format!("{asks} {word}"))
                     }))
-                    .when(!is_tight, |line| {
+                    .when(says_all, |line| {
                         let comma = if asks > 0 && !others.is_empty() { ", " } else { "" };
                         let quiet = if asks == 0 && others.is_empty() { "All quiet" } else { "" };
                         line.child(format!("{comma}{}{quiet}", others.join(", ")))
