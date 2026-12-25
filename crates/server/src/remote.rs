@@ -5,7 +5,9 @@
 //! in the link's fragment, which browsers do not send, and is asked for by every connection. The connection itself is
 //! not encrypted, so a Tailscale address is preferred over the local network's.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::os::fd::{AsRawFd, RawFd};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -26,6 +28,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 
 use crate::core::{Core, Message};
+use crate::pty;
 use crate::socket::{Client, View};
 
 const PORT: u16 = 7717;
@@ -34,8 +37,29 @@ const WRONG_KEY: u16 = 4001;
 
 /// Remote control, which is on as long as this is there: without it, the page and every connection end.
 pub(crate) struct Remote {
+    /// The socket, for a daemon that takes over.
+    listener: TcpListener,
+    /// Whether the user gave its address. One that was found is good until this computer is on another network.
+    given: bool,
     url: String,
     _on: watch::Sender<()>,
+}
+
+impl Remote {
+    /// Keeps it open for the daemon that takes over: whoever uses it may be far from the window that turns it on.
+    pub fn hand_over(&self) -> io::Result<(RawFd, bool)> {
+        Ok((pty::hand_over(self.listener.as_raw_fd())?, self.given))
+    }
+
+    /// Whether it is where it should be: at the address that is asked for, or without one where the user wanted it, or
+    /// else where this computer is reached now, which is `own`.
+    fn stays(&self, bind: Option<&str>, own: Option<IpAddr>) -> bool {
+        let Ok(at) = self.listener.local_addr() else { return false };
+        match bind {
+            Some(bind) => read_address(bind).is_ok_and(|address| address == at),
+            None => self.given || own.is_none_or(|own| own == at.ip()),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -57,20 +81,50 @@ impl Core {
         self.remote.as_ref().map_or_else(|| json!({ "on": false }), |remote| describe(&remote.url))
     }
 
-    pub(crate) fn remote_on(&self, bind: Option<String>) -> impl Future<Output = Result<Value>> + Send + use<> {
-        let known = self.remote.is_some().then(|| self.remote());
-        let (core, bind) = (self.messages.clone(), bind.or_else(|| self.config.remote.bind.clone()));
-        async move {
-            if let Some(known) = known {
-                return Ok(known);
-            }
-            let remote = start(core.clone(), bind).await?;
-            Self::then(&core, move |core| {
-                core.remote = Some(remote);
-                core.remote()
-            })
-            .await
+    /// Turns it on, or says how it is reached when it is on where it should be.
+    pub(crate) fn remote_on(&mut self, bind: Option<String>) -> Result<Value> {
+        let own = own_address();
+        if !self.remote.as_ref().is_some_and(|remote| remote.stays(bind.as_deref(), own)) {
+            let bind = bind.or_else(|| self.config.remote.bind.clone());
+            let address = match &bind {
+                Some(bind) => read_address(bind)?,
+                None => (own.unwrap_or(Ipv4Addr::LOCALHOST.into()), PORT).into(),
+            };
+            let listener = TcpListener::bind(address).with_context(|| format!("cannot listen on {address}"))?;
+            self.remote = Some(self.serve_remote(listener, bind.is_some())?);
         }
+        Ok(self.remote())
+    }
+
+    /// Goes on with what the daemon before this one kept open.
+    pub(crate) fn take_over_remote(&mut self, (descriptor, given): (RawFd, bool)) -> Result<()> {
+        self.remote = Some(self.serve_remote(pty::inherited(descriptor)?.into(), given)?);
+        Ok(())
+    }
+
+    fn serve_remote(&self, listener: TcpListener, given: bool) -> Result<Remote> {
+        let key = key()?;
+        let url = format!("http://{}/#{key}", listener.local_addr()?);
+        listener.set_nonblocking(true)?;
+        let _in_runtime = self.runtime.enter();
+        let accepting = tokio::net::TcpListener::from_std(listener.try_clone()?)?;
+        let (on, still_on) = watch::channel(());
+        let shared = Shared { core: self.messages.clone(), key: key.into(), on: still_on };
+        let asset =
+            |kind: &'static str, text: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], text) });
+        let app = Router::new()
+            .route("/", get(|| async { Html(include_str!("../web/index.html")) }))
+            .route("/xterm.js", asset("text/javascript", include_str!("../web/xterm.js")))
+            .route("/xterm.css", asset("text/css", include_str!("../web/xterm.css")))
+            .route("/control", get(control))
+            .route("/pane/{id}", get(pane))
+            .with_state(shared.clone());
+        tokio::spawn(async move {
+            if let Err(error) = axum::serve(accepting, app).with_graceful_shutdown(shared.turned_off()).await {
+                eprintln!("remote control ended: {error}");
+            }
+        });
+        Ok(Remote { listener, given, url, _on: on })
     }
 
     pub(crate) fn remote_off(&mut self) {
@@ -89,39 +143,15 @@ fn describe(url: &str) -> Value {
     json!({ "on": true, "url": url, "code": code.unwrap_or_default() })
 }
 
-async fn start(core: Sender<Message>, bind: Option<String>) -> Result<Remote> {
-    let address: SocketAddr = match &bind {
-        Some(bind) => bind
-            .parse()
-            .or_else(|_| bind.parse::<IpAddr>().map(|ip| (ip, PORT).into()))
-            .with_context(|| format!("{bind} is no address"))?,
-        None => (own_address(), PORT).into(),
-    };
-    let listener =
-        tokio::net::TcpListener::bind(address).await.with_context(|| format!("cannot listen on {address}"))?;
-    let key = key()?;
-    let url = format!("http://{}/#{key}", listener.local_addr()?);
-    let (on, still_on) = watch::channel(());
-    let shared = Shared { core, key: key.into(), on: still_on };
-    let asset =
-        |kind: &'static str, text: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], text) });
-    let app = Router::new()
-        .route("/", get(|| async { Html(include_str!("../web/index.html")) }))
-        .route("/xterm.js", asset("text/javascript", include_str!("../web/xterm.js")))
-        .route("/xterm.css", asset("text/css", include_str!("../web/xterm.css")))
-        .route("/control", get(control))
-        .route("/pane/{id}", get(pane))
-        .with_state(shared.clone());
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, app).with_graceful_shutdown(shared.turned_off()).await {
-            eprintln!("remote control ended: {error}");
-        }
-    });
-    Ok(Remote { url, _on: on })
+/// An address as the user gives it, with its port or without.
+fn read_address(bind: &str) -> Result<SocketAddr> {
+    let address = bind.parse().or_else(|_| bind.parse::<IpAddr>().map(|ip| (ip, PORT).into()));
+    address.with_context(|| format!("{bind} is no address"))
 }
 
-/// The address other devices reach this computer by: Tailscale's where there is one, or else the local network's.
-fn own_address() -> IpAddr {
+/// The address other devices reach this computer by: Tailscale's where there is one, or else the local network's. There
+/// is none without a network.
+fn own_address() -> Option<IpAddr> {
     let toward = |target: &str| {
         // Nothing is sent; the system only says which of its addresses it would send from.
         let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -130,10 +160,7 @@ fn own_address() -> IpAddr {
     };
     let tailscale =
         |ip: &IpAddr| matches!(ip, IpAddr::V4(ip) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]));
-    toward("100.100.100.100:53")
-        .filter(tailscale)
-        .or_else(|| toward("1.1.1.1:53"))
-        .unwrap_or(Ipv4Addr::LOCALHOST.into())
+    toward("100.100.100.100:53").filter(tailscale).or_else(|| toward("1.1.1.1:53"))
 }
 
 /// The key every link holds, made the first time and kept, so a phone stays paired.
@@ -282,5 +309,23 @@ mod tests {
         assert!(!with("casterm, abcx"));
         assert!(!with("casterm"));
         assert!(!has_key(&HeaderMap::new(), "abcd"));
+    }
+
+    #[test]
+    fn it_follows_this_computer_to_another_network_unless_the_user_gave_its_address() {
+        let remote = |given| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            Remote { listener, given, url: String::new(), _on: watch::channel(()).0 }
+        };
+        let (here, elsewhere) = (Some(Ipv4Addr::LOCALHOST.into()), Some(Ipv4Addr::new(192, 0, 2, 7).into()));
+        let found = remote(false);
+        assert!(found.stays(None, here));
+        assert!(!found.stays(None, elsewhere));
+        assert!(found.stays(None, None), "without a network there is no better address");
+        assert!(remote(true).stays(None, elsewhere));
+
+        let its_own = found.listener.local_addr().unwrap().to_string();
+        assert!(found.stays(Some(&its_own), elsewhere));
+        assert!(!found.stays(Some("127.0.0.1"), here), "another port was asked for");
     }
 }

@@ -16,6 +16,7 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   Programs, their screens and the layout live in `casterm serve`, so closing the window, quitting or crashing it loses nothing, and a phone sees what the window sees.
   `casterm upgrade` replaces the daemon by executing the new version in the same process: the programs stay its children, and their terminals' descriptors and the socket stay open, so nobody finds it silent and starts a second one.
   It is also handed what the programs told of themselves (`Told`), such as that an agent reports its own state, since they do not say it again.
+  Remote control's socket stays open as well, since whoever uses it may be far from the window that could turn it on again.
   After a reboot, each pane comes back over its saved screen, and agents pick up their conversations.
 - **A tab is in one window at a time.**
   A terminal has one size, and a page or a text that is open twice would be two, so each window has tabs of its own and lists no others.

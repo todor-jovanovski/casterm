@@ -64,13 +64,10 @@ pub fn serve(handover: Option<PathBuf>) -> Result<()> {
     }
     let mut core = Core::new(messages.clone(), runtime.handle().clone(), Config::load(), listener.try_clone()?)?;
     core.restore(handover);
-    if core.config.remote.on {
-        let starting = core.remote_on(None);
-        runtime.spawn(async move {
-            if let Err(error) = starting.await {
-                eprintln!("remote control does not start: {error:#}");
-            }
-        });
+    if core.config.remote.on
+        && let Err(error) = core.remote_on(None)
+    {
+        eprintln!("remote control does not start: {error:#}");
     }
     let listener = {
         let _in_runtime = runtime.enter();
