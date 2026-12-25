@@ -21,15 +21,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/casterm "$APP/Contents/MacOS/casterm"
 
-ICONS=$(mktemp -d)/Casterm.iconset
-mkdir -p "$ICONS"
-cargo run -q --release -p casterm-paper --example icon -- assets/icon/casterm.svg "$ICONS/full.png"
-for SIZE in 16 32 128 256 512; do
-  sips -z $SIZE $SIZE "$ICONS/full.png" --out "$ICONS/icon_${SIZE}x${SIZE}.png" >/dev/null
-  sips -z $((SIZE * 2)) $((SIZE * 2)) "$ICONS/full.png" --out "$ICONS/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
-done
-rm "$ICONS/full.png"
-iconutil -c icns "$ICONS" -o "$APP/Contents/Resources/Casterm.icns"
+# script/icon compiles these. macOS draws the icon from the first; the second is for whatever still reads only an .icns.
+cp assets/icon/Assets.car assets/icon/Casterm.icns "$APP/Contents/Resources/"
 
 cat >"$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +34,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$ID</string>
   <key>CFBundleExecutable</key><string>casterm</string>
   <key>CFBundleIconFile</key><string>Casterm</string>
+  <key>CFBundleIconName</key><string>Casterm</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

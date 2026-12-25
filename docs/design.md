@@ -70,6 +70,22 @@ Amber is kept for who waits for you, so a file that changed is blue.
 Text is at least 4.5:1 against what it lies on, and line numbers 3:1.
 A color that falls short is moved away from its ground until it does not, so a theme cannot be hard to read, and a test holds every theme to it.
 
+## The icon
+
+Casterm begins with a caster, so its icon is a mage, lit as the window is.
+The brim of his hat is the edge of the light: above it is the sky at dusk, and below it his face in the shade, in which his eyes are two cursors.
+They burn amber, as whoever waits for you does.
+
+- **It is told apart by its color and its face.**
+  macOS gives every icon the same outline, and most terminals have a prompt on a near-black plate.
+- **It is judged small.**
+  At 16 pixels it is still a hat over two lit eyes, and nothing in it is finer than that allows.
+- **macOS draws the glass.**
+  Shadows and the light on edges are the system's, which has its own for each look and version.
+  Only the glow of the eyes is drawn, since it lies on no edge.
+- **It works without color.**
+  In the clear and tinted looks of macOS black is see-through, so there the sky is what is drawn, and his face is the glass.
+
 ## Type and space
 
 - The interface has the system's own font, and only a question is larger, so that words stay quiet and the light does the talking.

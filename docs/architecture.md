@@ -154,6 +154,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | What Find finds, and what is behind it | `items.rs` and `glimpse.rs` in `app/src/window/island/find` |
 | The tools and their letters | `TOOLS` in `app/src/panes/mod.rs` |
 | A theme, and what light and shade follow from it | `themes.toml`, `palette.rs` and `mod.rs` in `app/src/window/theme`; how things should look, and why, [design.md](design.md) |
+| The app's icon | `assets/icon/Casterm.icon`, which Icon Composer opens, and then run `script/icon`; why it looks as it does, [design.md](design.md#the-icon) |
 | How strong and how large each light is | `app/src/window/light.rs`; an agent's light and its words, `agents.rs` beside it |
 | How fast things move | `app/src/window/motion.rs` |
 | Rows, buttons, bars and keys, as they look everywhere | `app/src/ui.rs` |

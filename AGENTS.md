@@ -33,3 +33,4 @@ It runs any agent CLI, and it is made to work best with [Castro](https://github.
 - `cargo run` opens the window on your own sessions; `CASTERM_HOME=/tmp/x cargo run` on throwaway ones.
 - `cargo test --workspace` and `cargo clippy --workspace` before a commit.
 - `./target/debug/casterm upgrade` makes the build the running daemon, without ending a program.
+- `script/icon` compiles the app's icon after a change to it, and needs the whole of Xcode.

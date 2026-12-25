@@ -1,0 +1,19 @@
+#!/bin/sh
+# Compiles assets/icon/Casterm.icon, which Icon Composer opens, into the two files that script/bundle puts in the app.
+# Run it after changing the icon. The compiler comes only with the whole of Xcode, and building Casterm asks for no more
+# than its command line tools, so what comes out is kept in the repository.
+set -eu
+cd "$(dirname "$0")/../assets/icon"
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+# The path is whole because actool leaves the work to a process of its own, which may have been started elsewhere.
+xcrun actool "$PWD/Casterm.icon" --compile "$WORK" --app-icon Casterm --platform macosx \
+  --minimum-deployment-target 13.0 --output-partial-info-plist "$WORK/Info.plist" \
+  --output-format human-readable-text >"$WORK/said" 2>&1
+# It succeeds whatever went wrong, so only what it made says whether it worked.
+for FILE in Assets.car Casterm.icns; do
+  [ -f "$WORK/$FILE" ] || { cat "$WORK/said" >&2; echo "icon: $FILE was not made" >&2; exit 1; }
+done
+mv "$WORK/Assets.car" "$WORK/Casterm.icns" .
+echo "Compiled assets/icon/Assets.car and assets/icon/Casterm.icns"
