@@ -23,12 +23,6 @@ pub struct Place {
     pub text: String,
 }
 
-/// Whether a folder may be a project's. One that has the user's home in it, or is that, is none: it holds all there is,
-/// and the system asks the user before it lets anyone look into some of that.
-pub fn is_project(folder: &Path) -> bool {
-    !paths::user_home().starts_with(folder)
-}
-
 /// More files or matches than anyone reads.
 const MOST_FILES: usize = 100_000;
 const MOST_MATCHES: usize = 1000;
@@ -36,6 +30,7 @@ const MOST_MATCHES: usize = 1000;
 fn walk(root: &Path) -> WalkBuilder {
     let mut walk = WalkBuilder::new(root);
     walk.hidden(false).filter_entry(|entry| entry.file_name() != ".git");
+    walk.max_depth((!paths::is_project(root)).then_some(1));
     walk
 }
 
@@ -174,9 +169,7 @@ mod tests {
     }
 
     #[test]
-    fn what_holds_everything_is_no_project() {
-        let home = paths::user_home();
-        assert!(![&home, home.parent().unwrap(), Path::new("/")].into_iter().any(is_project));
-        assert!(is_project(&home.join("projects")) && is_project(Path::new("/elsewhere")));
+    fn nobody_goes_through_what_holds_everything() {
+        assert!(files(Path::new("/")).iter().all(|file| file.components().count() == 1));
     }
 }

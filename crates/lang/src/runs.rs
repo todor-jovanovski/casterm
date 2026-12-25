@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use casterm_proto::paths;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,7 +62,9 @@ pub fn find(root: &Path, added: &Path) -> Vec<Run> {
         runs.extend(own(&file, root));
     }
     let mut folders = vec![root.to_owned()];
-    collect(root, DEPTH, &mut folders);
+    if paths::is_project(root) {
+        collect(root, DEPTH, &mut folders);
+    }
     for folder in folders {
         let inside = folder.strip_prefix(root).unwrap_or(&folder).to_string_lossy().into_owned();
         let place =
@@ -302,5 +305,10 @@ mod tests {
         assert_eq!(commands["cargo:api"], "cargo run -p api --bin api");
         assert_eq!(commands["dotnet:Web https"], "dotnet run --launch-profile \"https\"");
         assert_eq!(commands.len(), 6);
+    }
+
+    #[test]
+    fn nobody_goes_through_what_holds_everything() {
+        assert_eq!(find(Path::new("/"), Path::new("/nowhere")), []);
     }
 }

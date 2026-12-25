@@ -174,9 +174,7 @@ impl Find {
                 self.offered = offered.len();
                 let known: Vec<Item> = offered.into_iter().chain(others).collect();
                 self.set_items(known.clone(), cx);
-                if search::is_project(&root) {
-                    self.load_with(cx, move || known.into_iter().chain(items::files(&root)).collect());
-                }
+                self.load_with(cx, move || known.into_iter().chain(items::files(&root)).collect());
             }
             Mode::Files => self.load_with(cx, move || items::files(&root)),
             Mode::Folders => {

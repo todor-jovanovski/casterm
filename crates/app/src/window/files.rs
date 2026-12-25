@@ -18,7 +18,6 @@ use super::hub::request;
 use super::sidebar::ASIDE;
 use super::theme::ActiveTones;
 use super::windows;
-use crate::search::is_project;
 use crate::ui::{Looks, icon_button, rows};
 
 /// What the files are of, as the window has it.
@@ -133,7 +132,7 @@ impl Files {
     fn watch(&mut self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let changed = move |cx: &mut App| drop(this.update(cx, |this, cx| this.refresh(cx)));
-        self._watch = if is_project(&self.root) {
+        self._watch = if paths::is_project(&self.root) {
             crate::watch::project(&self.root, SETTLES, cx, changed)
         } else {
             // In all of the user's home something changes all the time.
@@ -143,7 +142,7 @@ impl Files {
 
     /// Lists the folders again after one was opened or closed.
     fn open_changed(&mut self, cx: &mut Context<Self>) {
-        if !is_project(&self.root) {
+        if !paths::is_project(&self.root) {
             self.watch(cx);
         }
         self.refresh(cx);

@@ -9,7 +9,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::panes::{self, TOOLS};
-use crate::search::{self, Place, is_project};
+use crate::search::{self, Place};
 use crate::ui::elapsed;
 use crate::window::agents;
 use crate::window::commands::{self, COMMANDS};
@@ -166,7 +166,7 @@ pub fn are_projects(items: &[Item]) -> bool {
 
 /// Projects beside those of the open sessions, and those in the usual places for them.
 pub fn projects(open: &State) -> impl FnOnce() -> Vec<Item> + use<> {
-    let roots = open.sessions.iter().map(|session| &session.root).filter(|root| is_project(root));
+    let roots = open.sessions.iter().map(|session| &session.root).filter(|root| paths::is_project(root));
     let beside = roots.filter_map(|root| root.parent().map(Path::to_owned));
     let usual = ["projects", "Projects", "code", "dev", "src"].map(|name| paths::user_home().join(name));
     let places: Vec<PathBuf> = beside.chain(usual).collect();
@@ -175,7 +175,8 @@ pub fn projects(open: &State) -> impl FnOnce() -> Vec<Item> + use<> {
         let mut places: Vec<PathBuf> = places.iter().filter_map(|place| place.canonicalize().ok()).collect();
         places.sort();
         places.dedup();
-        let mut folders: Vec<PathBuf> = places.iter().flat_map(|place| repositories(place, 3)).collect();
+        let levels = |place: &Path| if paths::is_project(place) { 3 } else { 1 };
+        let mut folders: Vec<PathBuf> = places.iter().flat_map(|place| repositories(place, levels(place))).collect();
         folders.sort();
         folders.dedup();
         folders.into_iter().map(folder).collect()
@@ -187,7 +188,7 @@ fn repositories(place: &Path, depth: usize) -> Vec<PathBuf> {
     let folders = subfolders(place).filter(|path| !name(path).starts_with('.') && name(path) != "node_modules");
     folders
         .flat_map(|folder| {
-            if folder.join(".git").exists() || depth == 1 { vec![folder] } else { repositories(&folder, depth - 1) }
+            if depth == 1 || folder.join(".git").exists() { vec![folder] } else { repositories(&folder, depth - 1) }
         })
         .collect()
 }

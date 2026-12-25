@@ -12,6 +12,13 @@ pub fn user_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Whether a folder may be a project's. One that has the user's home in it, or is that, is none: it holds all there is,
+/// and the system asks the user before it lets anyone look into some of that. So nobody goes through it, and only what
+/// lies right in it is looked at.
+pub fn is_project(folder: &Path) -> bool {
+    !user_home().starts_with(folder)
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("CASTERM_HOME").map(PathBuf::from).unwrap_or_else(|| user_home().join(".casterm"))
 }
@@ -73,5 +80,17 @@ pub fn expand(path: &str) -> PathBuf {
         Some("") => user_home(),
         Some(rest) if rest.starts_with('/') => user_home().join(&rest[1..]),
         _ => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_holds_everything_is_no_project() {
+        let home = user_home();
+        assert!(![&home, home.parent().unwrap(), Path::new("/")].into_iter().any(is_project));
+        assert!(is_project(&home.join("projects")) && is_project(Path::new("/elsewhere")));
     }
 }
