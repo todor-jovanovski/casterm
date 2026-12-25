@@ -1,5 +1,6 @@
 //! The engine: a program's output in, a screen and effects out.
 
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use casterm_proto::terminal::{Colors, Size};
@@ -13,6 +14,7 @@ use libghostty_vt::search::Search;
 use libghostty_vt::selection::Selection;
 use libghostty_vt::selection::gesture::{Behavior, Behaviors, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent};
 use libghostty_vt::snapshot::Decoder;
+use libghostty_vt::sys::{PNG_DECODER, RustPngDecoder};
 use libghostty_vt::terminal::{CompressionMode, CompressionResult, ScrollViewport};
 use libghostty_vt::{key, mouse};
 
@@ -38,17 +40,30 @@ pub struct Engine {
 }
 
 /// How much of an unfinished escape sequence a snapshot keeps, so a client that attaches in the middle of one reads
-/// the rest right. Long ones are images and pastes, which are drawn again anyway.
+/// the rest right. In the middle of a longer one, such as an image sent in one piece, there is no snapshot to have.
 const CONTINUATION_BYTES: usize = 64 << 10;
 const IMAGE_BYTES: u64 = 256 << 20;
 /// A program that holds its screen back longer has forgotten to let it go.
 const LONGEST_HOLD: Duration = Duration::from_millis(150);
+
+/// Has the engine take PNGs, as which programs send their images, and which it leaves to whoever runs it. It listens to
+/// that only before anything else.
+fn take_pngs() {
+    static ONCE: Once = Once::new();
+    static DECODER: RustPngDecoder = RustPngDecoder::new();
+    ONCE.call_once(|| {
+        if let Err(error) = PNG_DECODER.install(&DECODER) {
+            eprintln!("terminals show no PNGs: {error}");
+        }
+    });
+}
 
 impl Engine {
     /// What clears a screen and its scrollback, as a program would.
     pub const CLEAR: &'static [u8] = b"\x1b[H\x1b[2J\x1b[3J";
 
     pub fn new(size: Size, scrollback_lines: usize, colors: &Colors) -> Result<Self> {
+        take_pngs();
         let mut terminal = Terminal::new(size.cols.max(1), size.rows.max(1))?;
         terminal.set_scrollback_max_bytes(Some(usize::MAX))?;
         terminal.set_scrollback_max_lines(Some(scrollback_lines))?;
@@ -57,7 +72,11 @@ impl Engine {
 
     /// An engine from another's [`snapshot`](Self::snapshot).
     pub fn restore(snapshot: &[u8], cell: (u16, u16), colors: &Colors) -> Result<Self> {
-        let terminal = Decoder::new_buf(snapshot)?.decode()?;
+        take_pngs();
+        let mut decoder = Decoder::new_buf(snapshot)?;
+        // Of itself it has less room for images than one screenshot takes.
+        let _ = decoder.set_kitty_image_storage_limit(IMAGE_BYTES);
+        let terminal = decoder.decode()?;
         let size = Size { cols: terminal.cols()?, rows: terminal.rows()?, cell };
         Self::with_terminal(terminal, size, colors)
     }
@@ -129,7 +148,7 @@ impl Engine {
             return Ok(self.drawing.frame());
         }
         self.held_since = None;
-        self.drawing.update(&self.terminal)
+        self.drawing.update(&self.terminal, self.size.cell)
     }
 
     /// The whole terminal for another [`Engine`], scrollback, modes and images included.

@@ -13,7 +13,7 @@ mod links;
 
 pub use effects::Effect;
 pub use engine::{Engine, Result};
-pub use frame::{Cursor, CursorShape, Frame, Image, Line, Run, RunStyle, Underline};
+pub use frame::{Area, Cursor, CursorShape, Frame, Image, Line, Run, RunStyle, Underline};
 pub use input::{KeyPress, MouseInput, shell_words};
 pub use libghostty_vt::color::Rgb;
 pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};

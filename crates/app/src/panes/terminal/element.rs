@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use casterm_term::{Cursor, CursorShape, Frame, Image, Line, Rgb, Run};
+use casterm_term::{Area, Cursor, CursorShape, Frame, Image, Line, Rgb, Run};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::*;
 
@@ -201,7 +201,7 @@ impl TerminalView {
     fn paint(&mut self, at: &Place, focused: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         let Self { engine, textures, hovered_link, composing, cursor_on, .. } = self;
         let Some(frame) = engine.as_mut().and_then(|engine| engine.frame().ok()) else { return };
-        keep_textures(textures, &frame.images, window);
+        keep_textures(textures, &frame.images, at, window);
         let (behind, before): (Vec<_>, Vec<_>) = frame.images.iter().partition(|image| image.behind_text);
         behind.into_iter().for_each(|image| paint_image(textures, at, image, window));
         for (row, line) in frame.lines.iter().enumerate() {
@@ -235,6 +235,24 @@ impl Place {
         let Size { width, height } = self.metrics.cell;
         let origin = self.cell(cols.start.into(), row as i32);
         Bounds { origin, size: size(width * f32::from(cols.end - cols.start), height) }
+    }
+
+    fn area(&self, cells: &Area) -> Bounds<Pixels> {
+        let Size { width, height } = self.metrics.cell;
+        Bounds {
+            origin: self.grid.origin + point(width * cells.x, height * cells.y),
+            size: size(width * cells.width, height * cells.height),
+        }
+    }
+
+    /// Where all of an image would be, of which only a part may be drawn.
+    fn whole(&self, image: &Image) -> Bounds<Pixels> {
+        let (drawn, part) = (self.area(&image.place), &image.part);
+        let (across, down) = (drawn.size.width / part.width.max(1.0), drawn.size.height / part.height.max(1.0));
+        Bounds {
+            origin: drawn.origin - point(across * part.x, down * part.y),
+            size: size(across * image.width as f32, down * image.height as f32),
+        }
     }
 
     fn cursor(&self, cursor: &Cursor) -> Bounds<Pixels> {
@@ -303,40 +321,43 @@ fn paint_run(at: &Place, row: usize, run: &Run, window: &mut Window, cx: &mut Ap
 type Textures = HashMap<(u32, u64), Arc<RenderImage>>;
 
 /// Makes the textures of images that came, and lets go of those of images that left.
-fn keep_textures(textures: &mut Textures, images: &[Image], window: &mut Window) {
-    textures.retain(|key, texture| {
-        let stays = images.iter().any(|image| image.key == *key);
-        if !stays {
-            let _ = window.drop_image(texture.clone());
-        }
-        stays
-    });
+fn keep_textures(textures: &mut Textures, images: &[Image], at: &Place, window: &mut Window) {
+    let scale = window.scale_factor();
+    let mut gone: Vec<_> = textures.extract_if(|key, _| images.iter().all(|image| image.key != *key)).collect();
     for image in images {
-        if !textures.contains_key(&image.key)
-            && let Some(texture) = texture(image)
-        {
-            textures.insert(image.key, texture);
+        let wanted = at.whole(image).size.map(|length| (f32::from(length) * scale).round() as u32);
+        let wanted = (wanted.width.clamp(1, image.width), wanted.height.clamp(1, image.height));
+        // It is made again for larger text. What is drawn small beside it uses the same one, and with the part that is
+        // drawn its size differs by a pixel or two.
+        let does = textures.get(&image.key).is_some_and(|texture| {
+            let has = texture.size(0).map(|length| length.0 as u32 * 101 / 100);
+            has.width >= wanted.0 && has.height >= wanted.1
+        });
+        if !does && let Some(texture) = texture(image, wanted) {
+            gone.extend(textures.insert(image.key, texture).map(|before| (image.key, before)));
         }
+    }
+    for (_, texture) in gone {
+        let _ = window.drop_image(texture);
     }
 }
 
-fn texture(image: &Image) -> Option<Arc<RenderImage>> {
+/// An image as the window draws it, no larger than that: the window takes a pixel for each it draws, which leaves letters
+/// in pieces where several come to one.
+fn texture(image: &Image, (width, height): (u32, u32)) -> Option<Arc<RenderImage>> {
+    let rgba = image.rgba.as_slice();
+    let whole = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(image.width, image.height, rgba)?;
+    let mut pixels = image::imageops::thumbnail(&whole, width, height);
     // The window's images are blue first.
-    let mut pixels = image.rgba.as_ref().clone();
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(image.width, image.height, pixels)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
 
 fn paint_image(textures: &Textures, at: &Place, image: &Image, window: &mut Window) {
     let Some(texture) = textures.get(&image.key) else { return };
-    let scale = window.scale_factor();
-    let device = |length: u32| px(length as f32 / scale);
-    let origin = at.cell(image.col, image.row) + point(device(image.offset.0), device(image.offset.1));
-    let bounds = Bounds { origin, size: size(device(image.size.0), device(image.size.1)) };
-    let _ = window.paint_image(bounds, bounds, Corners::default(), texture.clone(), 0, false);
+    let _ = window.paint_image(at.area(&image.place), at.whole(image), Corners::default(), texture.clone(), 0, false);
 }
 
 /// Text the input method still composes, over the cells after the cursor.

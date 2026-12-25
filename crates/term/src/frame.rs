@@ -92,7 +92,7 @@ pub enum CursorShape {
     Underline,
 }
 
-/// An image a program placed on the grid (the kitty graphics protocol), with its place in device pixels.
+/// An image a program placed on the grid (the kitty graphics protocol).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Image {
     /// Changes when the pixels do, so a texture made from them can be kept until then.
@@ -100,12 +100,19 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub rgba: Arc<Vec<u8>>,
-    pub col: i32,
-    pub row: i32,
-    pub offset: (u32, u32),
-    /// The size it is drawn at.
-    pub size: (u32, u32),
+    /// The part of it to draw, in its own pixels: less than all of it as it scrolls out of a program's view.
+    pub part: Area,
+    /// Where that part goes, in cells from the first one, so that it fits however large cells are drawn.
+    pub place: Area,
     pub behind_text: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 /// The engine's drawing state between frames.
@@ -136,7 +143,8 @@ impl Drawing {
         self.stale = true;
     }
 
-    pub fn update(&mut self, terminal: &Terminal<'static>) -> Result<&Frame> {
+    /// The screen as it is now, with cells of `cell` device pixels.
+    pub fn update(&mut self, terminal: &Terminal<'static>, cell: (u16, u16)) -> Result<&Frame> {
         let snapshot = self.state.update(terminal)?;
         let (cols, rows, colors) = (snapshot.cols()?, usize::from(snapshot.rows()?), snapshot.colors()?);
         let frame = &mut self.frame;
@@ -172,7 +180,7 @@ impl Drawing {
         let generation = snapshot.image_placements_generation()?;
         if self.images_generation != Some(generation) {
             self.images_generation = Some(generation);
-            frame.images = images(&mut self.images, &snapshot, terminal, &frame.images)?;
+            frame.images = images(&mut self.images, &snapshot, terminal, cell, &frame.images)?;
         }
         snapshot.clean()?;
         Ok(&self.frame)
@@ -253,9 +261,11 @@ fn images(
     iterator: &mut ImageIterator<'static>,
     snapshot: &Snapshot<'static, '_>,
     terminal: &Terminal<'static>,
+    cell: (u16, u16),
     known: &[Image],
 ) -> Result<Vec<Image>> {
     let Ok(graphics) = terminal.kitty_graphics() else { return Ok(Vec::new()) };
+    let (cell_width, cell_height) = (f32::from(cell.0.max(1)), f32::from(cell.1.max(1)));
     let mut placed = Vec::new();
     let mut placements = iterator.update(snapshot)?;
     while let Some(placement) = placements.next() {
@@ -281,10 +291,18 @@ fn images(
                 width,
                 height,
                 rgba,
-                col: placement.viewport_col()?,
-                row: placement.viewport_row()?,
-                offset: (placement.cell_offset_x()?, placement.cell_offset_y()?),
-                size: (placement.pixel_width()?, placement.pixel_height()?),
+                part: Area {
+                    x: placement.source_x()? as f32,
+                    y: placement.source_y()? as f32,
+                    width: placement.source_width()? as f32,
+                    height: placement.source_height()? as f32,
+                },
+                place: Area {
+                    x: placement.viewport_col()? as f32 + placement.cell_offset_x()? as f32 / cell_width,
+                    y: placement.viewport_row()? as f32 + placement.cell_offset_y()? as f32 / cell_height,
+                    width: placement.pixel_width()? as f32 / cell_width,
+                    height: placement.pixel_height()? as f32 / cell_height,
+                },
                 behind_text: placement.layer()? != ImageLayer::AboveText,
             },
         ));
@@ -305,7 +323,15 @@ fn to_rgba(data: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use casterm_proto::terminal::Colors;
+
+    use super::*;
+    use crate::Engine;
     use crate::engine::tests::engine;
+
+    /// Two by four pixels, the left ones red and the right ones blue.
+    const PNG: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAAECAIAAAArjXluAAAAEElEQVR42mP4zwAE/xmwUQBvrAf5b7SFKwAAAABJRU5ErkJggg==";
 
     #[test]
     fn cells_that_look_alike_are_one_run_and_wide_ones_stand_alone() {
@@ -326,5 +352,39 @@ mod tests {
         engine.write(b"\x1b[1;1HONE");
         let frame = engine.frame().unwrap();
         assert_eq!((frame.lines[0].runs[0].text.as_str(), frame.lines[1].runs[0].text.as_str()), ("ONE", "two"));
+    }
+
+    #[test]
+    fn a_png_is_drawn_over_the_cells_it_was_given_and_its_part_over_fewer() {
+        let mut engine = engine();
+        engine.write(format!("\x1b[2;4H\x1b_Ga=T,f=100,i=7,c=6,r=2,C=1;{PNG}\x1b\\").as_bytes());
+        let image = engine.frame().unwrap().images[0].clone();
+        assert_eq!(image.rgba[..8], [255, 0, 0, 255, 0, 0, 255, 255]);
+        assert_eq!(image.part, Area { x: 0.0, y: 0.0, width: 2.0, height: 4.0 });
+        assert_eq!(image.place, Area { x: 3.0, y: 1.0, width: 6.0, height: 2.0 });
+
+        // As a program does whose view its upper half scrolled out of: what was sent is placed again.
+        engine.write(b"\x1b_Ga=d,d=a\x1b\\\x1b[1;4H\x1b_Ga=p,i=7,c=6,r=1,y=2,h=2,C=1\x1b\\");
+        let half = &engine.frame().unwrap().images[..];
+        assert_eq!(half.len(), 1);
+        assert_eq!(half[0].part, Area { x: 0.0, y: 2.0, width: 2.0, height: 2.0 });
+        assert_eq!(half[0].place, Area { x: 3.0, y: 0.0, width: 6.0, height: 1.0 });
+        assert!(Arc::ptr_eq(&half[0].rgba, &image.rgba));
+    }
+
+    #[test]
+    fn a_snapshot_carries_images_also_a_large_one() {
+        let mut engine = engine();
+        // More than the engine keeps of itself, as a screenshot is.
+        let pixels = "/wAA".repeat(2000 * 2000);
+        engine.write(format!("\x1b_Ga=T,f=24,s=2000,v=2000,i=7,c=4,r=2;{pixels}\x1b\\").as_bytes());
+        engine.write(format!("\x1b_Ga=T,f=100,i=8,c=4,r=2;{PNG}\x1b\\").as_bytes());
+        let snapshot = engine.snapshot().unwrap();
+        let mut copy = Engine::restore(&snapshot, (10, 20), &Colors::default()).unwrap();
+        let sizes = |engine: &mut Engine| -> Vec<(u32, u32, usize)> {
+            engine.frame().unwrap().images.iter().map(|it| (it.width, it.height, it.rgba.len())).collect()
+        };
+        assert_eq!(sizes(&mut engine), [(2000, 2000, 16_000_000), (2, 4, 32)]);
+        assert_eq!(sizes(&mut copy), sizes(&mut engine));
     }
 }
