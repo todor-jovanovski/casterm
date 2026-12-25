@@ -24,7 +24,7 @@ use crate::locations::Locations;
 use crate::pty::FromProgram;
 use crate::remote::Remote;
 use crate::reviews::Proposal;
-use crate::terminals::{Terminal, Viewer};
+use crate::terminals::{DEFAULT_SIZE, Terminal, Viewer};
 use crate::waits::Wait;
 
 pub(crate) type Answer = oneshot::Sender<Result<Value, String>>;
@@ -73,6 +73,9 @@ pub(crate) struct Core {
     pub config: Config,
     pub agents: Agents,
     pub colors: Colors,
+    /// A cell's size in the terminal a window showed last, which one that none has shown yet has too: a program that
+    /// starts in it asks what form its images take.
+    pub cell: (u16, u16),
     pub messages: Sender<Message>,
     pub runtime: tokio::runtime::Handle,
     /// The socket, for a daemon that takes over.
@@ -116,6 +119,7 @@ impl Core {
             agents: Agents::new(config.agents.clone())?,
             config,
             colors: Colors::default(),
+            cell: DEFAULT_SIZE.cell,
             messages,
             runtime,
             listener,
@@ -186,6 +190,9 @@ impl Core {
                 }
             }
             Message::Resize(pane, size) => {
+                if size.cell.0 > 0 {
+                    self.cell = size.cell;
+                }
                 if let Some(terminal) = self.terminals.get_mut(&pane) {
                     terminal.resize(size);
                 }

@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use casterm_proto::terminal::Size;
 use casterm_proto::{PaneContent, PaneId, paths};
 use casterm_term::{Engine, shell_words};
 
@@ -38,7 +39,10 @@ impl Core {
     pub(crate) fn engine_or_new(&self, screen: Option<Engine>) -> Result<Engine> {
         match screen {
             Some(engine) => Ok(engine),
-            None => Ok(Engine::new(DEFAULT_SIZE, self.config.scrollback, &self.colors)?),
+            None => {
+                let size = Size { cell: self.cell, ..DEFAULT_SIZE };
+                Ok(Engine::new(size, self.config.scrollback, &self.colors)?)
+            }
         }
     }
 
