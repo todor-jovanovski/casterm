@@ -16,6 +16,7 @@ esac
 cargo build --release -p casterm
 VERSION=$(./target/release/casterm --version | cut -d' ' -f2)
 APP=dist/Casterm.app
+ID=dev.casterm.Casterm
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/casterm "$APP/Contents/MacOS/casterm"
@@ -37,7 +38,7 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleName</key><string>Casterm</string>
   <key>CFBundleDisplayName</key><string>Casterm</string>
-  <key>CFBundleIdentifier</key><string>dev.casterm.Casterm</string>
+  <key>CFBundleIdentifier</key><string>$ID</string>
   <key>CFBundleExecutable</key><string>casterm</string>
   <key>CFBundleIconFile</key><string>Casterm</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -49,7 +50,17 @@ cat >"$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP" 2>/dev/null
+# What a program in a pane wants, such as to look into Downloads, macOS asks the user in Casterm's name. This tells them
+# so, and some of it, such as the microphone, it refuses without asking where an app has no such text.
+WHY="Something that runs in Casterm asks for this, such as a command of yours or of an agent's."
+for WHAT in AppBundles AppData AppleEvents AppleMusic AudioCapture BluetoothAlways Calendars CalendarsFullAccess Camera \
+  Contacts DesktopFolder DocumentsFolder DownloadsFolder FileProviderDomain LocalNetwork Location Microphone \
+  NetworkVolumes PhotoLibrary Reminders RemindersFullAccess RemovableVolumes SpeechRecognition SystemAdministration; do
+  plutil -insert "NS${WHAT}UsageDescription" -string "$WHY" "$APP/Contents/Info.plist"
+done
+# An app that nobody signed is to macOS the very code it has, so each build would be asked about again. With this it goes
+# by its name.
+codesign --force --sign - --requirements "=designated => identifier \"$ID\"" "$APP" 2>/dev/null
 echo "Built $APP $VERSION"
 
 if [ "${1:-}" = --install ]; then

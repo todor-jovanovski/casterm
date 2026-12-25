@@ -90,6 +90,13 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   One server runs for a project, not for each package in it, and ends when nobody has needed it for a while; `rust-analyzer` takes 1.8 GB for this repository alone.
   It goes by the text that editors hold, and otherwise by the disk, which agents change without telling anyone.
 - **An answer's `text` is how people and agents read it**, and its other fields are for programs, so the command line and the MCP server print one and Castro takes the others.
+- **macOS knows Casterm by its name, not by its code.**
+  Casterm is signed without a certificate, so that anyone can build it.
+  To macOS such an app is the very code it has, so each build was another app, and the user was asked again for all they had allowed the one before.
+  So `script/bundle` gives it a requirement of its own, by which every build with its name is the same app.
+  Another program could take that name, but would gain nothing by it: whatever runs as the user can have the daemon run a command.
+  macOS asks in Casterm's name for whatever a program in a pane wants, and the texts in the app's `Info.plist` tell the user so.
+  Casterm itself causes no such question, since a folder that holds the user's whole home is no project (`paths::is_project`) and nothing goes through it.
 - **The core is one thread.**
   It takes messages in order and sleeps until a message or a deadline, so nothing in it is locked and nothing polls.
 - **Boards, notes and canvases are plain files** in formats others know: Obsidian's Kanban, Markdown and Excalidraw.
