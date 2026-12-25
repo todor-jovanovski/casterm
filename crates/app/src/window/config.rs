@@ -74,6 +74,11 @@ impl gpui_kit::Global for Config {}
 /// What `config.toml` starts as when the user first opens it.
 pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional; a change shows as soon as the file is saved.
 
+# These and [remote] count once the daemon starts again, as with `casterm upgrade`, which ends no program:
+# shell = "/bin/zsh"
+# scrollback = 10000
+# agent = "castro"               # what a new agent tab runs
+
 [window]
 # appearance = "dark"            # dark, light or system
 # theme = "dusk"                 # the dark one; Choose theme, in Find anything (cmd-k), lists them all
@@ -89,11 +94,24 @@ pub const TEMPLATE: &str = r##"# Casterm's settings. Everything here is optional
 [keys]
 # "cmd-shift-g" = "open-git"
 
-# The daemon reads these as it starts:
-# shell = "/bin/zsh"
-# scrollback = 10000
-# agent = "castro"               # what a new agent tab runs
-
 # [remote]
 # on = false                     # reach Casterm from your phone from the start
 "##;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn each_setting_of_the_template_is_where_it_is_read_once_it_is_no_comment() {
+        let is_setting = |line: &&str| line.starts_with('[') || line.contains(" = ");
+        let lines = TEMPLATE.lines().map(|line| line.strip_prefix("# ").unwrap_or(line)).filter(is_setting);
+        let settings = lines.collect::<Vec<_>>().join("\n");
+        let table: toml::Table = toml::from_str(&settings).unwrap();
+        let names: BTreeSet<_> = table.keys().map(String::as_str).collect();
+        assert_eq!(names, BTreeSet::from(["shell", "scrollback", "agent", "window", "keys", "remote"]));
+        assert_eq!(toml::from_str::<Config>(&settings).unwrap().keys.len(), 1);
+    }
+}
