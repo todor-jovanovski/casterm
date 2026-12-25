@@ -21,8 +21,8 @@ pub enum Frame {
     Focus(bool),
 }
 
-/// No frame is longer, so a broken stream cannot ask for all memory.
-const MAX_LENGTH: usize = 256 << 20;
+/// No frame is longer, so a broken stream cannot ask for all memory. A screen full of images takes the most.
+const MAX_LENGTH: usize = 1 << 30;
 
 impl Frame {
     pub fn encode(&self) -> Vec<u8> {

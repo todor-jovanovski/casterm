@@ -180,7 +180,7 @@ impl View {
         let (frames, to_client): (UnboundedSender<Vec<u8>>, _) = unbounded_channel();
         let queued = Arc::new(AtomicUsize::new(0));
         let (answer, answered) = oneshot::channel();
-        let viewer = Viewer { id, frames, queued: queued.clone(), format, behind: false, focused: false };
+        let viewer = Viewer::new(id, frames, queued.clone(), format);
         to_core(&core, Message::View(pane, viewer, answer)).await.map_err(|error| error.to_string())?;
         let input = answered.await.map_err(|_| "the daemon is ending")??;
         Ok(Self { pane, id, frames: to_client, queued, input, core })

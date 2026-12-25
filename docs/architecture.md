@@ -31,6 +31,11 @@ phone, browser ┘   (WebSocket for these)  └─ state and screens on disk
   The daemon and the window both run `libghostty-vt` on the same bytes, resizes included, so their screens cannot differ, and attaching sends a snapshot rather than a replay.
   It was chosen over `alacritty_terminal` for a third of the memory per screen, snapshots, kitty graphics and keyboard, and OSC 7501, by which agents say what they are doing.
   It is pinned to a commit of `libghostty-rs`, since snapshots are not in a release yet.
+- **A program's images are part of its screen.**
+  A program sends an image once and from then on only says where it goes, so whoever gets the screen gets its images too: a window that attaches, and a daemon that takes over.
+  That makes a screen as large as 70 MB with six screenshots on it, more than a window may be behind with, so the screen itself never counts as being behind.
+  When it did, a window was sent the same screen again and again while its program wrote on.
+  Programs send PNGs, which the engine leaves to whoever runs it to read, and it takes a reader for them only before its first terminal.
 - **GPUI, through GPUI Kit.**
   It draws natively on the GPU, and its kit has the dock, code editor, diff and Markdown views that Casterm would otherwise write.
   A web view app measured 3.5 times the memory for the same terminals, Swift would tie Casterm to macOS and leave the editor to write, and Tern's libraries are two million lines on a nightly compiler, made for another app.
