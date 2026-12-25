@@ -128,7 +128,7 @@ commands! {
     SmallerText "smaller-text" "Smaller text" None, ["cmd--"];
     ResetText "reset-text" "Text at its usual size" None, ["cmd-0"];
     ChooseTheme "choose-theme" "Choose theme" None, [];
-    ToggleRemote "toggle-remote" "Casterm on your phone" None, [];
+    ToggleRemote "toggle-remote" "Remote control from your phone" None, [];
     Settings "settings" "Settings" None, ["cmd-,"];
     Quit "quit" "Quit, leaving everything running" None, ["cmd-q"];
     QuitAll "quit-all" "Quit, and end every program" None, ["cmd-alt-q"];

@@ -798,7 +798,7 @@ pub enum Request {
 
     /// Lets phones and browsers on your network reach Casterm, and answers with the address to open.
     RemoteOn {
-        /// The address to listen on; every network's without one.
+        /// The address to listen on; without one, Tailscale's, or else the local network's.
         #[arg(long)]
         #[serde(default)]
         bind: Option<String>,

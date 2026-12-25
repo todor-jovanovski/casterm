@@ -23,7 +23,7 @@ It runs any agent CLI, shows which of them work and which wait for you, and work
 - **A browser** agents use as you do, **a board** whose cards you can hand to an agent, **notes**, and **a canvas** you and agents both draw on.
 - **Run and debug** what the project says it can run: npm, Cargo, .NET, Go, Python, Make, just and Compose.
 - **Every tool is your agents' too.** They click through your app in the browser pane, stop a failing test in the debugger and look at its values, start servers and answer other terminals, with nothing to set up. You see all of it beside them, and it never takes your keyboard.
-- **Your phone** as a remote: read, answer and start agents.
+- **Your phone** as a remote: read, answer and start agents. *Remote control from your phone* in ⌘K shows the code that pairs it, on your network or over Tailscale.
 
 ## Install
 
