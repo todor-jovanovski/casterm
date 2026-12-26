@@ -182,7 +182,7 @@ Each file starts with what it is, so `head -1` of a folder's files is its table 
 | Edits agents propose, with the lines they take away | `app/src/panes/proposal.rs` on `inline.rs` |
 | What a terminal understands | `term`; what it looks like and how it takes keys and the mouse, `app/src/panes/terminal` |
 | What outlives a restart | `server/src/persist.rs` |
-| The page on phones | `server/web`, served by `server/src/remote.rs` |
+| The page on phones | `server/web`, served by `server/src/remote.rs`; try it in an iPhone simulator's Safari, which has other names and fonts than Chrome |
 
 ## How agents are read
 

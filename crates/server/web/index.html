@@ -12,24 +12,26 @@
 <style>
   /* Dusk and Day, as the window has them: whoever asks is in the light, and the others are in the shade. */
   :root { color-scheme: dark light;
-    --ground: linear-gradient(#121626, #1e182a); --shade: linear-gradient(#1d2132, #1d1f30); --lit: linear-gradient(#4c3d41, #312f42);
+    --sky: #121626; --ground: linear-gradient(var(--sky), #1e182a); --shade: linear-gradient(#1d2132, #1d1f30); --lit: linear-gradient(#4c3d41, #312f42);
     --ink: #f6efe8; --soft: #d2c4bd; --cool: #bfc3d4; --cool-soft: #999db2; --over: #feeadb14; --well: #0b0c1680;
     --asks: #ffb160; --asks-ink: #ffb160; --works: #b4d5f8; --done: #92eac4; --failed: #ff9492; --glow: 0 0 30px 3px #ffb16038;
     --screen: #312f42; }
   @media (prefers-color-scheme: light) { :root {
-    --ground: linear-gradient(#c4cde5, #dfcfe2); --shade: linear-gradient(#d8deef, #dedeee); --lit: linear-gradient(#fffefa, #fef8f2);
+    --sky: #c4cde5; --ground: linear-gradient(var(--sky), #dfcfe2); --shade: linear-gradient(#d8deef, #dedeee); --lit: linear-gradient(#fffefa, #fef8f2);
     --ink: #282638; --soft: #4f4d62; --cool: #3b415b; --cool-soft: #474d67; --over: #50527114; --well: #7780991a;
     --asks: #f18426; --asks-ink: #a24711; --works: #5188cd; --done: #199e6e; --failed: #d73240; --glow: 0 0 30px 3px #f1842640;
     --screen: #fffefa; } }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { height: 100%; margin: 0; color: var(--cool); overflow: hidden; font: 15px/1.4 -apple-system, system-ui, sans-serif; }
+  /* Safari paints what is around the page in the color behind it, and no longer in the theme's. */
   body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
-    background: var(--ground) fixed; }
+    background: var(--sky) var(--ground) fixed; }
   header { display: flex; align-items: center; gap: 10px; padding: 12px 14px 8px; }
   header h1 { flex: 1; margin: 0 4px; font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   button { font: inherit; color: inherit; background: var(--over); border: 0; border-radius: 18px; padding: 8px 14px; }
   button:active { opacity: .7; }
   main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 14px; }
+  main > p { margin: 8px; }
   h2 { margin: 20px 8px 8px; font-size: 13px; font-weight: 500; color: var(--cool-soft); }
   .row { display: block; width: 100%; margin: 8px 0; padding: 12px 14px; text-align: left; background: var(--shade); border-radius: 14px; }
   .row > div:first-child { display: flex; align-items: center; gap: 10px; }
@@ -54,7 +56,7 @@
   #keys { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
   #keys button { flex: none; padding: 7px 12px; font-size: 13px; }
   form { display: flex; gap: 8px; padding: 8px 10px 10px; }
-  textarea { flex: 1; resize: none; font: 16px/1.35 inherit; font-family: inherit; color: var(--ink); background: var(--over);
+  textarea { flex: 1; resize: none; font: inherit; font-size: 16px; line-height: 1.35; color: var(--ink); background: var(--over);
     border: 0; border-radius: 18px; padding: 9px 14px; outline: none; max-height: 130px; }
   textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--asks) 60%, transparent); }
   form button { background: linear-gradient(#ffd19b, #ffb365); color: #371f17; font-weight: 600; }
@@ -63,7 +65,7 @@
 </head>
 <body>
 <header><button id="back" hidden>‹</button><h1 id="title">Casterm</h1><button id="fit" hidden>Fit</button></header>
-<main id="list"></main>
+<main id="list"><p>Connecting…</p></main>
 <div id="screen" hidden></div>
 <div id="keys" hidden></div>
 <form id="form" hidden><textarea id="input" rows="1" placeholder="Type to the program" autocapitalize="sentences"></textarea><button>Send</button></form>
@@ -71,15 +73,19 @@
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const say = (words) => $("list").replaceChildren(Object.assign(document.createElement("p"), { textContent: words }));
+let state = null, control = null, view = null, last = 0;
+// A script that stops before there is a list says why, rather than leave an empty page.
+addEventListener("error", ({ message }) => state || say(`This page does not work in this browser: ${message}`));
+
 // The key comes in the address once, and stays with this browser; it never reaches the server's log from after the #.
+// Not as `localStorage.key`: that is a function of the storage's own, which Safari gives rather than what was kept.
 if (location.hash.length > 1) {
-  localStorage.key = location.hash.slice(1);
+  localStorage.setItem("key", location.hash.slice(1));
   history.replaceState(null, "", location.pathname);
 }
 const socket = (path) =>
-  new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/${path}`, ["casterm", localStorage.key || "none"]);
-
-let state = null, control = null, view = null, last = 0;
+  new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/${path}`, ["casterm", localStorage.getItem("key") || "none"]);
 
 function connect() {
   control = socket("control");
@@ -89,13 +95,13 @@ function connect() {
     if (reply.event?.type === "state") { state = reply.event.data; show(); }
   };
   control.onclose = (event) => {
-    if (event.code === 4001) return say("This link is no longer valid. Open Casterm's remote link again.");
-    if (!state) say("Connecting…");
+    if (event.code === 4001) {
+      return say("This phone is not paired. In Casterm, press ⌘K, choose Remote control from your phone, and scan its code.");
+    }
     setTimeout(connect, 1500);
   };
 }
 const ask = (method, params) => control.send(JSON.stringify({ id: ++last, method, params }));
-const say = (words) => { $("list").textContent = words; };
 
 const element = (tag, options = {}, ...children) => {
   const made = Object.assign(document.createElement(tag), options);
@@ -179,10 +185,17 @@ const DUSK = { background: "#312f42", foreground: "#e8e0da", cursor: "#ffd3b2", 
   yellow: "#fcd08b", blue: "#9bbbf5", magenta: "#e9a7e3", cyan: "#a4dff2", white: "#e8e0da", brightBlack: "#bcaab2" };
 const DAY = { background: "#fffefa", foreground: "#373547", cursor: "#3d3953", black: "#373547", red: "#c82d40", green: "#007041",
   yellow: "#a46311", blue: "#3a5ec0", magenta: "#a53d9f", cyan: "#006d90", white: "#807e8f", brightBlack: "#6e6c7e" };
+const FONT = "ui-monospace, Menlo, monospace";
+/** How wide a letter is, as a share of the font's size: each browser has another font by these names. */
+const LETTER = (() => {
+  const context = document.createElement("canvas").getContext("2d");
+  context.font = `100px ${FONT}`;
+  return context.measureText("M").width / 100;
+})();
 
 function open(pane) {
   const terminal = new Terminal({
-    fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12, scrollback: 5000, disableStdin: true, allowProposedApi: true,
+    fontFamily: FONT, fontSize: 12, scrollback: 5000, disableStdin: true, allowProposedApi: true,
     theme: matchMedia("(prefers-color-scheme: light)").matches ? DAY : DUSK,
   });
   const stream = socket(`pane/${pane}`);
@@ -211,7 +224,7 @@ function open(pane) {
 
 // Makes the desktop's columns as wide as this screen, down to what can still be read.
 function scale() {
-  const fits = ($("screen").clientWidth - 14) / view.cols / 0.602;
+  const fits = ($("screen").clientWidth - 14) / view.cols / LETTER;
   view.terminal.options.fontSize = Math.max(7, Math.min(14, fits));
 }
 
@@ -229,7 +242,7 @@ function close() {
 $("back").onclick = close;
 // Gives the program this screen's size; the desktop takes its own back as it is used again.
 $("fit").onclick = () => {
-  const cols = Math.floor(($("screen").clientWidth - 14) / (12 * 0.602));
+  const cols = Math.floor(($("screen").clientWidth - 14) / (12 * LETTER));
   const rows = Math.floor($("screen").clientHeight / (12 * 1.2));
   const size = new DataView(new ArrayBuffer(8));
   size.setUint16(0, cols, true);
